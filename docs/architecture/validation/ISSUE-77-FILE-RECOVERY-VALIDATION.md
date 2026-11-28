@@ -224,8 +224,10 @@ The overlapping E2E failures were in cross-tab session and registration smoke
 flows; all five passed in the subsequent full 105-test run without backend
 verification competing for resources. The failed OS dependency installation
 did not block Playwright because the required browser was preinstalled.
-Hosted PR checks for the final pushed commit are recorded below once Actions
-completes.
+Hosted run [46179909653 (run 252)](https://github.com/krishna916/horizon/actions/runs/46179909653)
+passed backend, frontend, Playwright, and SonarCloud on code/test commit
+`0b2e56dfb454edc99cb7c8ed2c9591a2fca9a0ad`; the SonarCloud Quality Gate passed
+as recorded in [PR comment 7244453411](https://github.com/krishna916/horizon/pull/97#issuecomment-7244453411).
 
 ### F97 review findings
 
@@ -237,7 +239,7 @@ completes.
 | F97-04 owner mutation surrogate | **Addressed as authorized:** Task 4, commit `54120a1`; actual Note integration remains downstream. |
 | F97-05 shutdown admission | **Addressed:** `FileRecoveryShutdownIntegrationTest.actualContextCloseDuringDeleteStopsAdmissionAndRestartResumes` uses two owned application contexts with the managed scheduler enabled. The first is actually closed during a blocked real SeaweedFS DELETE; committed rows prove no second admission and the restarted scheduler processes that row once. The event-only test remains separate characterization coverage. |
 | F97-06 diagnostics/fairness/query plans | **Addressed:** Task 6, commit `02e40af`; 32-test matrix plus opt-in PostgreSQL 17 EXPLAIN fixture, no unjustified index/schema change. |
-| F97-07 stale validation report | **Addressed:** this report distinguishes historical results from the new acceptance evidence, names the opt-in EXPLAIN condition precisely, and identifies R5 as an open merge gate. Hosted CI for the final follow-up head will be recorded after completion. |
+| F97-07 stale validation report | **Addressed:** this report distinguishes historical results from the new acceptance evidence, names the opt-in EXPLAIN condition precisely, identifies R5 as an open merge gate, and records hosted run 252 plus the SonarCloud Quality Gate result. |
 
 ## R5 merge gate and limitations
 
