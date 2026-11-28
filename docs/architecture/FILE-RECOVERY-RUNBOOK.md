@@ -1,5 +1,9 @@
 # File recovery runbook
 
+> **Approved R5 amendment (2026-11-29):** Horizon V1 is a Docker-based self-hosted distribution with pinned SeaweedFS; there is no current deployment bucket. AWS S3 and Cloudflare R2 are future integrations, not V1-supported providers; keep the existing S3-compatible abstraction, require independent provider/recovery-contract validation before future support. PR #97 merge requires pinned SeaweedFS privacy/non-retention compatibility, actual worker recovery proofs, remaining acceptance tests and green CI. Official release distribution verification and per-installation actual-bucket verification are mandatory under [#98](https://github.com/krishna916/horizon/issues/98), before V1 release and before enabling recovery on an installation respectively. This changes the timing of environment-specific evidence, not the storage safety contract. The prior actual-deployment-bucket merge gate is superseded; no temporary deployment is required for #97, no R5 safety waiver, and no final merge approval until remaining code/test checks pass.
+>
+> For a new or modified self-hosted installation, keep recovery disabled until the actual configuration and disposable-object verification are complete. The official distribution and operator procedure are release acceptance work under #98; current local Compose evidence is not release certification.
+
 The File recovery worker is enabled by default and polls every 30 seconds. It
 uses bounded batches (25 rows by default), a database lease, and separate
 transactions around database changes. Provider I/O runs outside database

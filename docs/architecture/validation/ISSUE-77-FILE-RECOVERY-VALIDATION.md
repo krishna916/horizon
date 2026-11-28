@@ -176,7 +176,7 @@ transaction behavior.
 | R2 irreversible attempt fence / settlement | **Pass:** `FileRecoveryCompletionIntegrationTest.ackUnsettledReschedulesOneHourWithoutConfirmation`, `settlementRecordedAfterClaimRequiresFreshDelete`, and real late-writer tests. |
 | R3 exact bounded fair queue / one-at-a-time lease | **Pass:** worker batch/rotation tests and Task 6 all-work-kind locked-head matrix (batch 1); actual restart and stale-token tests above. |
 | R4 capped equal-jitter retry / fresh DELETE after settlement | **Pass locally:** `FileRecoveryBackoffTest`, completion retry tests and `settlementRecordedAfterClaimRequiresFreshDelete`; real provider race proves a later actual DELETE removes late bytes. |
-| R5 private, non-retaining deployment bucket | **OPEN — strict merge gate:** only pinned local SeaweedFS behavior is verified. No deployment manifest, target bucket evidence or authorized disposable operation has been provided. No production bucket was accessed. |
+| R5 private, non-retaining bucket | **Merge compatibility evidence passed on reviewed head `9d4d446`; release/installation verification OPEN under [#98](https://github.com/krishna916/horizon/issues/98).** Pinned local SeaweedFS is verified; there is no deployment. Actual distribution/installation is not certified. Remaining test corrections and latest-head CI still required for #97. |
 | R6 metrics and no-attempt/mixed-attempt compaction | **Pass locally:** observability tests and `FileOwnerContractIntegrationTest.permanentParentRemovalIsAtomicAndRetainsUnknownAttemptLocator`; `FileRecoveryCompletionIntegrationTest.expiredNoAttemptParentPurges` covers no-attempt compaction. |
 
 ### #75 production fault inputs A11–A15 and B01–B10
@@ -233,7 +233,7 @@ as recorded in [PR comment 7244453411](https://github.com/krishna916/horizon/pul
 
 | Finding | Disposition |
 | --- | --- |
-| F97-01 R5 deployment evidence | **OPEN — strict merge gate** pending operator evidence; no waiver. |
+| F97-01 R5 environment-specific evidence | **Gate placement amended by human 2026-11-29:** pinned-provider merge proof passed at reviewed head; actual release distribution and installation verification remain OPEN under [#98](https://github.com/krishna916/horizon/issues/98). No waiver or false deployment certification. |
 | F97-02 late PUT + lost ACK | **Addressed:** Tasks 1–2; commit `d68ba37`; real provider success, lost response, late object, hourly revisit, repeated 3 times. |
 | F97-03 real provider/restart/lease matrix | **Addressed:** the four B02 scenarios above prove deferred COMMIT rollback/restart, unsettled DELETE acknowledgement/restart, settlement during an active real DELETE lease (3 repetitions), and UNKNOWN-loser cleanup beside a claimed real winner. Existing A13 restart-during-partial-PUT and B09 settled-delete/compaction/replay coverage remains. |
 | F97-04 owner mutation surrogate | **Addressed as authorized:** Task 4, commit `54120a1`; actual Note integration remains downstream. |
@@ -241,30 +241,13 @@ as recorded in [PR comment 7244453411](https://github.com/krishna916/horizon/pul
 | F97-06 diagnostics/fairness/query plans | **Addressed:** Task 6, commit `02e40af`; 32-test matrix plus opt-in PostgreSQL 17 EXPLAIN fixture, no unjustified index/schema change. |
 | F97-07 stale validation report | **Addressed:** this report distinguishes historical results from the new acceptance evidence, names the opt-in EXPLAIN condition precisely, identifies R5 as an open merge gate, and records hosted run 252 plus the SonarCloud Quality Gate result. |
 
-## R5 merge gate and limitations
+## R5 amended gate placement and limitations (2026-11-29)
 
-Repository inspection found local Compose and test configuration but no
-production deployment manifest or authenticated production bucket access.
-The local provider fixture proves the pinned SeaweedFS behavior only. It does
-not prove that the actual deployment bucket is private, has never been
-versioned, has Object Lock/retention disabled, or has no replication/provider
-policy that retains deleted data. Nor can the repository test verify the
-separately operated deployment's bootstrap credentials and health checks.
-Those are R5 merge prerequisites. They remain unknown, so the implementation
-must not receive final merge approval until an operator supplies
-read-only configuration evidence and completes an authenticated disposable
-object write/read/delete check against the actual bucket.
+**Approved R5 amendment (2026-11-29):** Horizon V1 is a Docker-based self-hosted distribution with pinned SeaweedFS; there is no current deployment bucket. AWS S3 and Cloudflare R2 are future integrations, not V1-supported providers; keep the existing S3-compatible abstraction, require independent provider/recovery-contract validation before future support. PR #97 merge requires pinned SeaweedFS privacy/non-retention compatibility, actual worker recovery proofs, remaining acceptance tests and green CI. Official release distribution verification and per-installation actual-bucket verification are mandatory under [#98](https://github.com/krishna916/horizon/issues/98), before V1 release and before enabling recovery on an installation respectively. This changes the timing of environment-specific evidence, not the storage safety contract. The prior actual-deployment-bucket merge gate is superseded; no temporary deployment is required for #97, no R5 safety waiver, and no final merge approval until remaining code/test checks pass.
 
-PR #97 is the existing review vehicle. A deployment evidence request was
-posted there as comment `7239547131`; it asks the operator for sanitized
-configuration evidence and the results of an authorized disposable-object
-check. No actual deployment bucket has been accessed or mutated by this
-verification. The request remains unanswered as of this report update.
-R5 remains OPEN as a strict merge gate pending that operator evidence. The branch's
-Actions workflow runs backend, frontend, Playwright and SonarCloud for pull
-requests targeting `master`. Run 247 for tested head `ec18b38` passed all four
-jobs. Later commits should use their own Actions run as the current hosted CI
-result; this report records the exact head covered above.
+The repository's pinned SeaweedFS Testcontainers provider proof establishes the merge-level storage compatibility evidence for the reviewed implementation. It does not establish that the official release distribution or an actual self-hosted bucket is private, never-versioned/non-retaining, free of retention policies preserving deleted data, or correctly bootstrapped. Verify official distribution artifacts and actual installation using the procedure tracked in #98. Operator verification precedes enabling recovery; if unproven, keep it disabled and escalate. No cloud-provider certification or actual deployment access is claimed.
+
+The historical operator request in PR #97 comment `7239547131` is superseded as a merge blocker; its checks remain mandatory at release/installation. Existing report evidence is historical: CI run 253 [46180675278](https://github.com/krishna916/horizon/actions/runs/46180675278) passed at reviewed head `9d4d44605d9cc3cde69708aea357e943eaccabef`; backend discovered 559, passed 558, one opt-in EXPLAIN skipped (separately reported pass). This amendment is a documentation change, not fresh execution evidence. Two minor F97-03 assertions remain: natural UNKNOWN-loser discovery/fencing without synthetic cleanup intent, and observing the new lease token during unsettled replay. Require both corrections and latest-head applicable CI before final review.
 
 UNKNOWN writes can remain unresolved indefinitely if a provider keeps
 accepting late writes or cannot provide a conclusive outcome. Their key and
