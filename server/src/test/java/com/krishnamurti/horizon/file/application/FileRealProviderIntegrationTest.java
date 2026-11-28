@@ -475,6 +475,120 @@ class FileRealProviderIntegrationTest {
         }
     }
 
+    @Test
+    void realUnknownLoserCleanupPreservesClaimedWinner() throws Exception {
+        Path data = Files.createTempDirectory("horizon-real-unknown-loser-");
+        Path volume = Files.createDirectories(data.resolve("storage"));
+        GenericContainer<?> seaweed = SeaweedFsTestConfiguration.container(volume);
+        try {
+            seaweed.start();
+            URI providerEndpoint = endpoint(seaweed);
+            try (RealProviderFixture provider = storage(providerEndpoint);
+                    S3FaultHarness gate =
+                            new S3FaultHarness(
+                                    providerEndpoint,
+                                    S3FaultHarness.Mode.DROP_SUCCESSFUL_PUT_RESPONSE);
+                    RealProviderFixture gated = storage(gate.endpoint())) {
+                FileScope scope = scope(99L, "real-unknown-loser");
+                var prepared = prepare(scope, "unknown-loser.webp");
+                FileReference reference = new FileReference(prepared.fileId(), scope);
+                var unknownResult =
+                        realService(gated.storage())
+                                .transfer(transferCommand(prepared.fileId(), scope));
+                gate.awaitCompletion(java.time.Duration.ofSeconds(3));
+                assertThat(unknownResult.disposition())
+                        .isEqualTo(TransferDisposition.OUTCOME_UNKNOWN);
+
+                var loser =
+                        attempts.findAllByFileIdOrderByCreatedAtAsc(prepared.fileId()).getFirst();
+                String loserKey = loser.getObjectKey();
+                assertThat(loser.getOutcome()).isEqualTo(TransferOutcome.UNKNOWN);
+                assertThat(loser.getWriteSettledAt()).isNull();
+                assertThat(provider.storage().head(new ObjectKey(loserKey)).found()).isTrue();
+                try (StoredObject object = provider.storage().get(new ObjectKey(loserKey));
+                        ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                    object.content().transferTo(output);
+                    assertThat(output.toByteArray()).containsExactly(WEBP);
+                }
+
+                var winnerResult =
+                        realService(provider.storage())
+                                .transfer(transferCommand(prepared.fileId(), scope));
+                assertThat(winnerResult.disposition()).isEqualTo(TransferDisposition.VERIFIED);
+                var registered = attempts.findAllByFileIdOrderByCreatedAtAsc(prepared.fileId());
+                assertThat(registered).hasSize(2);
+                var winner =
+                        registered.stream()
+                                .filter(a -> !a.getObjectKey().equals(loserKey))
+                                .findFirst()
+                                .orElseThrow();
+                String winnerKey = winner.getObjectKey();
+                assertThat(winnerKey).isNotEqualTo(loserKey);
+                owner.inTransaction(() -> files.claim(new ClaimFileCommand(reference)));
+                UUID selected = selectedAttempt(prepared.fileId());
+                assertThat(selected).isEqualTo(winner.getId());
+
+                jdbc.update(
+                        "update file_transfer_attempt set cleanup_requested_at=clock_timestamp(),"
+                            + " next_cleanup_at=clock_timestamp()-interval '1 second' where id=?",
+                        loser.getId());
+                DeleteCountingStorage counting = new DeleteCountingStorage(provider.storage());
+                recoveryWorker(counting).runCycle();
+                var afterFirstDelete =
+                        attempts.findAllByFileIdOrderByCreatedAtAsc(prepared.fileId());
+                var retainedLoser =
+                        afterFirstDelete.stream()
+                                .filter(a -> a.getId().equals(loser.getId()))
+                                .findFirst()
+                                .orElseThrow();
+                assertThat(counting.deleteCalls()).isEqualTo(1);
+                assertThat(retainedLoser.getOutcome()).isEqualTo(TransferOutcome.UNKNOWN);
+                assertThat(retainedLoser.getObjectKey()).isEqualTo(loserKey);
+                assertThat(retainedLoser.getWriteSettledAt()).isNull();
+                assertThat(retainedLoser.getCleanupConfirmedAt()).isNull();
+                assertThat(retainedLoser.getNextCleanupAt())
+                        .isAfter(retainedLoser.getLastCleanupAttemptAt());
+                assertThat(retainedLoser.getNextCleanupAt())
+                        .isBetween(
+                                retainedLoser.getLastCleanupAttemptAt().plusSeconds(3500),
+                                retainedLoser.getLastCleanupAttemptAt().plusSeconds(3700));
+                assertThat(provider.storage().head(new ObjectKey(loserKey)).found()).isFalse();
+                assertThat(provider.storage().head(new ObjectKey(winnerKey)).found()).isTrue();
+                assertThat(selectedAttempt(prepared.fileId())).isEqualTo(selected);
+                assertThat(files.inspect(new InspectFileQuery(reference)).lifecycle())
+                        .isEqualTo(FileLifecycle.CLAIMED);
+                try (var content =
+                                realService(provider.storage())
+                                        .openRead(new ReadFileQuery(reference));
+                        ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                    content.stream().transferTo(output);
+                    assertThat(output.toByteArray()).containsExactly(WEBP);
+                }
+
+                jdbc.update(
+                        "update file_transfer_attempt set next_cleanup_at=clock_timestamp()-"
+                                + " interval '1 second' where id=?",
+                        loser.getId());
+                recoveryWorker(counting).runCycle();
+                var afterRevisit =
+                        attempts.findAllByFileIdOrderByCreatedAtAsc(prepared.fileId()).stream()
+                                .filter(a -> a.getId().equals(loser.getId()))
+                                .findFirst()
+                                .orElseThrow();
+                assertThat(counting.deleteCalls()).isEqualTo(2);
+                assertThat(afterRevisit.getObjectKey()).isEqualTo(loserKey);
+                assertThat(afterRevisit.getCleanupConfirmedAt()).isNull();
+                assertThat(provider.storage().head(new ObjectKey(winnerKey)).found()).isTrue();
+                assertThat(selectedAttempt(prepared.fileId())).isEqualTo(selected);
+            }
+        } finally {
+            makeContainerDataRemovable(seaweed);
+            if (seaweed.isRunning()) seaweed.stop();
+            makeRemovable(data);
+            deleteTree(data);
+        }
+    }
+
     @RepeatedTest(3)
     void latePutAfterDeleteWithLostAckRemainsUnknownAcrossRevisits() throws Exception {
         Path data = Files.createTempDirectory("horizon-real-late-lost-ack-");
@@ -1091,6 +1205,128 @@ class FileRealProviderIntegrationTest {
                     assertThat(provider.storage().head(new ObjectKey(objectKey)).found()).isFalse();
                 } finally {
                     barrier.releaseDelete();
+                }
+            }
+        } finally {
+            makeContainerDataRemovable(seaweed);
+            if (seaweed.isRunning()) seaweed.stop();
+            makeRemovable(data);
+            deleteTree(data);
+        }
+    }
+
+    @RepeatedTest(3)
+    void settlementDuringActiveDeleteLeaseRequiresFreshRealDelete() throws Exception {
+        Path data = Files.createTempDirectory("horizon-real-settlement-active-delete-");
+        Path volume = Files.createDirectories(data.resolve("storage"));
+        GenericContainer<?> seaweed = SeaweedFsTestConfiguration.container(volume);
+        try {
+            seaweed.start();
+            URI providerEndpoint = endpoint(seaweed);
+            try (RealProviderFixture provider = storage(providerEndpoint);
+                    S3FaultHarness gate =
+                            new S3FaultHarness(providerEndpoint, S3FaultHarness.Mode.HOLD_PUT);
+                    RealProviderFixture gated = storage(gate.endpoint())) {
+                FileScope scope = scope(99L, "real-settlement-active-delete");
+                var prepared = prepare(scope, "settlement-active-delete.webp");
+                FileReference reference = new FileReference(prepared.fileId(), scope);
+                DefaultFileService gatedFiles = realService(gated.storage());
+                DeleteCountingStorage counting = new DeleteCountingStorage(provider.storage());
+                DeleteBarrierStorage barrier = new DeleteBarrierStorage(provider.storage());
+                var firstWorker = recoveryWorker(barrier);
+                var transferExecutor = Executors.newSingleThreadExecutor();
+                var workerExecutor = Executors.newSingleThreadExecutor();
+                try {
+                    var transfer =
+                            transferExecutor.submit(
+                                    () ->
+                                            gatedFiles.transfer(
+                                                    transferCommand(prepared.fileId(), scope)));
+                    gate.awaitBufferedPut(java.time.Duration.ofSeconds(5));
+                    var attempt =
+                            attempts.findAllByFileIdOrderByCreatedAtAsc(prepared.fileId())
+                                    .getFirst();
+                    String objectKey = attempt.getObjectKey();
+                    assertThat(attempt.getOutcome()).isEqualTo(TransferOutcome.PENDING);
+                    owner.inTransaction(
+                            () -> {
+                                files.requestCleanup(new CleanupFileCommand(reference));
+                                return null;
+                            });
+
+                    var firstCycle = workerExecutor.submit(firstWorker::runCycle);
+                    barrier.awaitDelete();
+                    UUID activeToken =
+                            jdbc.queryForObject(
+                                    "select cleanup_lease_token from file_transfer_attempt where"
+                                            + " id=?",
+                                    UUID.class,
+                                    attempt.getId());
+                    assertThat(activeToken).isNotNull();
+                    assertThat(
+                                    jdbc.queryForObject(
+                                            "select cleanup_attempt_count from"
+                                                    + " file_transfer_attempt where id=?",
+                                            Long.class,
+                                            attempt.getId()))
+                            .isEqualTo(1L);
+                    assertThat(
+                                    jdbc.queryForObject(
+                                            "select write_settled_at is null from"
+                                                    + " file_transfer_attempt where id=?",
+                                            Boolean.class,
+                                            attempt.getId()))
+                            .isTrue();
+
+                    gate.releasePut();
+                    gate.awaitCompletion(java.time.Duration.ofSeconds(8));
+                    var settledTransfer = transfer.get(8, TimeUnit.SECONDS);
+                    assertThat(settledTransfer.disposition())
+                            .isEqualTo(TransferDisposition.RETRYABLE_FAILURE);
+                    var settled =
+                            attempts.findAllByFileIdOrderByCreatedAtAsc(prepared.fileId())
+                                    .getFirst();
+                    assertThat(settled.getOutcome()).isEqualTo(TransferOutcome.VERIFIED);
+                    assertThat(settled.getWriteSettledAt()).isNotNull();
+                    assertThat(settled.getCleanupLeaseToken()).isEqualTo(activeToken);
+                    assertThat(settled.getCleanupConfirmedAt()).isNull();
+                    assertThat(provider.storage().head(new ObjectKey(objectKey)).found()).isTrue();
+                    try (StoredObject object = provider.storage().get(new ObjectKey(objectKey));
+                            ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                        object.content().transferTo(output);
+                        assertThat(output.toByteArray()).containsExactly(WEBP);
+                    }
+
+                    barrier.releaseDelete();
+                    firstCycle.get(8, TimeUnit.SECONDS);
+                    var afterFirstAck =
+                            attempts.findAllByFileIdOrderByCreatedAtAsc(prepared.fileId())
+                                    .getFirst();
+                    assertThat(afterFirstAck.getCleanupLeaseToken()).isNull();
+                    assertThat(afterFirstAck.getCleanupAttemptCount()).isEqualTo(1L);
+                    assertThat(afterFirstAck.getObjectKey()).isEqualTo(objectKey);
+                    assertThat(afterFirstAck.getWriteSettledAt()).isNotNull();
+                    assertThat(afterFirstAck.getCleanupConfirmedAt()).isNull();
+                    assertThat(afterFirstAck.getNextCleanupAt())
+                            .isBeforeOrEqualTo(recoveryClock.now());
+                    assertThat(provider.storage().head(new ObjectKey(objectKey)).found()).isTrue();
+
+                    recoveryWorker(counting).runCycle();
+                    var afterFreshDelete =
+                            attempts.findAllByFileIdOrderByCreatedAtAsc(prepared.fileId())
+                                    .getFirst();
+                    assertThat(counting.deleteCalls()).isEqualTo(1);
+                    assertThat(afterFreshDelete.getCleanupAttemptCount()).isEqualTo(2L);
+                    assertThat(afterFreshDelete.getCleanupConfirmedAt()).isNotNull();
+                    assertThat(afterFreshDelete.getCleanupConfirmedAt())
+                            .isAfterOrEqualTo(afterFreshDelete.getWriteSettledAt());
+                    assertThat(afterFreshDelete.getObjectKey()).isNull();
+                    assertThat(provider.storage().head(new ObjectKey(objectKey)).found()).isFalse();
+                } finally {
+                    gate.releasePut();
+                    barrier.releaseDelete();
+                    transferExecutor.shutdownNow();
+                    workerExecutor.shutdownNow();
                 }
             }
         } finally {

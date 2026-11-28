@@ -15,10 +15,11 @@ cleanup, and tombstone compaction. PostgreSQL discovery uses indexed due-time
 queries and small bounded batches. Each candidate is claimed under the
 existing file/attempt lock order, with expiring fencing leases and fresh
 database-clock timestamps. Provider DELETE runs outside database
-transactions. Retries persist bounded error codes and backoff deadlines;
-UNKNOWN PUTs retain their unique object key until a DELETE acknowledgement is
-durable and late writes are revisited. Parent metadata is compacted only when
-every attempt locator and retained descriptor is cleared.
+transactions. Retries persist bounded error codes and backoff deadlines.
+UNKNOWN PUTs retain their unique object key even after a DELETE acknowledgement;
+only a fresh DELETE initiated after authoritative write settlement can confirm
+cleanup and clear the locator. Parent metadata is compacted only when every
+attempt locator and retained descriptor is cleared.
 
 No File endpoint, File API, Note lifecycle, Task status model, generic work
 table, or Trash callback was added. File has no Note dependency. The worker
@@ -139,8 +140,9 @@ and cleanup eligibility rules; no query correction was needed there.
 
 ## Acceptance and review traceability
 
-Status is against the full local test run after the Task 7 A13/B09 follow-up.
-Backend verification passed 552 tests (zero failures/errors, one existing skip),
+Historical status at the reviewed head after the Task 7 A13/B09 follow-up:
+backend verification discovered 552 tests (551 passed, zero failures/errors,
+one opt-in EXPLAIN test skipped because `file.recovery.explain` was unset),
 SpotBugs, and coverage validation. Client verification passed 738 unit tests,
 coverage checks, build, and the 105-test Playwright suite. Hosted CI evidence for
 the tested head `ec18b38a77cdffe8976a7697a608859df8c01c67` is run `46156991786`
@@ -162,7 +164,7 @@ transaction behavior.
 
 | Requirement | Evidence and status |
 | --- | --- |
-| PostgreSQL is the durable queue; one managed scheduler survives restart (D77-01, R3) | **Pass:** durable File tables and scheduled single worker; `FileRealRestartIntegrationTest.realApplicationRestartRetainsDatabaseAndObjectVolume`. Task 5 shutdown admission test proves no second item is admitted after `ContextClosedEvent`. |
+| PostgreSQL is the durable queue; one managed scheduler survives restart (D77-01, R3) | **Pass:** durable File tables and scheduled single worker; `FileRealRestartIntegrationTest.realApplicationRestartRetainsDatabaseAndObjectVolume`. `FileRecoveryShutdownIntegrationTest.actualContextCloseDuringDeleteStopsAdmissionAndRestartResumes` closes an owned context during a real scheduled DELETE, verifies the second row is untouched, and verifies a restarted managed scheduler processes it. |
 | Short locked transactions, lease and unique fencing token (D77-02, R3) | **Pass:** `FileRecoveryLeaseIntegrationTest.twoConcurrentClaimersOnlyOneValidLease`, `expiredLeaseReclaimedWithDifferentToken`, and `FileRealProviderIntegrationTest.staleWorkerCannotFinalizeAfterRealLeaseReclaim` (3 repetitions). |
 | 30s poll, batch 25, 10m lease, jitter retry 30s–1h, hourly UNKNOWN revisit, unlimited attempts (D77-03, R4) | **Pass locally:** configuration defaults and validation in `FilePropertiesTest`; `FileRecoveryWorkerIntegrationTest.cycleProcessesAtMostConfiguredBatch`, `rotatingKindsAvoidStarvationUnderUnknownBacklog`, `storageFailureSchedulesRetryWithoutHotLoop`; `FileRecoveryCompletionIntegrationTest.ackUnsettledReschedulesOneHourWithoutConfirmation` and `failedDeletePersistsRetryAndClearsLease`. Real lost-ACK schedule is asserted in `latePutAfterDeleteWithLostAckRemainsUnknownAcrossRevisits`. |
 | UNKNOWN is never promoted; retries use new physical keys (D77-04, R2/R4) | **Pass:** `FileRealProviderIntegrationTest.latePutAfterDeleteWithLostAckRemainsUnknownAcrossRevisits` and `lateProviderPutAfterCleanupIsDiscoverableAndRetryUsesDistinctKeys`; no timeout, HEAD/GET absence, DELETE ACK or lease expiry settles an unsettled PUT. |
@@ -174,7 +176,7 @@ transaction behavior.
 | R2 irreversible attempt fence / settlement | **Pass:** `FileRecoveryCompletionIntegrationTest.ackUnsettledReschedulesOneHourWithoutConfirmation`, `settlementRecordedAfterClaimRequiresFreshDelete`, and real late-writer tests. |
 | R3 exact bounded fair queue / one-at-a-time lease | **Pass:** worker batch/rotation tests and Task 6 all-work-kind locked-head matrix (batch 1); actual restart and stale-token tests above. |
 | R4 capped equal-jitter retry / fresh DELETE after settlement | **Pass locally:** `FileRecoveryBackoffTest`, completion retry tests and `settlementRecordedAfterClaimRequiresFreshDelete`; real provider race proves a later actual DELETE removes late bytes. |
-| R5 private, non-retaining deployment bucket | **BLOCKED:** only pinned local SeaweedFS behavior is verified. No deployment manifest, target bucket evidence or authorized disposable operation has been provided. No production bucket was accessed. |
+| R5 private, non-retaining deployment bucket | **OPEN — strict merge gate:** only pinned local SeaweedFS behavior is verified. No deployment manifest, target bucket evidence or authorized disposable operation has been provided. No production bucket was accessed. |
 | R6 metrics and no-attempt/mixed-attempt compaction | **Pass locally:** observability tests and `FileOwnerContractIntegrationTest.permanentParentRemovalIsAtomicAndRetainsUnknownAttemptLocator`; `FileRecoveryCompletionIntegrationTest.expiredNoAttemptParentPurges` covers no-attempt compaction. |
 
 ### #75 production fault inputs A11–A15 and B01–B10
@@ -187,7 +189,10 @@ transaction behavior.
 | A14 late object after DELETE | **Pass:** `latePutAfterDeleteWithLostAckRemainsUnknownAcrossRevisits` (3 repetitions) independently observes the late bytes and actual worker DELETE/revisit. `lateProviderPutAfterCleanupIsDiscoverableAndRetryUsesDistinctKeys` also repeats the late-provider retry race 3 times. |
 | A15 conditional-PUT hazard | **Production equivalent covered; historical reproduction not repeated:** every transfer has a distinct committed attempt key, and the A12/A14 late-writer races prove reconciliation. No conditional-PUT production fencing or claim that conditional writes solve late PUT after DELETE. |
 | B01 durable intent/lease/locator across restart | **Pass:** `FileRealRestartIntegrationTest.realApplicationRestartRetainsDatabaseAndObjectVolume`. |
-| B02 actual PUT then DB commit failure | **Pass:** `realApplicationRestartRetainsDatabaseAndObjectVolume` injects the post-PUT DB commit failure, verifies provider bytes and recovers the committed attempt locator after restart. |
+| B02 actual PUT then DB commit failure | **Pass:** `FileRealRestartIntegrationTest.databaseCommitFailureAfterRealPutRecoversAfterRestart` performs a real transfer, fires a deferred PostgreSQL constraint trigger at the VERIFIED settlement COMMIT, confirms the sequence marker proves the trigger fired at commit, and verifies the PENDING locator plus real object bytes survive app/provider restart. The real worker then expires the parent and deletes the object while retaining the UNKNOWN locator and revisiting it hourly. |
+| B02 unsettled DELETE acknowledgement followed by process loss | **Pass:** `FileRealRestartIntegrationTest.unsettledDeleteAckCrashReplaysWithoutConfirmation` loses the successful PUT response, records a real DELETE acknowledgement, fails before DB completion, closes/restarts the app and provider, then reclaims the persisted lease with a new token and a second real DELETE. The locator remains with null settlement and confirmation and a new hourly revisit. |
+| B02 settlement while a real DELETE lease is active | **Pass (3 repetitions):** `FileRealProviderIntegrationTest.settlementDuringActiveDeleteLeaseRequiresFreshRealDelete` holds a real DELETE acknowledgement before DB completion, lets the original real PUT settle, then verifies the first acknowledgement retains the locator and the second real DELETE is required before confirmation. |
+| B02 UNKNOWN loser with a claimed winner | **Pass:** `FileRealProviderIntegrationTest.realUnknownLoserCleanupPreservesClaimedWinner` uses a real successful PUT with lost response, retries on a distinct key, claims the verified winner, then verifies repeated real worker DELETEs retain the UNKNOWN locator while the winner key, selection, claim, and readable bytes remain unchanged. |
 | B03 logical idempotency with new physical key per PUT | **Pass:** `FileTransferFailureIntegrationTest.retryUsesDifferentKeyAndFirstVerifiedCommitWins` and real-provider `lateProviderPutAfterCleanupIsDiscoverableAndRetryUsesDistinctKeys`. |
 | B04 scope/fingerprint mismatch and terminal non-resurrection | **Pass in File tests:** `FileOwnershipIntegrationTest.unverifiedExpiredUnclaimedAndWrongScopeCannotRead`, `FileTransferIntegrationTest.expiredFileCannotBeClaimedAndScopeMismatchCannotRead`, and `FileTransferFailureIntegrationTest.compactedAttemptCannotRestoreLocatorOrDigest`. |
 | B05 stale owner version/rollback | **Surrogate proof:** `FileOwnerContractIntegrationTest.permanentParentRemovalIsAtomicAndRetainsUnknownAttemptLocator` proves stale-version rejection/rollback preserves association and staged bytes; actual Note version integration remains downstream. |
@@ -197,19 +202,44 @@ transaction behavior.
 | B09 settled deletion tombstone/replay | **Pass:** `FileRealProviderIntegrationTest.realProviderSettledDeleteCompactionAndLateFinalizeReplayKeepTombstone` combines a settled real-provider PUT and DELETE, recovery compaction, and a late verified completion replay. The object remains absent, its attempt stays cleanup-confirmed with locator/digests cleared, and the parent remains purged with no selected attempt. |
 | B10 lost finalize response/replay | **Surrogate proof:** `FileOwnerContractIntegrationTest.finalizeReplayAndArchiveTrashSurrogatePreserveVersionAndBytes`; actual Note finalize endpoint is downstream. |
 
+### Final review-remediation verification (2026-11-29)
+
+The final local remediation run was performed on `feature/77-file-recovery`
+after adding the B02 fault cases and real scheduled-shutdown test described
+above:
+
+| Command | Result |
+| --- | --- |
+| `server/./mvnw -Duser.timezone=UTC test` | Passed: 559 tests, 0 failures, 0 errors, 1 opt-in EXPLAIN test skipped because `file.recovery.explain` was unset. |
+| `server/./mvnw -Duser.timezone=UTC verify` | Passed: same 559 tests, SpotBugs 0 findings, JaCoCo XML validation passed. |
+| `server/./mvnw -B -ntp -Duser.timezone=UTC dependency:build-classpath -DincludeScope=test -Dmdep.outputFile=target/sonar-test-classpath.txt` | Passed; the existing nonempty test classpath was current. |
+| `client/npm ci --legacy-peer-deps --ignore-scripts` | Passed. |
+| `client/npm run verify` | Passed: lint (3 existing warnings, 0 errors), formatting, coverage tests/assertions, and production build. |
+| `client/npm run test:e2e:install` | Could not install OS packages because `sudo` is blocked by the container's `no new privileges` setting. Chromium was already installed. |
+| `client/npm run test:e2e` | First run overlapped Docker-heavy Maven verification and had 5 failures/100 passes; rerun after Maven finished passed all 105 tests. |
+| `./mvnw -Duser.timezone=UTC -Dfile.recovery.explain=true test -Dtest=FileRecoveryPersistenceIntegrationTest#explainsProductionQueriesAgainstRepresentativeRecoveryBacklogs` | Passed: 1 opt-in PostgreSQL 17 EXPLAIN test. |
+| `git diff --check` and `./mvnw -Duser.timezone=UTC spotless:check` | Passed. |
+
+The overlapping E2E failures were in cross-tab session and registration smoke
+flows; all five passed in the subsequent full 105-test run without backend
+verification competing for resources. The failed OS dependency installation
+did not block Playwright because the required browser was preinstalled.
+Hosted PR checks for the final pushed commit are recorded below once Actions
+completes.
+
 ### F97 review findings
 
 | Finding | Disposition |
 | --- | --- |
-| F97-01 R5 deployment evidence | **Blocked** pending operator evidence; no waiver. |
+| F97-01 R5 deployment evidence | **OPEN — strict merge gate** pending operator evidence; no waiver. |
 | F97-02 late PUT + lost ACK | **Addressed:** Tasks 1–2; commit `d68ba37`; real provider success, lost response, late object, hourly revisit, repeated 3 times. |
-| F97-03 real provider/restart/lease matrix | **Addressed:** Tasks 1–3 plus Task 7 follow-up tests; A13 restart-during-partial-PUT and B09 settled-delete/compaction/replay now have dedicated real-provider coverage. |
+| F97-03 real provider/restart/lease matrix | **Addressed:** the four B02 scenarios above prove deferred COMMIT rollback/restart, unsettled DELETE acknowledgement/restart, settlement during an active real DELETE lease (3 repetitions), and UNKNOWN-loser cleanup beside a claimed real winner. Existing A13 restart-during-partial-PUT and B09 settled-delete/compaction/replay coverage remains. |
 | F97-04 owner mutation surrogate | **Addressed as authorized:** Task 4, commit `54120a1`; actual Note integration remains downstream. |
-| F97-05 shutdown admission | **Addressed:** Task 5, commit `99d5c95`; current context-close event test drives the owning event directly because Spring's test-managed context cannot be manually closed in-method. |
+| F97-05 shutdown admission | **Addressed:** `FileRecoveryShutdownIntegrationTest.actualContextCloseDuringDeleteStopsAdmissionAndRestartResumes` uses two owned application contexts with the managed scheduler enabled. The first is actually closed during a blocked real SeaweedFS DELETE; committed rows prove no second admission and the restarted scheduler processes that row once. The event-only test remains separate characterization coverage. |
 | F97-06 diagnostics/fairness/query plans | **Addressed:** Task 6, commit `02e40af`; 32-test matrix plus opt-in PostgreSQL 17 EXPLAIN fixture, no unjustified index/schema change. |
-| F97-07 stale validation report | **Addressed:** this matrix corrects the baseline and records local evidence; hosted run 247 passed backend, frontend, Playwright, and SonarCloud on the tested code head `ec18b38`. |
+| F97-07 stale validation report | **Addressed:** this report distinguishes historical results from the new acceptance evidence, names the opt-in EXPLAIN condition precisely, and identifies R5 as an open merge gate. Hosted CI for the final follow-up head will be recorded after completion. |
 
-## Deployment gate and limitations
+## R5 merge gate and limitations
 
 Repository inspection found local Compose and test configuration but no
 production deployment manifest or authenticated production bucket access.
@@ -218,8 +248,8 @@ not prove that the actual deployment bucket is private, has never been
 versioned, has Object Lock/retention disabled, or has no replication/provider
 policy that retains deleted data. Nor can the repository test verify the
 separately operated deployment's bootstrap credentials and health checks.
-Those are R5 release prerequisites. They remain unknown, so the implementation
-must not be approved for merge or deployment until an operator supplies
+Those are R5 merge prerequisites. They remain unknown, so the implementation
+must not receive final merge approval until an operator supplies
 read-only configuration evidence and completes an authenticated disposable
 object write/read/delete check against the actual bucket.
 
@@ -228,7 +258,7 @@ posted there as comment `7239547131`; it asks the operator for sanitized
 configuration evidence and the results of an authorized disposable-object
 check. No actual deployment bucket has been accessed or mutated by this
 verification. The request remains unanswered as of this report update.
-R5 remains BLOCKED/OPEN pending that operator evidence. The branch's
+R5 remains OPEN as a strict merge gate pending that operator evidence. The branch's
 Actions workflow runs backend, frontend, Playwright and SonarCloud for pull
 requests targeting `master`. Run 247 for tested head `ec18b38` passed all four
 jobs. Later commits should use their own Actions run as the current hosted CI

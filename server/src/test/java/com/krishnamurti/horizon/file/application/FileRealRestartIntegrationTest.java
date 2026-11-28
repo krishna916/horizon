@@ -13,8 +13,13 @@ import com.krishnamurti.horizon.file.api.model.FileDescriptor;
 import com.krishnamurti.horizon.file.api.model.FileReference;
 import com.krishnamurti.horizon.file.api.model.FileScope;
 import com.krishnamurti.horizon.file.api.query.ReadFileQuery;
+import com.krishnamurti.horizon.file.application.port.DeleteResult;
 import com.krishnamurti.horizon.file.application.port.ObjectKey;
+import com.krishnamurti.horizon.file.application.port.ObjectMetadata;
 import com.krishnamurti.horizon.file.application.port.ObjectStorage;
+import com.krishnamurti.horizon.file.application.port.ObjectWriteRequest;
+import com.krishnamurti.horizon.file.application.port.StoredObject;
+import com.krishnamurti.horizon.file.application.port.WriteResult;
 import com.krishnamurti.horizon.file.domain.TransferOutcome;
 import com.krishnamurti.horizon.file.infrastructure.persistence.FileTransferAttemptRepository;
 import com.krishnamurti.horizon.file.infrastructure.storage.SeaweedFsTestConfiguration;
@@ -27,8 +32,13 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.boot.health.contributor.Status;
@@ -47,6 +57,501 @@ import org.testcontainers.utility.DockerImageName;
 /** Proves File records and object bytes survive a real application and provider restart. */
 class FileRealRestartIntegrationTest {
     private static final byte[] WEBP = fixture("file/fixtures/static.webp");
+
+    private static final class PutAcknowledgementLossStorage implements ObjectStorage {
+        private final ObjectStorage delegate;
+
+        private PutAcknowledgementLossStorage(ObjectStorage delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public WriteResult put(ObjectWriteRequest request) {
+            delegate.put(request);
+            throw new IllegalStateException("simulated lost successful PUT acknowledgement");
+        }
+
+        @Override
+        public ObjectMetadata head(ObjectKey key) {
+            return delegate.head(key);
+        }
+
+        @Override
+        public StoredObject get(ObjectKey key) {
+            return delegate.get(key);
+        }
+
+        @Override
+        public DeleteResult delete(ObjectKey key) {
+            return delegate.delete(key);
+        }
+
+        @Override
+        public void checkAvailability() {
+            delegate.checkAvailability();
+        }
+    }
+
+    private static final class DeleteAcknowledgementCrashStorage implements ObjectStorage {
+        private final ObjectStorage delegate;
+
+        private DeleteAcknowledgementCrashStorage(ObjectStorage delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public WriteResult put(ObjectWriteRequest request) {
+            return delegate.put(request);
+        }
+
+        @Override
+        public ObjectMetadata head(ObjectKey key) {
+            return delegate.head(key);
+        }
+
+        @Override
+        public StoredObject get(ObjectKey key) {
+            return delegate.get(key);
+        }
+
+        @Override
+        public DeleteResult delete(ObjectKey key) {
+            DeleteResult acknowledgement = delegate.delete(key);
+            assertThat(acknowledgement).isEqualTo(DeleteResult.ACKNOWLEDGED);
+            throw new AssertionError("simulated process loss after real DELETE acknowledgement");
+        }
+
+        @Override
+        public void checkAvailability() {
+            delegate.checkAvailability();
+        }
+    }
+
+    static final class ShutdownDeleteBarrierStorage implements ObjectStorage {
+        private final ObjectStorage delegate;
+        private final AtomicInteger deleteCalls = new AtomicInteger();
+        private final CountDownLatch deleteEntered = new CountDownLatch(1);
+        private final CountDownLatch releaseDelete = new CountDownLatch(1);
+
+        ShutdownDeleteBarrierStorage(ObjectStorage delegate, boolean blockFirstDelete) {
+            this.delegate = delegate;
+            if (!blockFirstDelete) releaseDelete.countDown();
+        }
+
+        @Override
+        public WriteResult put(ObjectWriteRequest request) {
+            return delegate.put(request);
+        }
+
+        @Override
+        public ObjectMetadata head(ObjectKey key) {
+            return delegate.head(key);
+        }
+
+        @Override
+        public StoredObject get(ObjectKey key) {
+            return delegate.get(key);
+        }
+
+        @Override
+        public DeleteResult delete(ObjectKey key) {
+            DeleteResult result = delegate.delete(key);
+            if (deleteCalls.incrementAndGet() == 1) {
+                deleteEntered.countDown();
+                try {
+                    if (!releaseDelete.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("shutdown DELETE barrier timed out");
+                    }
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(
+                            "shutdown DELETE barrier interrupted", exception);
+                }
+            }
+            return result;
+        }
+
+        @Override
+        public void checkAvailability() {
+            delegate.checkAvailability();
+        }
+
+        void awaitDelete() throws InterruptedException {
+            assertThat(deleteEntered.await(10, TimeUnit.SECONDS)).isTrue();
+        }
+
+        void releaseDelete() {
+            releaseDelete.countDown();
+        }
+
+        void awaitDeleteCount(int count) throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (deleteCalls.get() < count && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertThat(deleteCalls.get()).isEqualTo(count);
+        }
+
+        int deleteCalls() {
+            return deleteCalls.get();
+        }
+    }
+
+    @Test
+    void databaseCommitFailureAfterRealPutRecoversAfterRestart() throws Exception {
+        Path data = Files.createTempDirectory("horizon-real-put-commit-failure-");
+        Path volume = Files.createDirectories(data.resolve("objects"));
+        Path staging = Files.createDirectories(data.resolve("staging"));
+        GenericContainer<?> seaweed = SeaweedFsTestConfiguration.container(volume);
+        FileScope scope = FilePrepareIntegrationTest.scope(98L, "real-put-commit-failure");
+        UUID fileId;
+        String objectKey;
+        try (PostgreSQLContainer database =
+                new PostgreSQLContainer(DockerImageName.parse("postgres:17"))) {
+            database.start();
+            try {
+                seaweed.start();
+                try (ConfigurableApplicationContext first =
+                        start(database, staging, endpoint(seaweed))) {
+                    JdbcTemplate jdbc = first.getBean(JdbcTemplate.class);
+                    jdbc.update(
+                            "insert into users (id, email, password_hash, first_name, last_name,"
+                                    + " created_at, updated_at) values (98,"
+                                    + " 'real-commit-failure@example.test', 'test-hash', 'Real',"
+                                    + " 'CommitFailure', now(), now())");
+                    FileService files = first.getBean(FileService.class);
+                    TransactionTemplate transaction =
+                            new TransactionTemplate(
+                                    first.getBean(PlatformTransactionManager.class));
+                    var prepared =
+                            transaction.execute(
+                                    status ->
+                                            files.prepare(
+                                                    new PrepareFileCommand(
+                                                            UUID.randomUUID(),
+                                                            scope,
+                                                            new FileDescriptor(
+                                                                    "commit-failure.webp",
+                                                                    "image/webp",
+                                                                    WEBP.length,
+                                                                    sha256(WEBP)))));
+                    fileId = prepared.fileId();
+                    installDeferredVerifiedCommitFailure(jdbc);
+                    try {
+                        assertThatThrownBy(
+                                        () ->
+                                                files.transfer(
+                                                        new com.krishnamurti.horizon.file.api
+                                                                .command.TransferFileCommand(
+                                                                new FileReference(fileId, scope),
+                                                                WEBP.length,
+                                                                new java.io.ByteArrayInputStream(
+                                                                        WEBP))))
+                                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+                    } finally {
+                        assertThat(
+                                        jdbc.queryForObject(
+                                                "select is_called from"
+                                                        + " file_commit_failure_observed",
+                                                Boolean.class))
+                                .isTrue();
+                        dropDeferredVerifiedCommitFailure(jdbc);
+                    }
+
+                    var attempt =
+                            first.getBean(FileTransferAttemptRepository.class)
+                                    .findAllByFileIdOrderByCreatedAtAsc(fileId)
+                                    .getFirst();
+                    objectKey = attempt.getObjectKey();
+                    assertThat(attempt.getOutcome()).isEqualTo(TransferOutcome.PENDING);
+                    assertThat(attempt.getWriteSettledAt()).isNull();
+                    assertThat(attempt.getCleanupConfirmedAt()).isNull();
+                    assertThat(
+                                    jdbc.queryForObject(
+                                            "select selected_attempt_id from file_metadata where"
+                                                    + " id=?",
+                                            UUID.class,
+                                            fileId))
+                            .isNull();
+                    try (var object =
+                                    first.getBean(ObjectStorage.class)
+                                            .get(new ObjectKey(objectKey));
+                            ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                        object.content().transferTo(output);
+                        assertThat(output.toByteArray()).containsExactly(WEBP);
+                    }
+                }
+
+                seaweed.stop();
+                seaweed.start();
+                try (ConfigurableApplicationContext restarted =
+                        start(database, staging, endpoint(seaweed))) {
+                    JdbcTemplate jdbc = restarted.getBean(JdbcTemplate.class);
+                    assertThat(
+                                    restarted
+                                            .getBean(ObjectStorage.class)
+                                            .head(new ObjectKey(objectKey))
+                                            .found())
+                            .isTrue();
+                    try (var object =
+                                    restarted
+                                            .getBean(ObjectStorage.class)
+                                            .get(new ObjectKey(objectKey));
+                            ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                        object.content().transferTo(output);
+                        assertThat(output.toByteArray()).containsExactly(WEBP);
+                    }
+                    restarted.getBean(FileRecoveryWorker.class).runCycle();
+                    assertThat(
+                                    restarted
+                                            .getBean(ObjectStorage.class)
+                                            .head(new ObjectKey(objectKey))
+                                            .found())
+                            .isTrue();
+
+                    jdbc.update(
+                            "update file_metadata set created_at=now()-interval '2 days',"
+                                    + " expires_at=now()-interval '1 day' where id=?",
+                            fileId);
+                    restarted.getBean(FileRecoveryWorker.class).runCycle();
+                    restarted.getBean(FileRecoveryWorker.class).runCycle();
+                    var expiredAttempt =
+                            restarted
+                                    .getBean(FileTransferAttemptRepository.class)
+                                    .findAllByFileIdOrderByCreatedAtAsc(fileId)
+                                    .getFirst();
+                    assertThat(expiredAttempt.getOutcome()).isEqualTo(TransferOutcome.UNKNOWN);
+                    assertThat(expiredAttempt.getObjectKey()).isEqualTo(objectKey);
+                    assertThat(expiredAttempt.getWriteSettledAt()).isNull();
+                    assertThat(expiredAttempt.getCleanupConfirmedAt()).isNull();
+                    assertThat(expiredAttempt.getNextCleanupAt())
+                            .isBetween(
+                                    expiredAttempt.getLastCleanupAttemptAt().plusSeconds(3500),
+                                    expiredAttempt.getLastCleanupAttemptAt().plusSeconds(3700));
+                    assertThat(
+                                    jdbc.queryForObject(
+                                            "select expiry_recorded_at is not null and purged_at is"
+                                                    + " null and selected_attempt_id is null from"
+                                                    + " file_metadata where id=?",
+                                            Boolean.class,
+                                            fileId))
+                            .isTrue();
+                    assertThat(
+                                    restarted
+                                            .getBean(ObjectStorage.class)
+                                            .head(new ObjectKey(objectKey))
+                                            .found())
+                            .isFalse();
+
+                    jdbc.update(
+                            "update file_transfer_attempt set next_cleanup_at=now()-interval"
+                                    + " '1 second' where file_id=?",
+                            fileId);
+                    restarted.getBean(FileRecoveryWorker.class).runCycle();
+                    var revisited =
+                            restarted
+                                    .getBean(FileTransferAttemptRepository.class)
+                                    .findAllByFileIdOrderByCreatedAtAsc(fileId)
+                                    .getFirst();
+                    assertThat(revisited.getObjectKey()).isEqualTo(objectKey);
+                    assertThat(revisited.getWriteSettledAt()).isNull();
+                    assertThat(revisited.getCleanupConfirmedAt()).isNull();
+                    assertThat(revisited.getNextCleanupAt())
+                            .isAfter(revisited.getLastCleanupAttemptAt());
+                    assertThat(
+                                    restarted
+                                            .getBean(ObjectStorage.class)
+                                            .head(new ObjectKey(objectKey))
+                                            .found())
+                            .isFalse();
+                }
+            } finally {
+                makeContainerDataRemovable(seaweed);
+                if (seaweed.isRunning()) seaweed.stop();
+            }
+        } finally {
+            deleteTree(data);
+        }
+    }
+
+    @Test
+    void unsettledDeleteAckCrashReplaysWithoutConfirmation() throws Exception {
+        Path data = Files.createTempDirectory("horizon-unsettled-delete-crash-");
+        Path volume = Files.createDirectories(data.resolve("objects"));
+        Path staging = Files.createDirectories(data.resolve("staging"));
+        GenericContainer<?> seaweed = SeaweedFsTestConfiguration.container(volume);
+        FileScope scope = FilePrepareIntegrationTest.scope(98L, "unsettled-delete-crash");
+        UUID fileId;
+        UUID attemptId;
+        UUID firstToken;
+        String objectKey;
+        try (PostgreSQLContainer database =
+                new PostgreSQLContainer(DockerImageName.parse("postgres:17"))) {
+            database.start();
+            try {
+                seaweed.start();
+                try (ConfigurableApplicationContext first =
+                        start(database, staging, endpoint(seaweed))) {
+                    JdbcTemplate jdbc = first.getBean(JdbcTemplate.class);
+                    jdbc.update(
+                            "insert into users (id, email, password_hash, first_name, last_name,"
+                                    + " created_at, updated_at) values (98,"
+                                    + " 'unsettled-crash@example.test', 'test-hash', 'Unsettled',"
+                                    + " 'Crash', now(), now())");
+                    FileService files = first.getBean(FileService.class);
+                    TransactionTemplate transaction =
+                            new TransactionTemplate(
+                                    first.getBean(PlatformTransactionManager.class));
+                    var prepared =
+                            transaction.execute(
+                                    status ->
+                                            files.prepare(
+                                                    new PrepareFileCommand(
+                                                            UUID.randomUUID(),
+                                                            scope,
+                                                            new FileDescriptor(
+                                                                    "unsettled-crash.webp",
+                                                                    "image/webp",
+                                                                    WEBP.length,
+                                                                    sha256(WEBP)))));
+                    fileId = prepared.fileId();
+                    DefaultFileService lostAckService =
+                            new DefaultFileService(
+                                    first.getBean(
+                                            com.krishnamurti.horizon.file.infrastructure.persistence
+                                                    .FileMetadataPersistence.class),
+                                    first.getBean(
+                                            com.krishnamurti.horizon.file.infrastructure.persistence
+                                                    .FileMetadataRepository.class),
+                                    first.getBean(FileTransactions.class),
+                                    first.getBean(
+                                            com.krishnamurti.horizon.file.infrastructure
+                                                    .FileProperties.class),
+                                    first.getBean(
+                                            com.krishnamurti.horizon.file.infrastructure.staging
+                                                    .FileStagingService.class),
+                                    first.getBean(
+                                            com.krishnamurti.horizon.file.infrastructure.validation
+                                                    .FileValidationService.class),
+                                    new PutAcknowledgementLossStorage(
+                                            first.getBean(ObjectStorage.class)),
+                                    first.getBean(
+                                            com.krishnamurti.horizon.file.infrastructure.FileMetrics
+                                                    .class),
+                                    first.getBean(RecoveryClock.class));
+                    var result =
+                            lostAckService.transfer(
+                                    new com.krishnamurti.horizon.file.api.command
+                                            .TransferFileCommand(
+                                            new FileReference(fileId, scope),
+                                            WEBP.length,
+                                            new java.io.ByteArrayInputStream(WEBP)));
+                    assertThat(result.disposition())
+                            .isEqualTo(
+                                    com.krishnamurti.horizon.file.api.model.TransferDisposition
+                                            .OUTCOME_UNKNOWN);
+                    var attempt =
+                            first.getBean(FileTransferAttemptRepository.class)
+                                    .findAllByFileIdOrderByCreatedAtAsc(fileId)
+                                    .getFirst();
+                    attemptId = attempt.getId();
+                    objectKey = attempt.getObjectKey();
+                    assertThat(attempt.getOutcome()).isEqualTo(TransferOutcome.UNKNOWN);
+                    assertThat(attempt.getWriteSettledAt()).isNull();
+                    assertThat(
+                                    first.getBean(ObjectStorage.class)
+                                            .head(new ObjectKey(objectKey))
+                                            .found())
+                            .isTrue();
+                    transaction.executeWithoutResult(
+                            status ->
+                                    files.requestCleanup(
+                                            new CleanupFileCommand(
+                                                    new FileReference(fileId, scope))));
+
+                    FileRecoveryWorker crashingWorker =
+                            new FileRecoveryWorker(
+                                    first.getBean(
+                                            com.krishnamurti.horizon.file.infrastructure.persistence
+                                                    .FileRecoveryPersistence.class),
+                                    first.getBean(FileRecoveryTransactions.class),
+                                    new DeleteAcknowledgementCrashStorage(
+                                            first.getBean(ObjectStorage.class)),
+                                    first.getBean(RecoveryClock.class),
+                                    first.getBean(
+                                            com.krishnamurti.horizon.file.infrastructure
+                                                    .FileProperties.class),
+                                    first.getBean(
+                                            com.krishnamurti.horizon.file.infrastructure
+                                                    .FileRecoveryMetrics.class));
+                    assertThatThrownBy(crashingWorker::runCycle)
+                            .isInstanceOf(AssertionError.class)
+                            .hasMessageContaining("after real DELETE acknowledgement");
+                    var afterCrash =
+                            first.getBean(FileTransferAttemptRepository.class)
+                                    .findAllByFileIdOrderByCreatedAtAsc(fileId)
+                                    .getFirst();
+                    firstToken = afterCrash.getCleanupLeaseToken();
+                    assertThat(firstToken).isNotNull();
+                    assertThat(afterCrash.getObjectKey()).isEqualTo(objectKey);
+                    assertThat(afterCrash.getWriteSettledAt()).isNull();
+                    assertThat(afterCrash.getCleanupConfirmedAt()).isNull();
+                    assertThat(
+                                    first.getBean(ObjectStorage.class)
+                                            .head(new ObjectKey(objectKey))
+                                            .found())
+                            .isFalse();
+                }
+
+                seaweed.stop();
+                seaweed.start();
+                try (ConfigurableApplicationContext restarted =
+                        start(database, staging, endpoint(seaweed))) {
+                    JdbcTemplate jdbc = restarted.getBean(JdbcTemplate.class);
+                    var persisted =
+                            restarted
+                                    .getBean(FileTransferAttemptRepository.class)
+                                    .findAllByFileIdOrderByCreatedAtAsc(fileId)
+                                    .getFirst();
+                    assertThat(persisted.getCleanupLeaseToken()).isEqualTo(firstToken);
+                    assertThat(persisted.getObjectKey()).isEqualTo(objectKey);
+                    assertThat(persisted.getWriteSettledAt()).isNull();
+                    assertThat(persisted.getCleanupConfirmedAt()).isNull();
+                    jdbc.update(
+                            "update file_transfer_attempt set cleanup_lease_until=now()-interval"
+                                    + " '1 second', next_cleanup_at=now()-interval '1 second'"
+                                    + " where id=?",
+                            attemptId);
+                    restarted.getBean(FileRecoveryWorker.class).runCycle();
+                    var replayed =
+                            restarted
+                                    .getBean(FileTransferAttemptRepository.class)
+                                    .findAllByFileIdOrderByCreatedAtAsc(fileId)
+                                    .getFirst();
+                    assertThat(replayed.getCleanupLeaseToken()).isNull();
+                    assertThat(replayed.getCleanupAttemptCount()).isEqualTo(2L);
+                    assertThat(replayed.getObjectKey()).isEqualTo(objectKey);
+                    assertThat(replayed.getWriteSettledAt()).isNull();
+                    assertThat(replayed.getCleanupConfirmedAt()).isNull();
+                    assertThat(replayed.getNextCleanupAt())
+                            .isBetween(
+                                    replayed.getLastCleanupAttemptAt().plusSeconds(3500),
+                                    replayed.getLastCleanupAttemptAt().plusSeconds(3700));
+                    assertThat(
+                                    restarted
+                                            .getBean(ObjectStorage.class)
+                                            .head(new ObjectKey(objectKey))
+                                            .found())
+                            .isFalse();
+                }
+            } finally {
+                makeContainerDataRemovable(seaweed);
+                if (seaweed.isRunning()) seaweed.stop();
+            }
+        } finally {
+            deleteTree(data);
+        }
+    }
 
     @Test
     void realApplicationRestartRetainsDatabaseAndObjectVolume() throws Exception {
@@ -363,6 +868,28 @@ class FileRealRestartIntegrationTest {
         return "http://" + seaweed.getHost() + ":" + seaweed.getMappedPort(8333);
     }
 
+    private static void installDeferredVerifiedCommitFailure(JdbcTemplate jdbc) {
+        jdbc.execute("CREATE SEQUENCE file_commit_failure_observed");
+        jdbc.execute(
+                "CREATE FUNCTION fail_verified_file_attempt_at_commit() RETURNS trigger"
+                        + " LANGUAGE plpgsql AS $$ BEGIN IF NEW.outcome='VERIFIED' AND"
+                        + " NEW.write_settled_at IS NOT NULL THEN PERFORM"
+                        + " nextval('file_commit_failure_observed'); RAISE EXCEPTION"
+                        + " 'forced deferred File commit failure'; END IF; RETURN NEW; END $$");
+        jdbc.execute(
+                "CREATE CONSTRAINT TRIGGER fail_verified_file_attempt_commit AFTER UPDATE ON"
+                        + " file_transfer_attempt DEFERRABLE INITIALLY DEFERRED FOR EACH ROW"
+                        + " EXECUTE FUNCTION fail_verified_file_attempt_at_commit()");
+    }
+
+    private static void dropDeferredVerifiedCommitFailure(JdbcTemplate jdbc) {
+        jdbc.execute(
+                "DROP TRIGGER IF EXISTS fail_verified_file_attempt_commit ON"
+                        + " file_transfer_attempt");
+        jdbc.execute("DROP FUNCTION IF EXISTS fail_verified_file_attempt_at_commit()");
+        jdbc.execute("DROP SEQUENCE IF EXISTS file_commit_failure_observed");
+    }
+
     private static byte[] fixture(String resource) {
         try (var input =
                 FileRealRestartIntegrationTest.class
@@ -383,7 +910,7 @@ class FileRealRestartIntegrationTest {
         }
     }
 
-    private static void deleteTree(Path root) throws java.io.IOException {
+    static void deleteTree(Path root) throws java.io.IOException {
         if (!Files.exists(root)) return;
         try (var paths = Files.walk(root)) {
             for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
@@ -392,7 +919,7 @@ class FileRealRestartIntegrationTest {
         }
     }
 
-    private static void makeContainerDataRemovable(GenericContainer<?> container) {
+    static void makeContainerDataRemovable(GenericContainer<?> container) {
         try {
             if (!container.isRunning()) container.start();
             var result = container.execInContainer("sh", "-c", "chmod -R a+rwX /data");
@@ -423,8 +950,23 @@ class FileRealRestartIntegrationTest {
 
         @Bean
         @Primary
-        ObjectStorage restartObjectStorage(RealProviderFixture restartRealProvider) {
-            return restartRealProvider.storage();
+        ObjectStorage restartObjectStorage(
+                RealProviderFixture restartRealProvider,
+                ObjectProvider<ShutdownDeleteBarrierStorage> shutdownBarrier) {
+            ShutdownDeleteBarrierStorage barrier = shutdownBarrier.getIfAvailable();
+            return barrier == null ? restartRealProvider.storage() : barrier;
+        }
+
+        @Bean
+        @ConditionalOnProperty(
+                name = "test.file.storage.shutdown-delete-barrier",
+                havingValue = "true")
+        ShutdownDeleteBarrierStorage shutdownDeleteBarrierStorage(
+                RealProviderFixture restartRealProvider, Environment environment) {
+            return new ShutdownDeleteBarrierStorage(
+                    restartRealProvider.storage(),
+                    environment.getProperty(
+                            "test.file.storage.block-first-delete", Boolean.class, false));
         }
     }
 }
