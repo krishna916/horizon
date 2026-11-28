@@ -235,8 +235,9 @@ above:
 The opt-in EXPLAIN and Playwright commands required Docker and localhost access
 respectively; both passed with the required local access. The first sandboxed
 attempts could not access those services and are not test failures. Hosted CI
-for the corrected PR head remains the final verification gate before final
-review.
+[run 255](https://github.com/krishna916/horizon/actions/runs/46186444568) passed
+backend, frontend, Playwright, and SonarCloud on correction commit `e3cd73a`.
+Any later PR head must also pass all applicable checks before final review.
 
 The overlapping E2E failures were in cross-tab session and registration smoke
 flows; all five passed in the subsequent full 105-test run without backend
