@@ -21,6 +21,9 @@ import com.krishnamurti.horizon.file.application.port.ObjectWriteRequest;
 import com.krishnamurti.horizon.file.application.port.StoredObject;
 import com.krishnamurti.horizon.file.application.port.WriteResult;
 import com.krishnamurti.horizon.file.domain.TransferOutcome;
+import com.krishnamurti.horizon.file.infrastructure.FileProperties;
+import com.krishnamurti.horizon.file.infrastructure.FileRecoveryMetrics;
+import com.krishnamurti.horizon.file.infrastructure.persistence.FileRecoveryPersistence;
 import com.krishnamurti.horizon.file.infrastructure.persistence.FileTransferAttemptRepository;
 import com.krishnamurti.horizon.file.infrastructure.storage.SeaweedFsTestConfiguration;
 import com.krishnamurti.horizon.file.infrastructure.storage.s3.RealProviderFixture;
@@ -124,6 +127,52 @@ class FileRealRestartIntegrationTest {
         @Override
         public void checkAvailability() {
             delegate.checkAvailability();
+        }
+    }
+
+    private static final class LeaseTokenObservingStorage implements ObjectStorage {
+        private final ObjectStorage delegate;
+        private final JdbcTemplate jdbc;
+        private UUID observedToken;
+
+        private LeaseTokenObservingStorage(ObjectStorage delegate, JdbcTemplate jdbc) {
+            this.delegate = delegate;
+            this.jdbc = jdbc;
+        }
+
+        @Override
+        public WriteResult put(ObjectWriteRequest request) {
+            return delegate.put(request);
+        }
+
+        @Override
+        public ObjectMetadata head(ObjectKey key) {
+            return delegate.head(key);
+        }
+
+        @Override
+        public StoredObject get(ObjectKey key) {
+            return delegate.get(key);
+        }
+
+        @Override
+        public DeleteResult delete(ObjectKey key) {
+            observedToken =
+                    jdbc.queryForObject(
+                            "select cleanup_lease_token from file_transfer_attempt where"
+                                    + " object_key=?",
+                            UUID.class,
+                            key.value());
+            return delegate.delete(key);
+        }
+
+        @Override
+        public void checkAvailability() {
+            delegate.checkAvailability();
+        }
+
+        private UUID observedToken() {
+            return observedToken;
         }
     }
 
@@ -522,7 +571,18 @@ class FileRealRestartIntegrationTest {
                                     + " '1 second', next_cleanup_at=now()-interval '1 second'"
                                     + " where id=?",
                             attemptId);
-                    restarted.getBean(FileRecoveryWorker.class).runCycle();
+                    LeaseTokenObservingStorage replayStorage =
+                            new LeaseTokenObservingStorage(
+                                    restarted.getBean(ObjectStorage.class), jdbc);
+                    new FileRecoveryWorker(
+                                    restarted.getBean(FileRecoveryPersistence.class),
+                                    restarted.getBean(FileRecoveryTransactions.class),
+                                    replayStorage,
+                                    restarted.getBean(RecoveryClock.class),
+                                    restarted.getBean(FileProperties.class),
+                                    restarted.getBean(FileRecoveryMetrics.class))
+                            .runCycle();
+                    assertThat(replayStorage.observedToken()).isNotNull().isNotEqualTo(firstToken);
                     var replayed =
                             restarted
                                     .getBean(FileTransferAttemptRepository.class)

@@ -527,11 +527,26 @@ class FileRealProviderIntegrationTest {
                 owner.inTransaction(() -> files.claim(new ClaimFileCommand(reference)));
                 UUID selected = selectedAttempt(prepared.fileId());
                 assertThat(selected).isEqualTo(winner.getId());
-
-                jdbc.update(
-                        "update file_transfer_attempt set cleanup_requested_at=clock_timestamp(),"
-                            + " next_cleanup_at=clock_timestamp()-interval '1 second' where id=?",
-                        loser.getId());
+                var beforeCleanup =
+                        attempts.findAllByFileIdOrderByCreatedAtAsc(prepared.fileId()).stream()
+                                .filter(a -> a.getId().equals(loser.getId()))
+                                .findFirst()
+                                .orElseThrow();
+                assertThat(beforeCleanup.getCleanupRequestedAt()).isNull();
+                assertThat(beforeCleanup.getNextCleanupAt()).isNull();
+                assertThat(
+                                recoveryPersistence
+                                        .findCandidates(
+                                                FileRecoveryPersistence.WorkKind.DELETE_ATTEMPT,
+                                                recoveryClock.now(),
+                                                fileProperties.getRecovery().getBatchSize())
+                                        .stream()
+                                        .anyMatch(
+                                                candidate ->
+                                                        candidate
+                                                                .attemptId()
+                                                                .equals(loser.getId())))
+                        .isTrue();
                 DeleteCountingStorage counting = new DeleteCountingStorage(provider.storage());
                 recoveryWorker(counting).runCycle();
                 var afterFirstDelete =
@@ -544,8 +559,11 @@ class FileRealProviderIntegrationTest {
                 assertThat(counting.deleteCalls()).isEqualTo(1);
                 assertThat(retainedLoser.getOutcome()).isEqualTo(TransferOutcome.UNKNOWN);
                 assertThat(retainedLoser.getObjectKey()).isEqualTo(loserKey);
+                assertThat(retainedLoser.getCleanupRequestedAt()).isNotNull();
                 assertThat(retainedLoser.getWriteSettledAt()).isNull();
                 assertThat(retainedLoser.getCleanupConfirmedAt()).isNull();
+                assertThat(retainedLoser.getCleanupLeaseToken()).isNull();
+                assertThat(retainedLoser.getLastCleanupAttemptAt()).isNotNull();
                 assertThat(retainedLoser.getNextCleanupAt())
                         .isAfter(retainedLoser.getLastCleanupAttemptAt());
                 assertThat(retainedLoser.getNextCleanupAt())

@@ -176,7 +176,7 @@ transaction behavior.
 | R2 irreversible attempt fence / settlement | **Pass:** `FileRecoveryCompletionIntegrationTest.ackUnsettledReschedulesOneHourWithoutConfirmation`, `settlementRecordedAfterClaimRequiresFreshDelete`, and real late-writer tests. |
 | R3 exact bounded fair queue / one-at-a-time lease | **Pass:** worker batch/rotation tests and Task 6 all-work-kind locked-head matrix (batch 1); actual restart and stale-token tests above. |
 | R4 capped equal-jitter retry / fresh DELETE after settlement | **Pass locally:** `FileRecoveryBackoffTest`, completion retry tests and `settlementRecordedAfterClaimRequiresFreshDelete`; real provider race proves a later actual DELETE removes late bytes. |
-| R5 private, non-retaining bucket | **Merge compatibility evidence passed on reviewed head `9d4d446`; release/installation verification OPEN under [#98](https://github.com/krishna916/horizon/issues/98).** Pinned local SeaweedFS is verified; there is no deployment. Actual distribution/installation is not certified. Remaining test corrections and latest-head CI still required for #97. |
+| R5 private, non-retaining bucket | **Merge compatibility evidence passed on pinned local SeaweedFS; release/installation verification OPEN under [#98](https://github.com/krishna916/horizon/issues/98).** There is no current deployment; actual distribution/installation is not certified. The approved amendment makes these mandatory release/installation gates, not a #97 merge blocker. |
 | R6 metrics and no-attempt/mixed-attempt compaction | **Pass locally:** observability tests and `FileOwnerContractIntegrationTest.permanentParentRemovalIsAtomicAndRetainsUnknownAttemptLocator`; `FileRecoveryCompletionIntegrationTest.expiredNoAttemptParentPurges` covers no-attempt compaction. |
 
 ### #75 production fault inputs A11–A15 and B01–B10
@@ -220,6 +220,24 @@ above:
 | `./mvnw -Duser.timezone=UTC -Dfile.recovery.explain=true test -Dtest=FileRecoveryPersistenceIntegrationTest#explainsProductionQueriesAgainstRepresentativeRecoveryBacklogs` | Passed: 1 opt-in PostgreSQL 17 EXPLAIN test. |
 | `git diff --check` and `./mvnw -Duser.timezone=UTC spotless:check` | Passed. |
 
+### Corrective review validation (2026-11-29)
+
+| Check | Result |
+| --- | --- |
+| `FileRealProviderIntegrationTest.realUnknownLoserCleanupPreservesClaimedWinner` | Passed against PostgreSQL and SeaweedFS. The UNKNOWN loser begins with null cleanup intent and deadline, appears in the production candidate query, and is then discovered, fenced, and deleted by the real recovery worker. The winner remains selected, claimed, and readable. Only the second hourly replay's due time is advanced by SQL. |
+| `FileRealRestartIntegrationTest.unsettledDeleteAckCrashReplaysWithoutConfirmation` | Passed against PostgreSQL and SeaweedFS. A test-only storage delegate reads the persisted lease token from an independent JDBC connection immediately before the actual replay DELETE; the observed token is non-null and differs from the pre-crash token. No production API or lease state is seeded. |
+| `server/./mvnw -Duser.timezone=UTC verify` | Passed: 559 tests, 0 failures, 0 errors, 1 opt-in EXPLAIN test skipped; SpotBugs reported 0 findings and JaCoCo XML validation passed. |
+| `server/./mvnw -Duser.timezone=UTC -Dfile.recovery.explain=true test -Dtest=FileRecoveryPersistenceIntegrationTest#explainsProductionQueriesAgainstRepresentativeRecoveryBacklogs` | Passed: 1 opt-in PostgreSQL 17 EXPLAIN test. |
+| `client/npm ci --legacy-peer-deps --ignore-scripts` and `client/npm run verify` | Passed: frontend dependencies installed; lint (3 existing warnings, 0 errors), formatting, coverage tests/assertions, and production build passed. |
+| `client/npm run test:e2e` | Passed: all 105 Playwright tests. |
+| `server/./mvnw -Duser.timezone=UTC spotless:check` and `git diff --check` | Passed. |
+
+The opt-in EXPLAIN and Playwright commands required Docker and localhost access
+respectively; both passed with the required local access. The first sandboxed
+attempts could not access those services and are not test failures. Hosted CI
+for the corrected PR head remains the final verification gate before final
+review.
+
 The overlapping E2E failures were in cross-tab session and registration smoke
 flows; all five passed in the subsequent full 105-test run without backend
 verification competing for resources. The failed OS dependency installation
@@ -235,11 +253,11 @@ as recorded in [PR comment 7244453411](https://github.com/krishna916/horizon/pul
 | --- | --- |
 | F97-01 R5 environment-specific evidence | **Gate placement amended by human 2026-11-29:** pinned-provider merge proof passed at reviewed head; actual release distribution and installation verification remain OPEN under [#98](https://github.com/krishna916/horizon/issues/98). No waiver or false deployment certification. |
 | F97-02 late PUT + lost ACK | **Addressed:** Tasks 1–2; commit `d68ba37`; real provider success, lost response, late object, hourly revisit, repeated 3 times. |
-| F97-03 real provider/restart/lease matrix | **Addressed:** the four B02 scenarios above prove deferred COMMIT rollback/restart, unsettled DELETE acknowledgement/restart, settlement during an active real DELETE lease (3 repetitions), and UNKNOWN-loser cleanup beside a claimed real winner. Existing A13 restart-during-partial-PUT and B09 settled-delete/compaction/replay coverage remains. |
+| F97-03 real provider/restart/lease matrix | **Addressed:** the four B02 scenarios above prove deferred COMMIT rollback/restart, persisted replay lease-token replacement after an unsettled DELETE acknowledgement/restart, settlement during an active real DELETE lease (3 repetitions), and natural UNKNOWN-loser candidate discovery/fencing/real deletion beside a claimed real winner without pre-seeding cleanup intent. Existing A13 restart-during-partial-PUT and B09 settled-delete/compaction/replay coverage remains. |
 | F97-04 owner mutation surrogate | **Addressed as authorized:** Task 4, commit `54120a1`; actual Note integration remains downstream. |
 | F97-05 shutdown admission | **Addressed:** `FileRecoveryShutdownIntegrationTest.actualContextCloseDuringDeleteStopsAdmissionAndRestartResumes` uses two owned application contexts with the managed scheduler enabled. The first is actually closed during a blocked real SeaweedFS DELETE; committed rows prove no second admission and the restarted scheduler processes that row once. The event-only test remains separate characterization coverage. |
 | F97-06 diagnostics/fairness/query plans | **Addressed:** Task 6, commit `02e40af`; 32-test matrix plus opt-in PostgreSQL 17 EXPLAIN fixture, no unjustified index/schema change. |
-| F97-07 stale validation report | **Addressed:** this report distinguishes historical results from the new acceptance evidence, names the opt-in EXPLAIN condition precisely, identifies R5 as an open merge gate, and records hosted run 252 plus the SonarCloud Quality Gate result. |
+| F97-07 stale validation report | **Addressed:** this report distinguishes historical results from fresh local acceptance evidence, names the opt-in EXPLAIN condition precisely, identifies R5 as an open release/installation gate under #98, and records hosted runs only against their exact reviewed heads. |
 
 ## R5 amended gate placement and limitations (2026-11-29)
 
@@ -247,7 +265,7 @@ as recorded in [PR comment 7244453411](https://github.com/krishna916/horizon/pul
 
 The repository's pinned SeaweedFS Testcontainers provider proof establishes the merge-level storage compatibility evidence for the reviewed implementation. It does not establish that the official release distribution or an actual self-hosted bucket is private, never-versioned/non-retaining, free of retention policies preserving deleted data, or correctly bootstrapped. Verify official distribution artifacts and actual installation using the procedure tracked in #98. Operator verification precedes enabling recovery; if unproven, keep it disabled and escalate. No cloud-provider certification or actual deployment access is claimed.
 
-The historical operator request in PR #97 comment `7239547131` is superseded as a merge blocker; its checks remain mandatory at release/installation. Existing report evidence is historical: CI run 253 [46180675278](https://github.com/krishna916/horizon/actions/runs/46180675278) passed at reviewed head `9d4d44605d9cc3cde69708aea357e943eaccabef`; backend discovered 559, passed 558, one opt-in EXPLAIN skipped (separately reported pass). This amendment is a documentation change, not fresh execution evidence. Two minor F97-03 assertions remain: natural UNKNOWN-loser discovery/fencing without synthetic cleanup intent, and observing the new lease token during unsettled replay. Require both corrections and latest-head applicable CI before final review.
+The historical operator request in PR #97 comment `7239547131` is superseded as a merge blocker; its checks remain mandatory at release/installation. Historical CI run 253 [46180675278](https://github.com/krishna916/horizon/actions/runs/46180675278) passed at reviewed head `9d4d44605d9cc3cde69708aea357e943eaccabef`; it is not evidence for later commits. The two F97-03 assertions have now been corrected and the latest local verification is recorded above. Require applicable hosted CI and the SonarCloud Quality Gate on the pushed head before final review.
 
 UNKNOWN writes can remain unresolved indefinitely if a provider keeps
 accepting late writes or cannot provide a conclusive outcome. Their key and
