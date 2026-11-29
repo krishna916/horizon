@@ -3,6 +3,7 @@ package com.krishnamurti.horizon.note.application;
 import com.krishnamurti.horizon.file.api.FileOperationException;
 import com.krishnamurti.horizon.file.api.FileService;
 import com.krishnamurti.horizon.file.api.command.ClaimFileCommand;
+import com.krishnamurti.horizon.file.api.command.CleanupFileCommand;
 import com.krishnamurti.horizon.file.api.command.PrepareFileCommand;
 import com.krishnamurti.horizon.file.api.model.ClaimResult;
 import com.krishnamurti.horizon.file.api.model.FileDescriptor;
@@ -175,6 +176,40 @@ public class NoteAttachmentTransactions {
         }
 
         association.attach(Instant.now());
+        note.touchMetadata();
+        noteRepository.saveAndFlush(note);
+        return mutationResult(userId, note);
+    }
+
+    @Transactional
+    public NoteAttachmentMutationResult removeAttachment(
+            Long noteId, UUID fileId, long expectedVersion) {
+        Long userId = currentUserId();
+        var note =
+                noteRepository
+                        .lockOwnedForTagWrite(noteId, userId)
+                        .orElseThrow(() -> new NoteNotFoundException(noteId));
+        NoteFile association =
+                noteFileRepository
+                        .lockOwned(userId, noteId, fileId)
+                        .filter(row -> row.getRole() == NoteFileRole.ATTACHMENT)
+                        .orElseThrow(() -> new NoteNotFoundException(noteId));
+
+        if (association.getRemovedAt() != null) {
+            return mutationResult(userId, note);
+        }
+        if (!association.isLive()) {
+            throw new NoteNotFoundException(noteId);
+        }
+        if (note.getVersion() != expectedVersion) {
+            throw new NoteVersionConflictException();
+        }
+
+        FileReference reference =
+                new FileReference(
+                        fileId, NoteFileBinding.scope(userId, noteId, NoteFileRole.ATTACHMENT));
+        fileService.requestCleanup(new CleanupFileCommand(reference));
+        association.remove(Instant.now());
         note.touchMetadata();
         noteRepository.saveAndFlush(note);
         return mutationResult(userId, note);

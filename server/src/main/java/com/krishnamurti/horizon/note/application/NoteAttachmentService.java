@@ -78,6 +78,11 @@ public class NoteAttachmentService {
         return transactions.finalizeAttachment(noteId, fileId, expectedVersion);
     }
 
+    public NoteAttachmentMutationResult removeAttachment(
+            Long noteId, UUID fileId, long expectedVersion) {
+        return transactions.removeAttachment(noteId, fileId, expectedVersion);
+    }
+
     public NoteAttachmentListResponse list(Long noteId) {
         List<NoteAttachmentTransactions.AttachmentAdmission> admitted =
                 transactions.liveAttachments(noteId);

@@ -11,6 +11,7 @@ import java.util.UUID;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -114,6 +115,18 @@ public class NoteAttachmentController {
         long expectedVersion = noteRequestMapper.parseExpectedVersionHeader(rawVersion);
         var result =
                 attachmentService.finalizeAttachment(
+                        id, requestMapper.parseCanonicalUuid(fileId, "fileId"), expectedVersion);
+        return responseMapper.toDetail(result.note(), result.tags(), result.attachmentCount());
+    }
+
+    @DeleteMapping("/{id}/files/{fileId}")
+    public NoteDetailResponse removeAttachment(
+            @PathVariable Long id,
+            @PathVariable String fileId,
+            @RequestHeader(name = "X-Expected-Version", required = false) String rawVersion) {
+        long expectedVersion = noteRequestMapper.parseExpectedVersionHeader(rawVersion);
+        var result =
+                attachmentService.removeAttachment(
                         id, requestMapper.parseCanonicalUuid(fileId, "fileId"), expectedVersion);
         return responseMapper.toDetail(result.note(), result.tags(), result.attachmentCount());
     }
