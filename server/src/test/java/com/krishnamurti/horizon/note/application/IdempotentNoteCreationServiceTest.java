@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.krishnamurti.horizon.note.domain.Note;
+import com.krishnamurti.horizon.note.domain.NoteCreationIntent;
 import com.krishnamurti.horizon.note.infrastructure.NoteCreationReceipt;
 import com.krishnamurti.horizon.note.infrastructure.NoteCreationRequestRepository;
 import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
@@ -107,6 +108,47 @@ class IdempotentNoteCreationServiceTest {
                 .isInstanceOf(IllegalArgumentException.class);
 
         verify(requestRepository, never()).claim(eq(12L), eq(key), any());
+    }
+
+    @Test
+    void fileFirstIntentCreatesAnEmptyNoteWithStagedTagsAndIntentSpecificFingerprint() {
+        UUID key = UUID.randomUUID();
+        List<NoteTagSelection> tags = List.of(new NoteTagSelection(null, "Work"));
+        Note created = mock(Note.class);
+        when(created.getId()).thenReturn(82L);
+        when(requestRepository.claim(
+                        eq(12L),
+                        eq(key),
+                        eq(
+                                NoteCreationFingerprint.compute(
+                                        null, null, tags, NoteCreationIntent.FILE_FIRST))))
+                .thenReturn(true);
+        when(commandService.create(null, null, tags, NoteCreationIntent.FILE_FIRST))
+                .thenReturn(created);
+        when(noteTagQueryService.tagsForNotes(12L, List.of(82L))).thenReturn(Map.of());
+
+        NoteCreationResult result =
+                service.createWithTags(key, null, null, tags, NoteCreationIntent.FILE_FIRST);
+
+        assertThat(result.note()).isSameAs(created);
+        verify(requestRepository).complete(12L, key, 82L);
+    }
+
+    @Test
+    void fileFirstReceiptCannotReplayAsNormalCreation() {
+        UUID key = UUID.randomUUID();
+        Map<String, Object> content = body("same content");
+        String fingerprint =
+                NoteCreationFingerprint.compute(
+                        "Title", content, List.of(), NoteCreationIntent.FILE_FIRST);
+        when(requestRepository.claim(12L, key, NoteCreationFingerprint.compute("Title", content)))
+                .thenReturn(false);
+        when(requestRepository.find(12L, key))
+                .thenReturn(Optional.of(new NoteCreationReceipt(fingerprint, 83L)));
+
+        assertThatThrownBy(() -> service.create(key, "Title", content))
+                .isInstanceOf(NoteCreationConflictException.class);
+        verify(noteRepository, never()).findByIdAndUserIdAndDeletedAtIsNull(any(), any());
     }
 
     private static Map<String, Object> body(String text) {

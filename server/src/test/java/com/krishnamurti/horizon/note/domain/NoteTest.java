@@ -55,6 +55,41 @@ class NoteTest {
     }
 
     @Test
+    void fileFirstIntentAllowsAnEmptyParentWithoutChangingNormalCreationRules() {
+        Note note = Note.create(41L, null, null, NoteCreationIntent.FILE_FIRST);
+
+        assertThat(note.getUserId()).isEqualTo(41L);
+        assertThat(note.getTitle()).isNull();
+        assertThat(note.getContent()).isNull();
+        assertThat(note.isInbox()).isFalse();
+        assertThat(note.getArchivedAt()).isNull();
+        assertThat(note.getDeletedAt()).isNull();
+        assertThatThrownBy(() -> Note.create(41L, null, null, NoteCreationIntent.NORMAL))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void fileFirstIntentStillUsesExistingTitleAndContentValidation() {
+        assertThatThrownBy(
+                        () ->
+                                Note.create(
+                                        41L, "x".repeat(256), null, NoteCreationIntent.FILE_FIRST))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(
+                        () ->
+                                Note.create(
+                                        41L,
+                                        null,
+                                        Map.of(
+                                                "type",
+                                                "doc",
+                                                "content",
+                                                List.of(Map.of("type", "image"))),
+                                        NoteCreationIntent.FILE_FIRST))
+                .isInstanceOf(InvalidNoteException.class);
+    }
+
+    @Test
     void existingTitleOnlyNoteCanBeClearedWithoutChangingIdentityOrOwner() {
         Note note = Note.create(41L, "  Keep this  ", null);
         Long originalId = note.getId();

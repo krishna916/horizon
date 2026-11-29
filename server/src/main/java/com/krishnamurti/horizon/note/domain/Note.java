@@ -48,11 +48,19 @@ public class Note extends BaseEntity {
     protected Note() {}
 
     public static Note create(Long userId, String title, Map<String, Object> content) {
+        return create(userId, title, content, NoteCreationIntent.NORMAL);
+    }
+
+    public static Note create(
+            Long userId, String title, Map<String, Object> content, NoteCreationIntent intent) {
         Note note = new Note();
         note.userId = Objects.requireNonNull(userId, "userId must not be null");
+        Objects.requireNonNull(intent, "intent must not be null");
         note.title = normalizeTitle(title);
         note.content = NoteContentPolicy.validateAndCopy(content);
-        if (note.title == null && !NoteContentPolicy.hasMeaningfulContent(note.content)) {
+        if (intent == NoteCreationIntent.NORMAL
+                && note.title == null
+                && !NoteContentPolicy.hasMeaningfulContent(note.content)) {
             throw new InvalidNoteException("content", "a Note requires a title or content");
         }
         note.inbox = false;

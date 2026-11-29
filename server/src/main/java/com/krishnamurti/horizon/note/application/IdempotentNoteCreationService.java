@@ -1,6 +1,7 @@
 package com.krishnamurti.horizon.note.application;
 
 import com.krishnamurti.horizon.note.domain.Note;
+import com.krishnamurti.horizon.note.domain.NoteCreationIntent;
 import com.krishnamurti.horizon.note.infrastructure.NoteCreationReceipt;
 import com.krishnamurti.horizon.note.infrastructure.NoteCreationRequestRepository;
 import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
@@ -37,7 +38,7 @@ public class IdempotentNoteCreationService {
 
     @Transactional
     public Note create(UUID requestKey, String title, Map<String, Object> content) {
-        return doCreate(requestKey, title, content, List.of()).note();
+        return doCreate(requestKey, title, content, List.of(), NoteCreationIntent.NORMAL).note();
     }
 
     @Transactional
@@ -46,7 +47,7 @@ public class IdempotentNoteCreationService {
             String title,
             Map<String, Object> content,
             List<NoteTagSelection> tags) {
-        return doCreate(requestKey, title, content, tags).note();
+        return doCreate(requestKey, title, content, tags, NoteCreationIntent.NORMAL).note();
     }
 
     @Transactional
@@ -55,14 +56,25 @@ public class IdempotentNoteCreationService {
             String title,
             Map<String, Object> content,
             List<NoteTagSelection> tags) {
-        return doCreate(requestKey, title, content, tags);
+        return doCreate(requestKey, title, content, tags, NoteCreationIntent.NORMAL);
+    }
+
+    @Transactional
+    public NoteCreationResult createWithTags(
+            UUID requestKey,
+            String title,
+            Map<String, Object> content,
+            List<NoteTagSelection> tags,
+            NoteCreationIntent intent) {
+        return doCreate(requestKey, title, content, tags, intent);
     }
 
     private NoteCreationResult doCreate(
             UUID requestKey,
             String title,
             Map<String, Object> content,
-            List<NoteTagSelection> tags) {
+            List<NoteTagSelection> tags,
+            NoteCreationIntent intent) {
         if (requestKey == null) {
             throw new IllegalArgumentException("Idempotency-Key is required");
         }
@@ -73,13 +85,16 @@ public class IdempotentNoteCreationService {
                                 () ->
                                         new InsufficientAuthenticationException(
                                                 "User is not authenticated"));
-        Note normalized = Note.create(userId, title, content);
+        Note normalized = Note.create(userId, title, content, intent);
         String fingerprint =
                 NoteCreationFingerprint.compute(
-                        normalized.getTitle(), normalized.getContent(), tags);
+                        normalized.getTitle(), normalized.getContent(), tags, intent);
 
         if (requestRepository.claim(userId, requestKey, fingerprint)) {
-            Note created = commandService.create(title, content, tags);
+            Note created =
+                    intent == NoteCreationIntent.NORMAL
+                            ? commandService.create(title, content, tags)
+                            : commandService.create(title, content, tags, intent);
             requestRepository.complete(userId, requestKey, created.getId());
             return withTags(userId, created);
         }
@@ -89,7 +104,7 @@ public class IdempotentNoteCreationService {
                         .find(userId, requestKey)
                         .orElseThrow(NoteCreationConflictException::new);
         boolean fingerprintMatches = fingerprint.equals(receipt.fingerprint());
-        if (!fingerprintMatches && tags.isEmpty()) {
+        if (!fingerprintMatches && intent == NoteCreationIntent.NORMAL && tags.isEmpty()) {
             fingerprintMatches =
                     NoteCreationFingerprint.computeLegacyTagFree(
                                     normalized.getTitle(), normalized.getContent())

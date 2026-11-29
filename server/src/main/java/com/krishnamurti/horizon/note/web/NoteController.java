@@ -50,7 +50,7 @@ public class NoteController {
         var fields = requestMapper.toCreate(request);
         var result =
                 creationService.createWithTags(
-                        key, fields.title(), fields.content(), fields.tags());
+                        key, fields.title(), fields.content(), fields.tags(), fields.intent());
         return ResponseEntity.created(URI.create("/api/v1/notes/" + result.note().getId()))
                 .body(responseMapper.toDetail(result.note(), result.tags()));
     }

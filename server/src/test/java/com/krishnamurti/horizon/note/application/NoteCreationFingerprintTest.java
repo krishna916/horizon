@@ -2,6 +2,7 @@ package com.krishnamurti.horizon.note.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.krishnamurti.horizon.note.domain.NoteCreationIntent;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,5 +78,22 @@ class NoteCreationFingerprintTest {
                 .isEqualTo("f55b01a3a649ab640d2e0fc71df17a141870eadda720e1b6b1e0f66b4186a82e");
         assertThat(NoteCreationFingerprint.compute("Legacy", null, List.of()))
                 .isNotEqualTo(NoteCreationFingerprint.computeLegacyTagFree("Legacy", null));
+    }
+
+    @Test
+    void fileFirstIntentIsFingerprintedWithoutChangingNormalFingerprints() {
+        Map<String, Object> content = Map.of("type", "doc", "content", List.of("body"));
+        List<NoteTagSelection> tags = List.of(new NoteTagSelection(null, "Work"));
+        String normal = NoteCreationFingerprint.compute("Title", content, tags);
+        String fileFirst =
+                NoteCreationFingerprint.compute(
+                        "Title", content, tags, NoteCreationIntent.FILE_FIRST);
+
+        assertThat(NoteCreationFingerprint.compute("Title", content, tags)).isEqualTo(normal);
+        assertThat(fileFirst).isNotEqualTo(normal);
+        assertThat(
+                        NoteCreationFingerprint.compute(
+                                "Title", content, tags, NoteCreationIntent.FILE_FIRST))
+                .isEqualTo(fileFirst);
     }
 }
