@@ -15,15 +15,20 @@ public class NoteResponseMapper {
     private final NotePreviewBuilder previewBuilder = new NotePreviewBuilder();
 
     public NoteDetailResponse toDetail(Note note) {
-        return toDetail(note, List.of());
+        return toDetail(note, List.of(), 0);
     }
 
     public NoteDetailResponse toDetail(Note note, List<TagReference> tags) {
+        return toDetail(note, tags, 0);
+    }
+
+    public NoteDetailResponse toDetail(Note note, List<TagReference> tags, long attachmentCount) {
         return new NoteDetailResponse(
                 note.getId(),
                 note.getTitle(),
                 note.getContent(),
                 note.getVersion(),
+                attachmentCount,
                 note.isInbox(),
                 note.getArchivedAt(),
                 note.getCreatedAt(),

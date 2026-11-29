@@ -5,7 +5,9 @@ import com.krishnamurti.horizon.note.application.NoteCommandService;
 import com.krishnamurti.horizon.note.application.NoteQueryService;
 import com.krishnamurti.horizon.note.domain.Note;
 import com.krishnamurti.horizon.shared.domain.BaseEntity;
+import com.krishnamurti.horizon.tag.api.TagReference;
 import java.net.URI;
+import java.util.List;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -52,7 +54,7 @@ public class NoteController {
                 creationService.createWithTags(
                         key, fields.title(), fields.content(), fields.tags(), fields.intent());
         return ResponseEntity.created(URI.create("/api/v1/notes/" + result.note().getId()))
-                .body(responseMapper.toDetail(result.note(), result.tags()));
+                .body(toDetail(result.note(), result.tags()));
     }
 
     @GetMapping("/{id}")
@@ -62,7 +64,7 @@ public class NoteController {
                 queryService
                         .tagsForNotes(java.util.List.of(id))
                         .getOrDefault(id, java.util.List.of());
-        return responseMapper.toDetail(note, tags);
+        return toDetail(note, tags);
     }
 
     @PatchMapping("/{id}")
@@ -73,7 +75,7 @@ public class NoteController {
                 queryService
                         .tagsForNotes(java.util.List.of(id))
                         .getOrDefault(id, java.util.List.of());
-        return responseMapper.toDetail(note, tags);
+        return toDetail(note, tags);
     }
 
     @PostMapping("/{id}/archive")
@@ -114,7 +116,11 @@ public class NoteController {
                 queryService
                         .tagsForNotes(java.util.List.of(note.getId()))
                         .getOrDefault(note.getId(), java.util.List.of());
-        return responseMapper.toDetail(note, tags);
+        return toDetail(note, tags);
+    }
+
+    private NoteDetailResponse toDetail(Note note, List<TagReference> tags) {
+        return responseMapper.toDetail(note, tags, queryService.attachmentCount(note.getId()));
     }
 
     @GetMapping

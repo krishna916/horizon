@@ -1,18 +1,24 @@
 package com.krishnamurti.horizon.note.application;
 
+import com.krishnamurti.horizon.file.api.FileOperationException;
 import com.krishnamurti.horizon.file.api.FileService;
+import com.krishnamurti.horizon.file.api.command.ClaimFileCommand;
 import com.krishnamurti.horizon.file.api.command.PrepareFileCommand;
+import com.krishnamurti.horizon.file.api.model.ClaimResult;
 import com.krishnamurti.horizon.file.api.model.FileDescriptor;
 import com.krishnamurti.horizon.file.api.model.FileLifecycle;
 import com.krishnamurti.horizon.file.api.model.FileReference;
 import com.krishnamurti.horizon.file.api.model.FileScope;
 import com.krishnamurti.horizon.file.api.model.FileSnapshot;
+import com.krishnamurti.horizon.note.domain.Note;
 import com.krishnamurti.horizon.note.domain.NoteFile;
 import com.krishnamurti.horizon.note.domain.NoteFileRole;
 import com.krishnamurti.horizon.note.infrastructure.NoteFileRepository;
 import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
+import com.krishnamurti.horizon.tag.api.TagReference;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
@@ -27,16 +33,19 @@ public class NoteAttachmentTransactions {
     private final NoteRepository noteRepository;
     private final NoteFileRepository noteFileRepository;
     private final FileService fileService;
+    private final NoteTagQueryService noteTagQueryService;
 
     public NoteAttachmentTransactions(
             CurrentUserProvider currentUserProvider,
             NoteRepository noteRepository,
             NoteFileRepository noteFileRepository,
-            FileService fileService) {
+            FileService fileService,
+            NoteTagQueryService noteTagQueryService) {
         this.currentUserProvider = currentUserProvider;
         this.noteRepository = noteRepository;
         this.noteFileRepository = noteFileRepository;
         this.fileService = fileService;
+        this.noteTagQueryService = noteTagQueryService;
     }
 
     @Transactional
@@ -94,6 +103,47 @@ public class NoteAttachmentTransactions {
     }
 
     @Transactional
+    public NoteAttachmentMutationResult finalizeAttachment(
+            Long noteId, UUID fileId, long expectedVersion) {
+        Long userId = currentUserId();
+        var note =
+                noteRepository
+                        .lockOwnedForTagWrite(noteId, userId)
+                        .orElseThrow(() -> new NoteNotFoundException(noteId));
+        NoteFile association =
+                noteFileRepository
+                        .lockOwned(userId, noteId, fileId)
+                        .filter(row -> row.getRole() == NoteFileRole.ATTACHMENT)
+                        .orElseThrow(() -> new NoteNotFoundException(noteId));
+
+        if (association.isLive()) {
+            return mutationResult(userId, note);
+        }
+        if (!association.isPending()) {
+            throw new FileOperationException(
+                    FileOperationException.Reason.CONFLICT,
+                    "The Note attachment is no longer eligible for finalization");
+        }
+        if (note.getVersion() != expectedVersion) {
+            throw new NoteVersionConflictException();
+        }
+
+        FileScope scope = NoteFileBinding.scope(userId, noteId, NoteFileRole.ATTACHMENT);
+        ClaimResult result =
+                fileService.claim(new ClaimFileCommand(new FileReference(fileId, scope)));
+        if (result != ClaimResult.CLAIMED) {
+            throw new FileOperationException(
+                    FileOperationException.Reason.CONFLICT,
+                    "The Note attachment is not available for finalization");
+        }
+
+        association.attach(Instant.now());
+        note.touchMetadata();
+        noteRepository.saveAndFlush(note);
+        return mutationResult(userId, note);
+    }
+
+    @Transactional
     public UploadAdmission reconcile(Long noteId, UUID fileId, FileLifecycle lifecycle) {
         Long userId = currentUserId();
         requireOwnedLiveNote(noteId, userId);
@@ -141,6 +191,19 @@ public class NoteAttachmentTransactions {
                 association.getAttachedAt(),
                 association.getRemovedAt(),
                 association.isPending());
+    }
+
+    private NoteAttachmentMutationResult mutationResult(Long userId, Note note) {
+        Long noteId = note.getId();
+        List<TagReference> tags =
+                noteTagQueryService
+                        .tagsForNotes(userId, List.of(noteId))
+                        .getOrDefault(noteId, List.of());
+        long attachmentCount =
+                noteFileRepository
+                        .countLiveByNoteIds(userId, List.of(noteId))
+                        .getOrDefault(noteId, 0L);
+        return new NoteAttachmentMutationResult(note, tags, attachmentCount);
     }
 
     private static boolean isTerminal(FileLifecycle lifecycle) {

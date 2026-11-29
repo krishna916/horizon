@@ -2,6 +2,7 @@ package com.krishnamurti.horizon.note.application;
 
 import com.krishnamurti.horizon.note.domain.Note;
 import com.krishnamurti.horizon.note.infrastructure.NoteCollectionRepository;
+import com.krishnamurti.horizon.note.infrastructure.NoteFileRepository;
 import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
 import com.krishnamurti.horizon.tag.api.TagReference;
@@ -19,16 +20,19 @@ public class NoteQueryService {
 
     private final NoteRepository noteRepository;
     private final NoteCollectionRepository collectionRepository;
+    private final NoteFileRepository noteFileRepository;
     private final CurrentUserProvider currentUserProvider;
     private final NoteTagQueryService noteTagQueryService;
 
     public NoteQueryService(
             NoteRepository noteRepository,
             NoteCollectionRepository collectionRepository,
+            NoteFileRepository noteFileRepository,
             CurrentUserProvider currentUserProvider,
             NoteTagQueryService noteTagQueryService) {
         this.noteRepository = noteRepository;
         this.collectionRepository = collectionRepository;
+        this.noteFileRepository = noteFileRepository;
         this.currentUserProvider = currentUserProvider;
         this.noteTagQueryService = noteTagQueryService;
     }
@@ -45,6 +49,12 @@ public class NoteQueryService {
             return Map.of();
         }
         return noteTagQueryService.tagsForNotes(currentUserId(), noteIds);
+    }
+
+    public long attachmentCount(Long noteId) {
+        return noteFileRepository
+                .countLiveByNoteIds(currentUserId(), List.of(noteId))
+                .getOrDefault(noteId, 0L);
     }
 
     /**

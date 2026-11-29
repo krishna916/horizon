@@ -64,6 +64,11 @@ public class NoteAttachmentService {
         return uploadSnapshot(inspected, current);
     }
 
+    public NoteAttachmentMutationResult finalizeAttachment(
+            Long noteId, UUID fileId, long expectedVersion) {
+        return transactions.finalizeAttachment(noteId, fileId, expectedVersion);
+    }
+
     private static NoteUploadSnapshotResponse uploadSnapshot(
             FileSnapshot file, NoteAttachmentTransactions.UploadAdmission admission) {
         return new NoteUploadSnapshotResponse(

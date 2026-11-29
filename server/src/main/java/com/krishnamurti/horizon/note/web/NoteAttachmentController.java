@@ -21,11 +21,18 @@ public class NoteAttachmentController {
 
     private final NoteAttachmentService attachmentService;
     private final NoteAttachmentRequestMapper requestMapper;
+    private final NoteRequestMapper noteRequestMapper;
+    private final NoteResponseMapper responseMapper;
 
     public NoteAttachmentController(
-            NoteAttachmentService attachmentService, NoteAttachmentRequestMapper requestMapper) {
+            NoteAttachmentService attachmentService,
+            NoteAttachmentRequestMapper requestMapper,
+            NoteRequestMapper noteRequestMapper,
+            NoteResponseMapper responseMapper) {
         this.attachmentService = attachmentService;
         this.requestMapper = requestMapper;
+        this.noteRequestMapper = noteRequestMapper;
+        this.responseMapper = responseMapper;
     }
 
     @GetMapping("/files/policy")
@@ -64,5 +71,17 @@ public class NoteAttachmentController {
     @GetMapping("/{id}/files/{fileId}/upload")
     public NoteUploadSnapshotResponse inspect(@PathVariable Long id, @PathVariable String fileId) {
         return attachmentService.inspect(id, requestMapper.parseCanonicalUuid(fileId, "fileId"));
+    }
+
+    @PostMapping("/{id}/files/{fileId}/finalize")
+    public NoteDetailResponse finalizeAttachment(
+            @PathVariable Long id,
+            @PathVariable String fileId,
+            @RequestHeader(name = "X-Expected-Version", required = false) String rawVersion) {
+        long expectedVersion = noteRequestMapper.parseExpectedVersionHeader(rawVersion);
+        var result =
+                attachmentService.finalizeAttachment(
+                        id, requestMapper.parseCanonicalUuid(fileId, "fileId"), expectedVersion);
+        return responseMapper.toDetail(result.note(), result.tags(), result.attachmentCount());
     }
 }
