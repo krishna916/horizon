@@ -1,10 +1,15 @@
 package com.krishnamurti.horizon.note.web;
 
 import com.krishnamurti.horizon.file.api.FileOperationException;
+import com.krishnamurti.horizon.file.api.model.FileFormat;
 import com.krishnamurti.horizon.note.application.NoteAttachmentService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -73,6 +78,34 @@ public class NoteAttachmentController {
         return attachmentService.inspect(id, requestMapper.parseCanonicalUuid(fileId, "fileId"));
     }
 
+    @GetMapping("/{id}/files")
+    public NoteAttachmentListResponse list(@PathVariable Long id) {
+        return attachmentService.list(id);
+    }
+
+    @GetMapping("/{id}/files/{fileId}/download")
+    public void download(
+            @PathVariable Long id, @PathVariable String fileId, HttpServletResponse response)
+            throws IOException {
+        try (var content =
+                attachmentService.openDownload(
+                        id, requestMapper.parseCanonicalUuid(fileId, "fileId"))) {
+            var metadata = content.metadata();
+            response.setStatus(HttpServletResponse.SC_OK);
+            response.setContentType(contentType(metadata.validatedFormat()));
+            response.setContentLengthLong(metadata.sizeBytes());
+            response.setHeader(
+                    HttpHeaders.CONTENT_DISPOSITION,
+                    ContentDisposition.attachment()
+                            .filename(metadata.originalFilename(), StandardCharsets.UTF_8)
+                            .build()
+                            .toString());
+            response.setHeader("X-Content-Type-Options", "nosniff");
+            response.setHeader(HttpHeaders.CACHE_CONTROL, "private, no-store");
+            content.stream().transferTo(response.getOutputStream());
+        }
+    }
+
     @PostMapping("/{id}/files/{fileId}/finalize")
     public NoteDetailResponse finalizeAttachment(
             @PathVariable Long id,
@@ -83,5 +116,23 @@ public class NoteAttachmentController {
                 attachmentService.finalizeAttachment(
                         id, requestMapper.parseCanonicalUuid(fileId, "fileId"), expectedVersion);
         return responseMapper.toDetail(result.note(), result.tags(), result.attachmentCount());
+    }
+
+    private static String contentType(FileFormat format) {
+        return switch (format) {
+            case JPEG -> "image/jpeg";
+            case PNG -> "image/png";
+            case WEBP -> "image/webp";
+            case GIF -> "image/gif";
+            case PDF -> "application/pdf";
+            case DOCX -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case XLSX -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            case PPTX ->
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            case TXT -> "text/plain; charset=UTF-8";
+            case MD -> "text/markdown; charset=UTF-8";
+            case CSV -> "text/csv; charset=UTF-8";
+            case MERMAID -> "text/plain; charset=UTF-8";
+        };
     }
 }

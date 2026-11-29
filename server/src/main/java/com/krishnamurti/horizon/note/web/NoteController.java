@@ -136,6 +136,9 @@ public class NoteController {
         requestMapper.validateOffset(parsedPage, parsedSize);
         var pageData = queryService.list(parsedCollection, parsedSort, parsedPage, parsedSize);
         var noteIds = pageData.items().stream().map(BaseEntity::getId).toList();
-        return responseMapper.toList(pageData, queryService.tagsForNotes(noteIds));
+        return responseMapper.toList(
+                pageData,
+                queryService.tagsForNotes(noteIds),
+                queryService.attachmentCounts(noteIds));
     }
 }

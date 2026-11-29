@@ -11,6 +11,7 @@ public record NoteSummaryResponse(
         String title,
         Map<String, Object> preview,
         long version,
+        long attachmentCount,
         boolean inbox,
         OffsetDateTime archivedAt,
         OffsetDateTime createdAt,

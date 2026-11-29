@@ -18,8 +18,11 @@ import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
 import com.krishnamurti.horizon.tag.api.TagReference;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.stereotype.Component;
@@ -100,6 +103,40 @@ public class NoteAttachmentTransactions {
                 new FileReference(
                         fileId, NoteFileBinding.scope(userId, noteId, NoteFileRole.ATTACHMENT)),
                 association);
+    }
+
+    @Transactional
+    public AttachmentAdmission authorizeLiveAttachment(Long noteId, UUID fileId) {
+        Long userId = currentUserId();
+        requireOwnedLiveNote(noteId, userId);
+        NoteFile association =
+                noteFileRepository
+                        .lockOwned(userId, noteId, fileId)
+                        .filter(row -> row.getRole() == NoteFileRole.ATTACHMENT && row.isLive())
+                        .orElseThrow(() -> new NoteNotFoundException(noteId));
+        return attachmentAdmission(userId, noteId, association);
+    }
+
+    @Transactional
+    public List<AttachmentAdmission> liveAttachments(Long noteId) {
+        Long userId = currentUserId();
+        requireOwnedLiveNote(noteId, userId);
+        return noteFileRepository.findLive(userId, noteId).stream()
+                .map(row -> attachmentAdmission(userId, noteId, row))
+                .toList();
+    }
+
+    @Transactional
+    public Set<UUID> recheckLiveAttachments(Long noteId, Collection<UUID> candidates) {
+        Long userId = currentUserId();
+        requireOwnedLiveNote(noteId, userId);
+        Set<UUID> candidateIds = Set.copyOf(candidates);
+        Set<UUID> liveIds = new HashSet<>();
+        noteFileRepository.findLive(userId, noteId).stream()
+                .map(NoteFile::getFileId)
+                .filter(candidateIds::contains)
+                .forEach(liveIds::add);
+        return Set.copyOf(liveIds);
     }
 
     @Transactional
@@ -193,6 +230,15 @@ public class NoteAttachmentTransactions {
                 association.isPending());
     }
 
+    private static AttachmentAdmission attachmentAdmission(
+            Long userId, Long noteId, NoteFile association) {
+        return new AttachmentAdmission(
+                new FileReference(
+                        association.getFileId(),
+                        NoteFileBinding.scope(userId, noteId, NoteFileRole.ATTACHMENT)),
+                association.getAttachedAt());
+    }
+
     private NoteAttachmentMutationResult mutationResult(Long userId, Note note) {
         Long noteId = note.getId();
         List<TagReference> tags =
@@ -216,4 +262,6 @@ public class NoteAttachmentTransactions {
 
     public record UploadAdmission(
             FileReference reference, Instant attachedAt, Instant removedAt, boolean pending) {}
+
+    public record AttachmentAdmission(FileReference reference, Instant attachedAt) {}
 }

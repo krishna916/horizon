@@ -52,9 +52,14 @@ public class NoteQueryService {
     }
 
     public long attachmentCount(Long noteId) {
-        return noteFileRepository
-                .countLiveByNoteIds(currentUserId(), List.of(noteId))
-                .getOrDefault(noteId, 0L);
+        return attachmentCounts(List.of(noteId)).getOrDefault(noteId, 0L);
+    }
+
+    public Map<Long, Long> attachmentCounts(Collection<Long> noteIds) {
+        if (noteIds.isEmpty()) {
+            return Map.of();
+        }
+        return noteFileRepository.countLiveByNoteIds(currentUserId(), noteIds);
     }
 
     /**
