@@ -58,6 +58,15 @@ public class NoteFileRepository {
         entityManager.persist(association);
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void deletePending(NoteFile association) {
+        if (!association.isPending()) {
+            throw new IllegalArgumentException(
+                    "only a pending Note File association can be pruned");
+        }
+        entityManager.remove(association);
+    }
+
     @Transactional(readOnly = true)
     public Optional<NoteFile> findOwned(Long userId, Long noteId, UUID fileId) {
         return queryAssociation(OWNED_ASSOCIATION_SQL, userId, noteId, fileId);
