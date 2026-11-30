@@ -50,6 +50,13 @@ const summary = (overrides: Partial<NoteSummary> = {}): NoteSummary => ({
 });
 
 describe('NoteListRow', () => {
+  it('shows a file count for attachment-only notes when files are committed', () => {
+    render(<NoteListRow note={summary({ title: null, preview: null, attachmentCount: 2 })} />);
+
+    expect(screen.getByLabelText('2 attached files')).toBeInTheDocument();
+    expect(screen.queryByLabelText('0 attached files')).toBeNull();
+  });
+
   it('uses the same canonical route and shows a single-line text excerpt', () => {
     render(<NoteListRow note={summary()} />);
 

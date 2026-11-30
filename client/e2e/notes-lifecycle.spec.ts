@@ -368,7 +368,7 @@ test('keeps an exact-version editor receipt retry available after dismissing unc
   await expect(notice).toHaveCount(0);
   const title = page.getByRole('textbox', { name: 'Note title' });
   await expect(title).toBeDisabled();
-  const retry = page.getByRole('button', { name: 'Retry' });
+  const retry = page.getByRole('button', { name: 'Retry', exact: true });
   await expect(retry).toBeEnabled();
 
   await retry.click();

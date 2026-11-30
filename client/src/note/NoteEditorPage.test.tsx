@@ -71,6 +71,18 @@ vi.mock('./queries', () => ({
     data: state.note ? { data: state.note } : undefined,
     refetch: vi.fn(),
   }),
+  useNoteAttachments: () => ({
+    isPending: false,
+    isError: false,
+    data: { data: { items: [] } },
+    refetch: vi.fn(),
+  }),
+  useNoteUploadPolicy: () => ({
+    isPending: false,
+    isError: false,
+    data: { data: { maxFileSizeBytes: 20_971_519, supportedFormats: ['PDF', 'PNG'] } },
+    refetch: vi.fn(),
+  }),
 }));
 vi.mock('./useNoteAutosave', () => ({
   useNoteAutosave: () => ({
@@ -91,6 +103,10 @@ vi.mock('./useNoteAutosave', () => ({
     cancelLifecycleMutation: state.cancelLifecycleMutation,
     attachments: {
       entries: [],
+      addFiles: vi.fn(),
+      retry: vi.fn(),
+      abandon: vi.fn(),
+      remove: vi.fn(async () => true),
       waitForIdle: vi.fn(async () => undefined),
       retryAll: vi.fn(),
       abandonFailed: vi.fn(),
@@ -112,8 +128,18 @@ vi.mock('@tanstack/react-router', () => ({
   useBlocker: () => ({ status: 'idle', proceed: undefined, reset: undefined }),
 }));
 vi.mock('@/components/rich-text/RichTextEditor', () => ({
-  RichTextEditor: ({ ariaLabel, disabled }: { ariaLabel: string; disabled?: boolean }) => (
-    <div aria-label={ariaLabel} aria-disabled={disabled} />
+  RichTextEditor: ({
+    ariaLabel,
+    disabled,
+    toolbarEnd,
+  }: {
+    ariaLabel: string;
+    disabled?: boolean;
+    toolbarEnd?: import('react').ReactNode;
+  }) => (
+    <div aria-label={ariaLabel} aria-disabled={disabled}>
+      {toolbarEnd}
+    </div>
   ),
 }));
 vi.mock('@/tag/TagSelector', () => ({
@@ -213,6 +239,8 @@ describe('NoteEditorPage', () => {
     const title = screen.getByRole('textbox', { name: 'Note title' });
     expect(title).toHaveValue('');
     expect(title).toHaveAttribute('placeholder', 'Untitled note');
+    expect(screen.getByRole('button', { name: 'Attach file' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Files 0' })).toBeInTheDocument();
     expect(screen.getByLabelText('Note content')).toBeInTheDocument();
     expect(screen.getByText('Not saved yet')).toBeInTheDocument();
   });

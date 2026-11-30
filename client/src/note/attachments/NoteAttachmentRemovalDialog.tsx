@@ -1,0 +1,89 @@
+import { useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { useNoteModal } from '../useNoteModal';
+
+export function NoteAttachmentRemovalDialog({
+  kind,
+  filename,
+  open,
+  onCancel,
+  onConfirm,
+}: {
+  readonly kind: 'attached' | 'pending';
+  readonly filename: string;
+  readonly open: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => Promise<boolean>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dialogRef = useNoteModal(open, onCancel);
+  const titleId = 'note-file-removal-title';
+  const descriptionId = 'note-file-removal-description';
+
+  async function confirm() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (!(await onConfirm())) {
+        setError(
+          kind === 'attached'
+            ? 'We couldn’t remove this file. It is still attached to the note.'
+            : 'We couldn’t dismiss this upload. Its status is still being checked.'
+        );
+      }
+    } catch {
+      setError(
+        kind === 'attached'
+          ? 'We couldn’t remove this file. It is still attached to the note.'
+          : 'We couldn’t dismiss this upload. Its status is still being checked.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      className="m-auto w-[min(100%-2rem,28rem)] rounded-xl border border-border bg-card p-0 text-card-foreground shadow-xl backdrop:bg-black/50"
+      onClose={onCancel}
+    >
+      <div className="space-y-4 p-5 sm:p-6">
+        <div>
+          <h2 id={titleId} className="text-lg font-semibold">
+            {kind === 'attached' ? 'Remove this file?' : 'Discard this upload?'}
+          </h2>
+          <p id={descriptionId} className="mt-2 text-sm leading-6 text-muted-foreground">
+            {kind === 'attached'
+              ? `${filename} will be removed from this note after the note is updated. This can’t be undone. Cancel keeps the file.`
+              : `${filename} will be removed from this editor. Any other files and their progress will be kept.`}
+          </p>
+        </div>
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => void confirm()}
+          >
+            {busy ? 'Removing…' : kind === 'attached' ? 'Remove file' : 'Discard upload'}
+          </Button>
+        </div>
+      </div>
+    </dialog>
+  );
+}

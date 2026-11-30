@@ -2,15 +2,22 @@ import { isAxiosError } from 'axios';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { RichTextEditor } from '@/components/rich-text/RichTextEditor';
 import { TagSelector } from '@/tag/TagSelector';
-import { useNoteDetail } from './queries';
+import {
+  useNoteAttachments as useNoteAttachmentList,
+  useNoteDetail,
+  useNoteUploadPolicy,
+} from './queries';
 import { parseNoteId } from './noteNavigation';
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import { NoteEditorNavigationGuard } from './NoteEditorNavigationGuard';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNoteAutosave } from './useNoteAutosave';
 import { useNoteModal } from './useNoteModal';
 import { useNoteLifecycle } from './NoteLifecycleProvider';
 import { NoteLifecycleActions } from './NoteLifecycleActions';
+import { NoteFilesSection } from './attachments/NoteFilesSection';
+import { Paperclip } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import type { NoteLifecycleOperation, NoteLifecycleTarget } from './types';
 import type { NoteDetail } from './types';
 import type { NoteDraft } from './noteDraft';
@@ -218,6 +225,7 @@ function ActiveNoteEditor({
   const [actionPending, setActionPending] = useState(false);
   const [lifecycleRetryError, setLifecycleRetryError] = useState<string | null>(null);
   const [localLifecycleNote, setLocalLifecycleNote] = useState(initialNote);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const {
     snapshot,
     edit,
@@ -262,6 +270,14 @@ function ActiveNoteEditor({
     null
   );
   const lifecycleBusy = snapshot.lifecycleBusy || actionPending || lifecycleState.recoveryRequired;
+  const attachmentNoteId = persistedNoteIdNow() ?? lifecycleNote?.id ?? null;
+  const attachmentListQuery = useNoteAttachmentList(ownerId, attachmentNoteId);
+  const attachmentPolicyQuery = useNoteUploadPolicy(ownerId);
+  const filePickerDisabled =
+    lifecycleBusy ||
+    attachmentPolicyQuery.isPending ||
+    attachmentPolicyQuery.isError ||
+    !attachmentPolicyQuery.data?.data;
 
   useEffect(() => {
     const noteId = lifecycleNote?.id;
@@ -515,8 +531,42 @@ function ActiveNoteEditor({
             ariaLabel="Note content"
             disabled={lifecycleBusy}
             externalReplacementKey={snapshot.replacementRevision}
+            toolbarEnd={
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Attach file"
+                title="Attach file"
+                disabled={filePickerDisabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip aria-hidden="true" />
+                File
+              </Button>
+            }
           />
         </div>
+
+        <NoteFilesSection
+          noteId={attachmentNoteId}
+          files={attachmentListQuery.data?.data.items ?? []}
+          filesLoading={attachmentNoteId !== null && attachmentListQuery.isPending}
+          filesError={attachmentListQuery.isError}
+          retryFiles={() => void attachmentListQuery.refetch()}
+          policy={attachmentPolicyQuery.data?.data ?? null}
+          policyLoading={attachmentPolicyQuery.isPending}
+          policyError={attachmentPolicyQuery.isError}
+          retryPolicy={() => void attachmentPolicyQuery.refetch()}
+          entries={attachments.entries}
+          inputRef={fileInputRef}
+          onFilesSelected={attachments.addFiles}
+          onRetry={attachments.retry}
+          onAbandon={attachments.abandon}
+          onRemove={attachments.remove}
+          disabled={lifecycleBusy}
+        />
 
         {conflictChoice && (
           <div className="fixed inset-0 z-30 grid place-items-center bg-black/30 p-4">

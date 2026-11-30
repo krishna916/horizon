@@ -12,6 +12,7 @@ export const noteQueryKeys = {
 
 export const noteAttachmentQueryKeys = {
   all: ['notes', 'attachments'] as const,
+  policy: (userId: number) => ['notes', userId, 'attachments', 'policy'] as const,
   list: (userId: number, noteId: number) => ['notes', userId, 'attachments', noteId] as const,
 };
 
@@ -63,6 +64,19 @@ export function useNoteAttachments(userId: number | undefined, noteId: number | 
       return noteAttachmentApi.list(noteId, signal);
     },
     enabled: userId !== undefined && noteId !== null,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useNoteUploadPolicy(userId: number | undefined) {
+  return useQuery({
+    queryKey:
+      userId === undefined
+        ? [...noteAttachmentQueryKeys.all, userId, 'policy']
+        : noteAttachmentQueryKeys.policy(userId),
+    queryFn: ({ signal }) => noteAttachmentApi.policy(signal),
+    enabled: userId !== undefined,
     retry: false,
     refetchOnWindowFocus: false,
   });
