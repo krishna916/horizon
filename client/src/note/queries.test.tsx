@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { noteApi } from './api';
 import type { NoteListResponse } from './types';
-import { useNoteList } from './queries';
+import { noteAttachmentQueryKeys, useNoteList } from './queries';
 
 const page = (
   pageNumber: number,
@@ -151,5 +151,12 @@ describe('Notes list query', () => {
       ])
     );
     returning.unmount();
+  });
+});
+
+describe('Note attachment query keys', () => {
+  it('scopes cached attachment data by owner and Note', () => {
+    expect(noteAttachmentQueryKeys.list(4, 7)).not.toEqual(noteAttachmentQueryKeys.list(5, 7));
+    expect(noteAttachmentQueryKeys.list(4, 7)).not.toEqual(noteAttachmentQueryKeys.list(4, 8));
   });
 });

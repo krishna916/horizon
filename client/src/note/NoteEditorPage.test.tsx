@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
     replacementRevision: 0,
     hasUnsavedChanges: false,
     tagValidationError: null as string | null,
+    requestIdError: null as string | null,
     knownTags: [] as Array<{ id: number; name: string }>,
     persisted: null as { id: number; version: number } | null,
     writeInFlight: false,
@@ -132,6 +133,7 @@ const archivedNote: NoteDetail = {
   title: null,
   content,
   tags: [],
+  attachmentCount: 0,
   version: 2,
   inbox: false,
   archivedAt: '2026-11-08T10:00:00Z',
@@ -165,6 +167,7 @@ describe('NoteEditorPage', () => {
       replacementRevision: 0,
       hasUnsavedChanges: false,
       tagValidationError: null,
+      requestIdError: null,
       knownTags: [],
       persisted: null,
       writeInFlight: false,
@@ -194,6 +197,19 @@ describe('NoteEditorPage', () => {
     expect(title).toHaveAttribute('placeholder', 'Untitled note');
     expect(screen.getByLabelText('Note content')).toBeInTheDocument();
     expect(screen.getByText('Not saved yet')).toBeInTheDocument();
+  });
+
+  it('explains when secure random generation blocks creation of an idempotency key', () => {
+    state.snapshot = {
+      ...state.snapshot,
+      phase: 'failed',
+      requestIdError:
+        'Secure random generation is unavailable. Use a browser with crypto.getRandomValues support and try again.',
+    };
+
+    renderEditor();
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/secure random generation is unavailable/i);
   });
 
   it('places shared Tags after the title and stages changes in the note draft', () => {
@@ -283,6 +299,7 @@ describe('NoteEditorPage', () => {
       replacementRevision: 0,
       hasUnsavedChanges: true,
       tagValidationError: null,
+      requestIdError: null,
       knownTags: [],
       persisted: { id: 6, version: 2 },
       writeInFlight: false,
@@ -523,6 +540,7 @@ describe('NoteEditorPage', () => {
       replacementRevision: 0,
       hasUnsavedChanges: true,
       tagValidationError: null,
+      requestIdError: null,
       knownTags: [],
       persisted: { id: 6, version: 2 },
       writeInFlight: false,

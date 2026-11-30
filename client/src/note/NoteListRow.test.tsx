@@ -40,6 +40,7 @@ const summary = (overrides: Partial<NoteSummary> = {}): NoteSummary => ({
     content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Train leaves at nine.' }] }],
   },
   tags: [],
+  attachmentCount: 0,
   version: 1,
   inbox: false,
   archivedAt: null,

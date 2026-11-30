@@ -10,6 +10,7 @@ export interface NoteSummary {
   title: string | null;
   preview: RichTextDocument | null;
   tags: Tag[];
+  attachmentCount: number;
   version: number;
   inbox: boolean;
   archivedAt: string | null;
@@ -25,6 +26,64 @@ export interface CreateNoteRequest {
   title: string | null;
   content: RichTextDocument | null;
   tags: TagSelection[];
+  creationIntent?: 'FILE_FIRST';
+}
+
+export type FileFormat =
+  | 'JPEG'
+  | 'PNG'
+  | 'WEBP'
+  | 'GIF'
+  | 'PDF'
+  | 'DOCX'
+  | 'XLSX'
+  | 'PPTX'
+  | 'TXT'
+  | 'MD'
+  | 'CSV'
+  | 'MERMAID';
+
+export type UploadLifecycle =
+  'PREPARED' | 'VERIFIED' | 'CLAIMED' | 'EXPIRED' | 'CLEANUP_REQUESTED' | 'PURGED';
+
+export type TransferDisposition =
+  'VERIFIED' | 'ALREADY_VERIFIED' | 'RETRYABLE_FAILURE' | 'OUTCOME_UNKNOWN';
+
+export interface NoteUploadPolicy {
+  maxFileSizeBytes: number;
+  supportedFormats: FileFormat[];
+}
+
+export interface NoteUploadDescriptor {
+  originalFilename: string;
+  declaredContentType: string;
+  expectedSize: number;
+  expectedSha256: string;
+}
+
+export interface UploadSnapshot {
+  fileId: string;
+  lifecycle: UploadLifecycle;
+  expiresAt: string | null;
+  attachedAt: string | null;
+  removedAt: string | null;
+}
+
+export interface NoteTransferResponse {
+  disposition: TransferDisposition;
+  upload: UploadSnapshot;
+}
+
+export interface Attachment {
+  fileId: string;
+  originalFilename: string;
+  format: FileFormat;
+  sizeBytes: number;
+  attachedAt: string;
+}
+
+export interface AttachmentListResponse {
+  items: Attachment[];
 }
 
 export interface UpdateNoteRequest {

@@ -15,6 +15,7 @@ const detail = (id: number, version: number, draft: NoteDraft): NoteDetail => ({
   title: draft.title.trim() || null,
   content: draft.content,
   tags: [],
+  attachmentCount: 0,
   version,
   inbox: false,
   archivedAt: null,
@@ -1653,5 +1654,31 @@ describe('NoteSaveCoordinator', () => {
     });
     await expect(untouched.prepareLifecycleMutation()).resolves.toBeNull();
     untouched.dispose();
+  });
+
+  it('reports unavailable secure randomness before sending a new Note request', async () => {
+    const originalCrypto = globalThis.crypto;
+    vi.stubGlobal('crypto', {});
+    const create = vi.fn();
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'First note', content: null },
+      initialNote: null,
+      transport: { create, update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    try {
+      await coordinator.flush();
+
+      expect(coordinator.snapshot()).toMatchObject({
+        phase: 'failed',
+        outcomeUncertain: false,
+        requestIdError: expect.stringContaining('Secure random generation is unavailable'),
+      });
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      coordinator.dispose();
+      vi.stubGlobal('crypto', originalCrypto);
+    }
   });
 });

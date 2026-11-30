@@ -26,6 +26,7 @@ const initial: NoteDetail = {
   title: 'Existing',
   content: null,
   tags: [],
+  attachmentCount: 0,
   version: 2,
   inbox: false,
   archivedAt: null,

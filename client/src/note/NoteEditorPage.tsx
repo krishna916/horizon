@@ -385,6 +385,11 @@ function ActiveNoteEditor({
                 Retry
               </button>
             )}
+            {snapshot.requestIdError && (
+              <span role="alert" className="text-sm text-destructive">
+                {snapshot.requestIdError}
+              </span>
+            )}
             {snapshot.persisted && lifecycleNote && (
               <NoteLifecycleActions
                 target={{

@@ -7,6 +7,7 @@ import {
   type NoteDraft,
 } from './noteDraft';
 import type { NoteDetail } from './types';
+import { createNoteRequestId } from './noteRequestId';
 import type { Tag } from '@/tag/types';
 
 export type NoteSavePhase =
@@ -21,6 +22,7 @@ export interface NoteSaveSnapshot {
   hasUnsavedChanges: boolean;
   hasTagOnlyDraft: boolean;
   tagValidationError: string | null;
+  requestIdError: string | null;
   knownTags: Tag[];
   writeInFlight: boolean;
   outcomeUncertain: boolean;
@@ -157,6 +159,7 @@ export class NoteSaveCoordinator {
   private inFlight: Promise<void> | null = null;
   private outcomeUncertain = false;
   private tagValidationError: string | null = null;
+  private requestIdError: string | null = null;
   private knownTags: Tag[];
   private resolvingConflict = false;
   private pendingCreate: FrozenCreate | null = null;
@@ -375,6 +378,7 @@ export class NoteSaveCoordinator {
   async retry(): Promise<void> {
     if (this.phase !== 'failed') return;
     this.tagValidationError = null;
+    this.requestIdError = null;
     this.phase = 'dirty';
     this.debounceElapsed = true;
     this.publish();
@@ -525,6 +529,7 @@ export class NoteSaveCoordinator {
         !hasMeaningfulNoteDraft(this.draft) &&
         normalizeNoteDraft(this.draft).tags.length > 0,
       tagValidationError: this.tagValidationError,
+      requestIdError: this.requestIdError,
       knownTags: [...this.knownTags],
       replacementRevision: this.replacementRevision,
       hasUnsavedChanges:
@@ -668,9 +673,22 @@ export class NoteSaveCoordinator {
         this.publish();
         return;
       }
+      let key: string;
+      try {
+        key = createNoteRequestId();
+      } catch (error) {
+        this.outcomeUncertain = false;
+        this.requestIdError =
+          error instanceof Error
+            ? error.message
+            : 'Secure random generation is unavailable. Use a supported browser and try again.';
+        this.phase = 'failed';
+        this.publish();
+        return;
+      }
       this.pendingCreate = {
         body: normalizeNoteDraft(this.draft),
-        key: globalThis.crypto.randomUUID(),
+        key,
         revision: this.localRevision,
       };
     }
@@ -680,6 +698,7 @@ export class NoteSaveCoordinator {
       const created = await this.transport.create(request.body, request.key);
       if (this.disposed || this.paused || generation !== this.generation) return;
       this.outcomeUncertain = false;
+      this.requestIdError = null;
       this.pendingCreate = null;
       this.persisted = { id: created.id, version: created.version };
       this.knownTags = [...created.tags];
