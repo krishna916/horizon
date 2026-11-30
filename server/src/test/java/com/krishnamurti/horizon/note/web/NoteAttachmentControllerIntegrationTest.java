@@ -114,7 +114,13 @@ class NoteAttachmentControllerIntegrationTest {
                                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                                 .content(largerThanJsonLimit))
                 .andExpect(status().isBadRequest());
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM file_transfer_attempt", Long.class))
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM file_transfer_attempt WHERE file_id IN (?,"
+                                        + " ?)",
+                                Long.class,
+                                UUID.fromString(fileId),
+                                UUID.fromString(secondFileId)))
                 .isZero();
     }
 

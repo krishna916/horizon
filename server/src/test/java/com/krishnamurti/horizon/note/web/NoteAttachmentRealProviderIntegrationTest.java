@@ -65,7 +65,8 @@ import org.testcontainers.utility.DockerImageName;
 class NoteAttachmentRealProviderIntegrationTest {
     private static final String PASSWORD = "Password123!";
     private static final byte[] VALID_WEBP = fixture("/file/fixtures/static.webp");
-    private static final Path SEAWEED_DATA = createTempDirectory();
+    private static final Path SEAWEED_DATA = createTempDirectory("horizon-note-seaweed-");
+    private static final Path STAGING_DATA = createTempDirectory("horizon-note-staging-");
 
     @Container
     private static final GenericContainer<?> SEAWEED =
@@ -87,8 +88,7 @@ class NoteAttachmentRealProviderIntegrationTest {
                 "horizon.file.storage.s3.bucket", SeaweedFsTestConfiguration.BUCKET::toString);
         properties.add("horizon.file.storage.s3.region", () -> "us-east-1");
         properties.add("horizon.file.storage.s3.path-style-access", () -> true);
-        properties.add(
-                "horizon.file.staging.directory", () -> SEAWEED_DATA.resolve("staging").toString());
+        properties.add("horizon.file.staging.directory", () -> STAGING_DATA.toString());
     }
 
     @BeforeEach
@@ -321,9 +321,9 @@ class NoteAttachmentRealProviderIntegrationTest {
         return URI.create("http://" + container.getHost() + ":" + container.getMappedPort(8333));
     }
 
-    private static Path createTempDirectory() {
+    private static Path createTempDirectory(String prefix) {
         try {
-            return Files.createTempDirectory("horizon-note-seaweed-");
+            return Files.createTempDirectory(prefix);
         } catch (IOException exception) {
             throw new java.io.UncheckedIOException(exception);
         }
@@ -347,7 +347,12 @@ class NoteAttachmentRealProviderIntegrationTest {
                 throw new IllegalStateException("Could not prepare the temporary SeaweedFS volume");
             }
         }
-        try (var paths = Files.walk(SEAWEED_DATA)) {
+        deleteTree(SEAWEED_DATA);
+        deleteTree(STAGING_DATA);
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        try (var paths = Files.walk(root)) {
             paths.sorted(Comparator.reverseOrder())
                     .forEach(
                             path -> {
