@@ -65,8 +65,9 @@ import org.testcontainers.utility.DockerImageName;
 class NoteAttachmentRealProviderIntegrationTest {
     private static final String PASSWORD = "Password123!";
     private static final byte[] VALID_WEBP = fixture("/file/fixtures/static.webp");
-    private static final Path SEAWEED_DATA = createTempDirectory("horizon-note-seaweed-");
-    private static final Path STAGING_DATA = createTempDirectory("horizon-note-staging-");
+    private static final Path TEMP_ROOT = createTempDirectory("horizon-note-attachments-");
+    private static final Path SEAWEED_DATA = createTempDirectory(TEMP_ROOT, "seaweed-");
+    private static final Path STAGING_DATA = createTempDirectory(TEMP_ROOT, "staging-");
 
     @Container
     private static final GenericContainer<?> SEAWEED =
@@ -329,6 +330,14 @@ class NoteAttachmentRealProviderIntegrationTest {
         }
     }
 
+    private static Path createTempDirectory(Path parent, String prefix) {
+        try {
+            return Files.createTempDirectory(parent, prefix);
+        } catch (IOException exception) {
+            throw new java.io.UncheckedIOException(exception);
+        }
+    }
+
     private static byte[] fixture(String name) {
         try (InputStream stream =
                 NoteAttachmentRealProviderIntegrationTest.class.getResourceAsStream(name)) {
@@ -352,6 +361,7 @@ class NoteAttachmentRealProviderIntegrationTest {
         }
         deleteTree(SEAWEED_DATA);
         deleteTree(STAGING_DATA);
+        deleteTree(TEMP_ROOT);
     }
 
     private static void deleteTree(Path root) throws IOException {
