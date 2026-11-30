@@ -231,6 +231,7 @@ class FileRecoveryPersistenceIntegrationTest {
     @Test
     @EnabledIfSystemProperty(named = "file.recovery.explain", matches = "true")
     void explainsProductionQueriesAgainstRepresentativeRecoveryBacklogs() throws Exception {
+        jdbc.update("UPDATE file_metadata SET selected_attempt_id = NULL, claimed_at = NULL");
         jdbc.update("DELETE FROM file_transfer_attempt");
         jdbc.update("DELETE FROM file_metadata");
         Long user =
