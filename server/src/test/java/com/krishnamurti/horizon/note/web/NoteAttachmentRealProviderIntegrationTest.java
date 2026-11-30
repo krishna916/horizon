@@ -346,6 +346,9 @@ class NoteAttachmentRealProviderIntegrationTest {
             if (result.getExitCode() != 0) {
                 throw new IllegalStateException("Could not prepare the temporary SeaweedFS volume");
             }
+            // @AfterAll runs before Testcontainers stops @Container instances. Release the bind
+            // mount first so the host can remove the temporary volume root.
+            SEAWEED.stop();
         }
         deleteTree(SEAWEED_DATA);
         deleteTree(STAGING_DATA);
