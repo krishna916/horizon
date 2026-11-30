@@ -610,7 +610,9 @@ test('keeps an explicitly discarded saved Note discarded when logout fails', asy
   await expect.poll(() => logoutCount).toBe(1);
   await expect(page).toHaveURL(/\/notes\/609$/);
   await expect(title).toHaveValue(original.title);
-  await expect(page.getByRole('alert')).toHaveText('Sign out failed. Please try again.');
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Sign out failed. Please try again.' })
+  ).toHaveText('Sign out failed. Please try again.');
   await page.clock.fastForward(1_100);
   expect(patchCount).toBe(0);
   expect(serverNote.title).toBe(original.title);

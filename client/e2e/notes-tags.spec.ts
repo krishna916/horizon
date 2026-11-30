@@ -256,7 +256,9 @@ test('Notes Tags keep the draft after a Tag validation error and retry only afte
   await page.keyboard.type('Updated body');
   await page.clock.fastForward(1_100);
 
-  await expect(page.getByRole('alert')).toContainText('One selected Tag is no longer available.');
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'One selected Tag is no longer available.' })
+  ).toContainText('One selected Tag is no longer available.');
   await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue('Updated title');
   await expect(editor).toContainText('Updated body');
   await expect(page.getByRole('button', { name: 'Remove tag Broken' })).toBeVisible();
@@ -268,7 +270,7 @@ test('Notes Tags keep the draft after a Tag validation error and retry only afte
   await page.getByRole('option', { name: 'Planning' }).click();
   await page.clock.fastForward(1_100);
   expect(fixture.patches).toHaveLength(1);
-  await page.getByRole('button', { name: 'Retry' }).click();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect.poll(() => fixture.patches).toHaveLength(2);
   expect(fixture.patches[1]).toMatchObject({
     expectedVersion: 1,
