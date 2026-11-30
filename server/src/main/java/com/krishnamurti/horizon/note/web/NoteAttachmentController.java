@@ -3,6 +3,7 @@ package com.krishnamurti.horizon.note.web;
 import com.krishnamurti.horizon.file.api.FileOperationException;
 import com.krishnamurti.horizon.file.api.model.FileFormat;
 import com.krishnamurti.horizon.note.application.NoteAttachmentService;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -30,6 +31,10 @@ public class NoteAttachmentController {
     private final NoteRequestMapper noteRequestMapper;
     private final NoteResponseMapper responseMapper;
 
+    @SuppressFBWarnings(
+            value = "EI_EXPOSE_REP2",
+            justification =
+                    "The injected collaborators are private final Spring-managed dependencies.")
     public NoteAttachmentController(
             NoteAttachmentService attachmentService,
             NoteAttachmentRequestMapper requestMapper,

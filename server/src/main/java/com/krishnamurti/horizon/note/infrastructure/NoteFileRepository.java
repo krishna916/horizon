@@ -1,6 +1,7 @@
 package com.krishnamurti.horizon.note.infrastructure;
 
 import com.krishnamurti.horizon.note.domain.NoteFile;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.persistence.EntityManager;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -47,6 +48,10 @@ public class NoteFileRepository {
     private final EntityManager entityManager;
     private final NamedParameterJdbcTemplate namedParameterJdbcTemplate;
 
+    @SuppressFBWarnings(
+            value = "EI_EXPOSE_REP2",
+            justification =
+                    "The injected collaborators are private final Spring-managed dependencies.")
     public NoteFileRepository(
             EntityManager entityManager, NamedParameterJdbcTemplate namedParameterJdbcTemplate) {
         this.entityManager = entityManager;

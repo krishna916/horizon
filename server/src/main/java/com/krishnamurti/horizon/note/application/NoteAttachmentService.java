@@ -16,6 +16,7 @@ import com.krishnamurti.horizon.note.web.NoteAttachmentResponse;
 import com.krishnamurti.horizon.note.web.NoteTransferResponse;
 import com.krishnamurti.horizon.note.web.NoteUploadPolicyResponse;
 import com.krishnamurti.horizon.note.web.NoteUploadSnapshotResponse;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.InputStream;
 import java.util.List;
 import java.util.Objects;
@@ -31,6 +32,10 @@ public class NoteAttachmentService {
     private final FileService fileService;
     private final FileCapabilities fileCapabilities;
 
+    @SuppressFBWarnings(
+            value = "EI_EXPOSE_REP2",
+            justification =
+                    "The injected collaborators are private final Spring-managed dependencies.")
     public NoteAttachmentService(
             NoteAttachmentTransactions transactions,
             FileService fileService,

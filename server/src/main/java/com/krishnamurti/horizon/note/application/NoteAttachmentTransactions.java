@@ -18,6 +18,7 @@ import com.krishnamurti.horizon.note.infrastructure.NoteFileRepository;
 import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
 import com.krishnamurti.horizon.tag.api.TagReference;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.HashSet;
@@ -39,6 +40,10 @@ public class NoteAttachmentTransactions {
     private final FileService fileService;
     private final NoteTagQueryService noteTagQueryService;
 
+    @SuppressFBWarnings(
+            value = "EI_EXPOSE_REP2",
+            justification =
+                    "The injected collaborators are private final Spring-managed dependencies.")
     public NoteAttachmentTransactions(
             CurrentUserProvider currentUserProvider,
             NoteRepository noteRepository,

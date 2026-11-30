@@ -6,6 +6,7 @@ import com.krishnamurti.horizon.note.infrastructure.NoteFileRepository;
 import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
 import com.krishnamurti.horizon.tag.api.TagReference;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,10 @@ public class NoteQueryService {
     private final CurrentUserProvider currentUserProvider;
     private final NoteTagQueryService noteTagQueryService;
 
+    @SuppressFBWarnings(
+            value = "EI_EXPOSE_REP2",
+            justification =
+                    "The injected collaborators are private final Spring-managed dependencies.")
     public NoteQueryService(
             NoteRepository noteRepository,
             NoteCollectionRepository collectionRepository,
