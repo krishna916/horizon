@@ -1,6 +1,11 @@
 package com.krishnamurti.horizon.note.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -11,6 +16,7 @@ import com.jayway.jsonpath.JsonPath;
 import com.krishnamurti.horizon.TestcontainersConfiguration;
 import com.krishnamurti.horizon.file.application.FileApplicationTestConfiguration;
 import com.krishnamurti.horizon.file.application.RecordingObjectStorage;
+import com.krishnamurti.horizon.note.infrastructure.NoteFileRepository;
 import com.krishnamurti.horizon.user.application.UserCommandService;
 import jakarta.servlet.http.Cookie;
 import java.io.InputStream;
@@ -25,6 +31,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -40,14 +47,16 @@ class NoteAttachmentListIntegrationTest {
     @Autowired private UserCommandService userCommandService;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private RecordingObjectStorage storage;
+    @MockitoSpyBean private NoteFileRepository noteFileRepository;
 
     private Cookie ownerCookie;
+    private Long ownerId;
 
     @BeforeEach
     void createOwnerSessionAndResetStorage() throws Exception {
         storage.reset();
         String email = UUID.randomUUID() + "@example.com";
-        userCommandService.register(email, PASSWORD);
+        ownerId = userCommandService.register(email, PASSWORD).id();
         ownerCookie = login(email);
     }
 
@@ -97,6 +106,23 @@ class NoteAttachmentListIntegrationTest {
         Cookie foreignCookie = login(foreignEmail);
         mockMvc.perform(get("/api/v1/notes/{id}/files", noteId).cookie(foreignCookie))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void notePageLoadsAttachmentCountsWithOneBatchQuery() throws Exception {
+        long firstNoteId = createNote("First page count");
+        long secondNoteId = createNote("Second page count");
+        prepareTransferAndFinalize(firstNoteId, "first-count.webp", 0);
+        prepareTransferAndFinalize(secondNoteId, "second-count.webp", 0);
+        clearInvocations(noteFileRepository);
+
+        mockMvc.perform(get("/api/v1/notes?size=100").cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].attachmentCount").value(1))
+                .andExpect(jsonPath("$.items[1].attachmentCount").value(1));
+
+        verify(noteFileRepository, times(1)).countLiveByNoteIds(eq(ownerId), anyCollection());
     }
 
     private String prepareTransferAndFinalize(long noteId, String filename, long version)

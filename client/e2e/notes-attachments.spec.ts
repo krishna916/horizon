@@ -1,8 +1,18 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { networkInterfaces } from 'node:os';
 
 const time = '2026-11-29T10:00:00Z';
 const fileId = '6d506b42-dc62-4fdb-9134-6eaef25db369';
 const fileBytes = Buffer.from('%PDF-1.4\nattachment proof\n');
+
+function nonLoopbackIPv4(): string {
+  const address = Object.values(networkInterfaces())
+    .flatMap((interfaces) => interfaces ?? [])
+    .find((candidate) => candidate.family === 'IPv4' && !candidate.internal);
+  if (!address) throw new Error('A non-loopback IPv4 address is required for this browser proof.');
+  return address.address;
+}
 
 type NoteDetail = {
   id: number;
@@ -17,7 +27,7 @@ type NoteDetail = {
   updatedAt: string;
 };
 
-function note(attachmentCount = 0, version = 1): NoteDetail {
+function note(attachmentCount = 0, version = 0): NoteDetail {
   return {
     id: 42,
     title: null,
@@ -37,6 +47,7 @@ async function installAttachmentApi(page: Page) {
   let attached = false;
   const createBodies: Array<Record<string, unknown>> = [];
   const uploads: Array<{ method: string; path: string; headers: Record<string, string> }> = [];
+  const prepareBodies: Array<Record<string, unknown>> = [];
   const transferredBodies: Buffer[] = [];
 
   await page.route('**/api/v1/users/me', (route) =>
@@ -64,7 +75,7 @@ async function installAttachmentApi(page: Page) {
     }
     if (path === '/api/v1/notes' && method === 'POST') {
       createBodies.push(request.postDataJSON() as Record<string, unknown>);
-      currentNote = note(0, 1);
+      currentNote = note(0, 0);
       await route.fulfill({
         status: 201,
         contentType: 'application/json',
@@ -100,6 +111,7 @@ async function installAttachmentApi(page: Page) {
       return;
     }
     if (path === '/api/v1/notes/42/files/prepare' && method === 'POST') {
+      prepareBodies.push(request.postDataJSON() as Record<string, unknown>);
       await route.fulfill({
         status: 201,
         contentType: 'application/json',
@@ -132,7 +144,7 @@ async function installAttachmentApi(page: Page) {
       return;
     }
     if (path === `/api/v1/notes/42/files/${fileId}/finalize` && method === 'POST') {
-      currentNote = note(1, 2);
+      currentNote = note(1, 1);
       attached = true;
       await route.fulfill({
         status: 200,
@@ -155,7 +167,7 @@ async function installAttachmentApi(page: Page) {
       return;
     }
     if (path === `/api/v1/notes/42/files/${fileId}` && method === 'DELETE') {
-      currentNote = note(0, 3);
+      currentNote = note(0, 2);
       attached = false;
       await route.fulfill({
         status: 200,
@@ -168,7 +180,7 @@ async function installAttachmentApi(page: Page) {
     await route.fulfill({ status: 404, contentType: 'application/problem+json', body: '{}' });
   });
 
-  return { createBodies, uploads, transferredBodies };
+  return { createBodies, uploads, prepareBodies, transferredBodies };
 }
 
 test('creates a Note with its first file, downloads the original, and confirms versioned detach', async ({
@@ -191,6 +203,9 @@ test('creates a Note with its first file, downloads the original, and confirms v
   await expect(page.getByText('agenda.pdf')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   expect(api.createBodies).toHaveLength(1);
+  expect(api.prepareBodies[0]).toMatchObject({
+    expectedSha256: createHash('sha256').update(fileBytes).digest('hex'),
+  });
   expect(api.createBodies[0]).toMatchObject({
     title: null,
     content: null,
@@ -204,7 +219,7 @@ test('creates a Note with its first file, downloads the original, and confirms v
   expect(
     api.uploads.find((request) => request.method === 'POST' && request.path.endsWith('/finalize'))
       ?.headers['x-expected-version']
-  ).toBe('1');
+  ).toBe('0');
   expect(api.transferredBodies).toEqual([fileBytes]);
 
   const download = page.waitForEvent('download');
@@ -226,6 +241,43 @@ test('creates a Note with its first file, downloads the original, and confirms v
     api.uploads.find(
       (request) => request.method === 'DELETE' && request.path.endsWith(`/${fileId}`)
     )?.headers['x-expected-version']
-  ).toBe('2');
+  ).toBe('1');
   expect(api.createBodies).toHaveLength(1);
+});
+
+test('hashes and uploads a file from a genuinely insecure HTTP origin', async ({ page }) => {
+  const api = await installAttachmentApi(page);
+  const host = nonLoopbackIPv4();
+  await page.goto(`http://${host}:5173/notes/new`);
+
+  const capabilities = await page.evaluate(() => ({
+    secureContext: window.isSecureContext,
+    subtle: typeof window.crypto.subtle,
+    randomUUID: typeof window.crypto.randomUUID,
+    getRandomValues: typeof window.crypto.getRandomValues,
+  }));
+  expect(capabilities).toEqual({
+    secureContext: false,
+    subtle: 'undefined',
+    randomUUID: 'undefined',
+    getRandomValues: 'function',
+  });
+
+  await page.getByLabel('Choose note files').setInputFiles({
+    name: 'agenda.pdf',
+    mimeType: 'application/pdf',
+    buffer: fileBytes,
+  });
+  await expect(page).toHaveURL(/\/notes\/42$/);
+  await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+  expect(api.createBodies).toHaveLength(1);
+  expect(api.prepareBodies[0]).toMatchObject({
+    expectedSha256: createHash('sha256').update(fileBytes).digest('hex'),
+  });
+  expect(
+    api.uploads.find((request) => request.path.endsWith('/files/prepare'))?.headers[
+      'idempotency-key'
+    ]
+  ).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(api.transferredBodies).toEqual([fileBytes]);
 });
