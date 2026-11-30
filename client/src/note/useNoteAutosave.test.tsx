@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthSessionProvider, useAuthSession } from '@/user/session/AuthSessionProvider';
 import { userApi } from '@/user/api';
 import { noteApi } from './api';
+import { noteAttachmentApi } from './attachments/attachmentApi';
 import { getCurrentSessionEpoch, notifySessionUnauthorized } from '@/user/session/sessionRuntime';
 import { noteQueryKeys } from './queries';
 import { NoteDraftRecoveryProvider, useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
@@ -16,6 +17,18 @@ import type { NoteDetail } from './types';
 
 vi.mock('./api', () => ({
   noteApi: { create: vi.fn(), update: vi.fn(), get: vi.fn(), list: vi.fn() },
+}));
+vi.mock('./attachments/attachmentApi', () => ({
+  noteAttachmentApi: {
+    policy: vi.fn(),
+    list: vi.fn(),
+    prepare: vi.fn(),
+    transfer: vi.fn(),
+    inspect: vi.fn(),
+    finalize: vi.fn(),
+    remove: vi.fn(),
+    download: vi.fn(),
+  },
 }));
 vi.mock('@/user/api', () => ({
   userApi: { getCurrentUser: vi.fn(), login: vi.fn(), register: vi.fn(), logout: vi.fn() },
@@ -41,6 +54,14 @@ const localDraft: NoteDraft = {
   },
 };
 const response = <T,>(data: T) => ({ data }) as never;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 function AutosaveProbe() {
   const queryClient = useQueryClient();
@@ -107,12 +128,13 @@ function NewNoteAutosaveProbe() {
   const session = useAuthSession();
   const recovery = useNoteDraftRecovery();
   const [draft, setDraft] = useState<NoteDraft>({ title: '', content: null, tags: [] });
+  const [editorRoute, setEditorRoute] = useState('/notes/new');
   const autosave = useNoteAutosave({
     ownerId: 1,
     initialNote: null,
     initialDraft: draft,
-    editorRoute: '/notes/new',
-    onCreated: vi.fn(),
+    editorRoute,
+    onCreated: (note) => setEditorRoute(`/notes/${note.id}`),
   });
   return (
     <div>
@@ -125,6 +147,10 @@ function NewNoteAutosaveProbe() {
       </output>
       <output data-testid="new-unsaved">{String(autosave.snapshot.hasUnsavedChanges)}</output>
       <output data-testid="new-recovery">{String(recovery.hasRecoveryForVerifiedOwner(1))}</output>
+      <output data-testid="new-attachments">
+        {autosave.attachments.entries.map((entry) => entry.phase).join(',')}
+      </output>
+      <output data-testid="new-route">{editorRoute}</output>
       <button
         type="button"
         onClick={() => {
@@ -137,6 +163,26 @@ function NewNoteAutosaveProbe() {
       </button>
       <button type="button" onClick={() => void autosave.flush()}>
         Flush new note
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          autosave.attachments.addFiles([
+            new File([new Uint8Array([1, 2, 3])], 'report.pdf', { type: 'application/pdf' }),
+          ])
+        }
+      >
+        Add attachment
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const next = { ...draft, title: 'Typed during file-first create' };
+          setDraft(next);
+          autosave.edit(next);
+        }}
+      >
+        Type during create
       </button>
       <button type="button" onClick={() => void session.verifySession()}>
         Reverify new note
@@ -240,6 +286,175 @@ describe('useNoteAutosave', () => {
     await waitFor(() => expect(screen.getByTestId('new-recovery')).toHaveTextContent('false'));
     fireEvent.click(screen.getByRole('button', { name: 'Flush new note' }));
     expect(noteApi.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps staged tags and creates one FILE_FIRST Note before preparing the selected file', async () => {
+    const events: string[] = [];
+    const created: NoteDetail = {
+      ...initial,
+      id: 18,
+      title: null,
+      tags: [{ id: 31, name: 'Planning' }],
+      version: 1,
+    };
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue({
+      data: { id: 1, email: 'one@example.com' },
+    } as never);
+    vi.mocked(noteApi.create).mockImplementation(async () => {
+      events.push('create');
+      return response(created);
+    });
+    vi.mocked(noteAttachmentApi.policy).mockResolvedValue(
+      response({ maxFileSizeBytes: 10_000, supportedFormats: ['PDF'] })
+    );
+    vi.mocked(noteAttachmentApi.prepare).mockImplementation(async () => {
+      events.push('prepare');
+      return response({
+        fileId: '00000000-0000-4000-8000-000000000118',
+        lifecycle: 'PREPARED',
+        expiresAt: null,
+        attachedAt: null,
+        removedAt: null,
+      });
+    });
+    vi.mocked(noteAttachmentApi.transfer).mockResolvedValue(
+      response({
+        disposition: 'VERIFIED',
+        upload: {
+          fileId: '00000000-0000-4000-8000-000000000118',
+          lifecycle: 'VERIFIED',
+          expiresAt: null,
+          attachedAt: null,
+          removedAt: null,
+        },
+      })
+    );
+    vi.mocked(noteAttachmentApi.finalize).mockResolvedValue(response({ ...created, version: 2 }));
+
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <AuthSessionProvider>
+          <NoteDraftRecoveryProvider>
+            <NewNoteAutosaveProbe />
+          </NoteDraftRecoveryProvider>
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('new-phase')).toHaveTextContent('verified:saved')
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stage Tags' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add attachment' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('new-attachments')).toHaveTextContent('attached')
+    );
+
+    expect(events).toEqual(['create', 'prepare']);
+    expect(noteApi.create).toHaveBeenCalledTimes(1);
+    expect(noteApi.create).toHaveBeenCalledWith(
+      { title: null, content: null, tags: [{ name: 'Planning' }], creationIntent: 'FILE_FIRST' },
+      expect.stringMatching(/^[0-9a-f-]{36}$/)
+    );
+    expect(noteAttachmentApi.prepare).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('new-route')).toHaveTextContent('/notes/18');
+  });
+
+  it('keeps the frozen file-first body and saves a concurrent text edit before finalization', async () => {
+    const creation = deferred<NoteDetail>();
+    const created: NoteDetail = {
+      ...initial,
+      id: 19,
+      title: null,
+      tags: [{ id: 32, name: 'Planning' }],
+      version: 1,
+    };
+    const events: string[] = [];
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue({
+      data: { id: 1, email: 'one@example.com' },
+    } as never);
+    vi.mocked(noteApi.create).mockImplementation(async () => {
+      events.push('create');
+      return response(await creation.promise);
+    });
+    vi.mocked(noteApi.update).mockImplementation(async (_id, request) => {
+      events.push(`update:${request.expectedVersion}`);
+      return response({ ...created, title: request.title, version: request.expectedVersion + 1 });
+    });
+    vi.mocked(noteAttachmentApi.policy).mockResolvedValue(
+      response({ maxFileSizeBytes: 10_000, supportedFormats: ['PDF'] })
+    );
+    vi.mocked(noteAttachmentApi.prepare).mockImplementation(async () => {
+      events.push('prepare');
+      return response({
+        fileId: '00000000-0000-4000-8000-000000000119',
+        lifecycle: 'PREPARED',
+        expiresAt: null,
+        attachedAt: null,
+        removedAt: null,
+      });
+    });
+    vi.mocked(noteAttachmentApi.transfer).mockResolvedValue(
+      response({
+        disposition: 'VERIFIED',
+        upload: {
+          fileId: '00000000-0000-4000-8000-000000000119',
+          lifecycle: 'VERIFIED',
+          expiresAt: null,
+          attachedAt: null,
+          removedAt: null,
+        },
+      })
+    );
+    vi.mocked(noteAttachmentApi.finalize).mockImplementation(async (_id, _fileId, version) => {
+      events.push(`finalize:${version}`);
+      return response({
+        ...created,
+        title: 'Typed during file-first create',
+        version: version + 1,
+      });
+    });
+
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <AuthSessionProvider>
+          <NoteDraftRecoveryProvider>
+            <NewNoteAutosaveProbe />
+          </NoteDraftRecoveryProvider>
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('new-phase')).toHaveTextContent('verified:saved')
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stage Tags' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add attachment' }));
+    await waitFor(() => expect(noteApi.create).toHaveBeenCalledOnce());
+    const frozenBody = vi.mocked(noteApi.create).mock.calls[0]?.[0];
+    const frozenKey = vi.mocked(noteApi.create).mock.calls[0]?.[1];
+    fireEvent.click(screen.getByRole('button', { name: 'Type during create' }));
+    creation.resolve(created);
+    await waitFor(() =>
+      expect(screen.getByTestId('new-attachments')).toHaveTextContent('attached')
+    );
+
+    expect(noteApi.create).toHaveBeenCalledTimes(1);
+    expect(frozenBody).toEqual({
+      title: null,
+      content: null,
+      tags: [{ name: 'Planning' }],
+      creationIntent: 'FILE_FIRST',
+    });
+    expect(vi.mocked(noteApi.create).mock.calls[0]).toEqual([frozenBody, frozenKey]);
+    expect(noteApi.update).toHaveBeenCalledWith(
+      19,
+      expect.objectContaining({ expectedVersion: 1, title: 'Typed during file-first create' })
+    );
+    expect(events.indexOf('update:1')).toBeLessThan(events.indexOf('finalize:2'));
+    expect(screen.getByTestId('new-route')).toHaveTextContent('/notes/19');
   });
 
   it('keeps its coordinator alive across React Strict Mode effect replay', async () => {

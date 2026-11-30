@@ -79,6 +79,117 @@ describe('NoteEditorNavigationGuard', () => {
     expect(hold).toHaveBeenCalledOnce();
   });
 
+  it('waits for active attachments before proceeding with navigation', async () => {
+    let uploading = true;
+    const proceed = blockerState.proceed;
+    const waitForAttachments = vi.fn(async () => {
+      uploading = false;
+    });
+    const props = {
+      canLeaveNow: () => !uploading,
+      holdQueuedWritesForNavigation: noHold,
+      releaseQueuedWritesForNavigation: noHold,
+      getNavigationSaveStateNow: () => ({
+        writeInFlight: false,
+        outcomeUncertain: false,
+        hasUnsavedChanges: false,
+        persistedNoteId: 9,
+        attachmentMutationBusy: uploading,
+        attachmentOutcomeUnknown: false,
+        hasUnresolvedAttachments: uploading,
+      }),
+      persistedNoteIdNow: () => 9,
+      phase: 'saved',
+      writeInFlight: false,
+      outcomeUncertain: false,
+      flush: vi.fn(async () => undefined),
+      retry: vi.fn(async () => undefined),
+      discardDraft: vi.fn(),
+      attachmentEntries: [
+        {
+          id: 'upload-1',
+          filename: 'report.pdf',
+          sizeBytes: 5,
+          phase: 'transferring' as const,
+          progress: 100,
+          fileId: 'file-1',
+          error: null,
+          retryable: false,
+        },
+      ],
+      waitForAttachments,
+      children: <p>Editor</p>,
+    };
+    const view = render(<NoteEditorNavigationGuard {...props} />);
+    act(() => {
+      expect(
+        blockerState.options?.shouldBlockFn({
+          current: { pathname: '/notes/9' },
+          next: { pathname: '/notes' },
+        })
+      ).toBe(true);
+    });
+    blockerState.status = 'blocked';
+    view.rerender(<NoteEditorNavigationGuard {...props} />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Wait for save' }));
+    });
+    await waitFor(() => expect(waitForAttachments).toHaveBeenCalledOnce());
+    await waitFor(() => expect(proceed).toHaveBeenCalledOnce());
+  });
+
+  it('requires explicit confirmation before discarding failed attachment entries', () => {
+    blockerState.status = 'blocked';
+    const discardDraft = vi.fn();
+    const abandonFailedAttachments = vi.fn();
+    render(
+      <NoteEditorNavigationGuard
+        canLeaveNow={() => false}
+        holdQueuedWritesForNavigation={noHold}
+        releaseQueuedWritesForNavigation={noHold}
+        getNavigationSaveStateNow={() => ({
+          writeInFlight: false,
+          outcomeUncertain: false,
+          hasUnsavedChanges: false,
+          persistedNoteId: 9,
+          attachmentMutationBusy: false,
+          attachmentOutcomeUnknown: false,
+          hasUnresolvedAttachments: true,
+        })}
+        persistedNoteIdNow={() => 9}
+        phase="saved"
+        writeInFlight={false}
+        outcomeUncertain={false}
+        flush={vi.fn(async () => undefined)}
+        retry={vi.fn(async () => undefined)}
+        discardDraft={discardDraft}
+        attachmentEntries={[
+          {
+            id: 'failed-1',
+            filename: 'report.pdf',
+            sizeBytes: 5,
+            phase: 'failed',
+            progress: 0,
+            fileId: null,
+            error: 'Transfer failed',
+            retryable: true,
+          },
+        ]}
+        abandonFailedAttachments={abandonFailedAttachments}
+      >
+        <p>Editor</p>
+      </NoteEditorNavigationGuard>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard failed uploads and changes' }));
+    expect(discardDraft).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm discard uploads and changes' }));
+    expect(abandonFailedAttachments).toHaveBeenCalledOnce();
+    expect(discardDraft).toHaveBeenCalledOnce();
+    expect(blockerState.proceed).toHaveBeenCalledOnce();
+  });
+
   it('blocks dirty navigation and native unload, while allowing clean and create-to-ID replacement', () => {
     let isDirty = true;
     render(

@@ -52,9 +52,10 @@ export const noteAttachmentApi = {
       ? apiClient.get<UploadSnapshot>(`${uploadPath(noteId, fileId)}/upload`, { signal })
       : apiClient.get<UploadSnapshot>(`${uploadPath(noteId, fileId)}/upload`),
 
-  finalize: (noteId: number, fileId: string, expectedVersion: number) =>
+  finalize: (noteId: number, fileId: string, expectedVersion: number, signal?: AbortSignal) =>
     apiClient.post<NoteDetail>(`${uploadPath(noteId, fileId)}/finalize`, undefined, {
       headers: { 'X-Expected-Version': String(expectedVersion) },
+      ...(signal ? { signal } : {}),
     }),
 
   download: (noteId: number, fileId: string, signal?: AbortSignal) =>
@@ -63,8 +64,9 @@ export const noteAttachmentApi = {
       ...(signal ? { signal } : {}),
     }),
 
-  remove: (noteId: number, fileId: string, expectedVersion: number) =>
+  remove: (noteId: number, fileId: string, expectedVersion: number, signal?: AbortSignal) =>
     apiClient.delete<NoteDetail>(uploadPath(noteId, fileId), {
       headers: { 'X-Expected-Version': String(expectedVersion) },
+      ...(signal ? { signal } : {}),
     }),
 };

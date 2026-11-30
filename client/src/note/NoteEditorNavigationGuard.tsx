@@ -2,6 +2,7 @@ import { useBlocker } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNoteModal } from './useNoteModal';
+import type { NoteAttachmentEntry } from './attachments/NoteAttachmentCoordinator';
 
 export function NoteEditorNavigationGuard({
   canLeaveNow,
@@ -16,6 +17,10 @@ export function NoteEditorNavigationGuard({
   flush,
   retry,
   discardDraft,
+  attachmentEntries = [],
+  waitForAttachments = async () => undefined,
+  retryAttachments = () => undefined,
+  abandonFailedAttachments = () => undefined,
   children,
 }: {
   readonly canLeaveNow: () => boolean;
@@ -26,6 +31,9 @@ export function NoteEditorNavigationGuard({
     outcomeUncertain: boolean;
     hasUnsavedChanges: boolean;
     persistedNoteId: number | null;
+    attachmentMutationBusy?: boolean;
+    attachmentOutcomeUnknown?: boolean;
+    hasUnresolvedAttachments?: boolean;
   };
   readonly persistedNoteIdNow: () => number | null;
   readonly phase: string;
@@ -35,15 +43,26 @@ export function NoteEditorNavigationGuard({
   readonly flush: () => Promise<void>;
   readonly retry: () => Promise<void>;
   readonly discardDraft: () => void;
+  readonly attachmentEntries?: NoteAttachmentEntry[];
+  readonly waitForAttachments?: () => Promise<void>;
+  readonly retryAttachments?: () => void | Promise<void>;
+  readonly abandonFailedAttachments?: () => void;
   readonly children: ReactNode;
 }) {
   const [confirmUncertainLogout, setConfirmUncertainLogout] = useState(false);
+  const [confirmDiscardAttachments, setConfirmDiscardAttachments] = useState(false);
   const [decisionSawSentWrite, setDecisionSawSentWrite] = useState(false);
   const heldForDecision = useRef(false);
 
   const recordCurrentWriteState = useCallback(() => {
     const latest = getNavigationSaveStateNow();
-    if (latest.writeInFlight || latest.outcomeUncertain) setDecisionSawSentWrite(true);
+    if (
+      latest.writeInFlight ||
+      latest.outcomeUncertain ||
+      latest.attachmentMutationBusy ||
+      latest.attachmentOutcomeUnknown
+    )
+      setDecisionSawSentWrite(true);
     return latest;
   }, [getNavigationSaveStateNow]);
 
@@ -88,24 +107,47 @@ export function NoteEditorNavigationGuard({
     releaseDecisionHold();
     setDecisionSawSentWrite(false);
     setConfirmUncertainLogout(false);
+    setConfirmDiscardAttachments(false);
     blocker.reset?.();
   }, [blocker, releaseDecisionHold]);
   const leaveDialogRef = useNoteModal(blocker.status === 'blocked', stay);
   const isExplicitLogout = blocker.status === 'blocked' && blocker.next.pathname === '/login';
-  const hasSentWriteDuringDecision = decisionSawSentWrite || writeInFlight || outcomeUncertain;
+  const latestNavigationState = getNavigationSaveStateNow();
+  const hasSentWriteDuringDecision =
+    decisionSawSentWrite ||
+    writeInFlight ||
+    outcomeUncertain ||
+    latestNavigationState.attachmentMutationBusy ||
+    latestNavigationState.attachmentOutcomeUnknown;
+  const hasUnresolvedAttachments = latestNavigationState.hasUnresolvedAttachments ?? false;
+  const canRetryAttachments =
+    attachmentEntries.some((entry) => entry.retryable) ||
+    latestNavigationState.attachmentOutcomeUnknown === true;
+  const canDiscardFailedAttachments =
+    attachmentEntries.some((entry) => entry.phase === 'failed' || entry.phase === 'expired') &&
+    attachmentEntries
+      .filter((entry) => entry.phase !== 'attached')
+      .every((entry) => entry.phase === 'failed' || entry.phase === 'expired');
   const isTagOnlyDraft =
-    blocker.status === 'blocked' && hasTagOnlyDraft && !hasSentWriteDuringDecision;
+    blocker.status === 'blocked' &&
+    hasTagOnlyDraft &&
+    !hasSentWriteDuringDecision &&
+    !hasUnresolvedAttachments;
 
   async function waitAndLeave() {
     if (phase === 'failed' || phase === 'conflict' || phase === 'paused') return;
     releaseDecisionHold();
     await flush();
+    await waitForAttachments();
     if (canLeaveNow() && blocker.status === 'blocked') blocker.proceed();
   }
 
   async function retryAndLeave() {
     releaseDecisionHold();
     await retry();
+    await retryAttachments();
+    await flush();
+    await waitForAttachments();
     if (canLeaveNow() && blocker.status === 'blocked') blocker.proceed();
   }
 
@@ -125,6 +167,16 @@ export function NoteEditorNavigationGuard({
     blocker.proceed?.();
   }
 
+  function discardFailedUploadsAndLeave() {
+    if (!confirmDiscardAttachments) {
+      setConfirmDiscardAttachments(true);
+      return;
+    }
+    abandonFailedAttachments();
+    discardDraft();
+    blocker.proceed?.();
+  }
+
   let title = 'Your note has unsaved changes';
   if (isTagOnlyDraft) {
     title = 'Leave without adding these Tags?';
@@ -133,6 +185,11 @@ export function NoteEditorNavigationGuard({
   }
   let description =
     'Wait for the note to save before leaving. Your draft will stay open if saving fails.';
+  if (hasUnresolvedAttachments) {
+    description = latestNavigationState.attachmentOutcomeUnknown
+      ? 'An attachment request may have completed. Check its status before leaving.'
+      : 'Wait for the attachments to finish, retry failed uploads, or stay and review them.';
+  }
   if (isTagOnlyDraft) {
     description =
       'These Tags are staged for this new note. Stay to keep them, or discard them and leave.';
@@ -173,6 +230,15 @@ export function NoteEditorNavigationGuard({
                   className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
                 >
                   {isExplicitLogout ? 'Retry save and sign out' : 'Retry and leave'}
+                </button>
+              )}
+              {!isTagOnlyDraft && canRetryAttachments && phase !== 'conflict' && (
+                <button
+                  type="button"
+                  onClick={retryAndLeave}
+                  className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
+                >
+                  Retry uploads and leave
                 </button>
               )}
               {!isTagOnlyDraft &&
@@ -235,6 +301,20 @@ export function NoteEditorNavigationGuard({
                   Discard unsent changes and sign out
                 </button>
               )}
+              {blocker.status === 'blocked' &&
+                !isExplicitLogout &&
+                !isTagOnlyDraft &&
+                canDiscardFailedAttachments && (
+                  <button
+                    type="button"
+                    onClick={discardFailedUploadsAndLeave}
+                    className="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground"
+                  >
+                    {confirmDiscardAttachments
+                      ? 'Confirm discard uploads and changes'
+                      : 'Discard failed uploads and changes'}
+                  </button>
+                )}
             </div>
           </dialog>
         </div>

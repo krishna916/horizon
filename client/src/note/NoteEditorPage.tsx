@@ -234,6 +234,7 @@ function ActiveNoteEditor({
     releaseQueuedWritesForNavigation,
     getNavigationSaveStateNow,
     persistedNoteIdNow,
+    attachments,
   } = useNoteAutosave({
     ownerId,
     initialNote,
@@ -294,7 +295,13 @@ function ActiveNoteEditor({
     retryTarget?: NoteLifecycleTarget,
     isRetry = false
   ) {
-    if (!snapshot.persisted || lifecycleBusy) return;
+    if (
+      !snapshot.persisted ||
+      lifecycleBusy ||
+      snapshot.attachmentMutationBusy ||
+      snapshot.attachmentOutcomeUnknown
+    )
+      return;
     setLifecycleRetryError(null);
     setActionPending(true);
     let prepared = false;
@@ -364,6 +371,10 @@ function ActiveNoteEditor({
       flush={flush}
       retry={retry}
       discardDraft={discardDraft}
+      attachmentEntries={attachments.entries}
+      waitForAttachments={attachments.waitForIdle}
+      retryAttachments={attachments.retryAll}
+      abandonFailedAttachments={attachments.abandonFailed}
     >
       <article className="mx-auto w-full max-w-[808px] px-5 pb-16 pt-4 sm:px-8 sm:pt-6">
         <div className="sticky top-0 z-10 -mx-5 mb-8 flex min-h-12 items-center justify-between gap-4 border-b border-border/70 bg-background/95 px-5 py-2 backdrop-blur sm:-mx-8 sm:px-8">
@@ -404,7 +415,9 @@ function ActiveNoteEditor({
                   snapshot.phase === 'saving' ||
                   snapshot.phase === 'failed' ||
                   snapshot.phase === 'conflict' ||
-                  snapshot.outcomeUncertain
+                  snapshot.outcomeUncertain ||
+                  snapshot.attachmentMutationBusy ||
+                  snapshot.attachmentOutcomeUnknown
                 }
                 onExecute={runLifecycleAction}
                 onRetry={(operation, target) => runLifecycleAction(operation, target, true)}

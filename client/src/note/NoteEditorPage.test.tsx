@@ -49,6 +49,15 @@ const state = vi.hoisted(() => ({
   flush: vi.fn(),
   discardDraft: vi.fn(),
   canLeaveNow: vi.fn(() => true),
+  getNavigationSaveStateNow: vi.fn(() => ({
+    writeInFlight: false,
+    outcomeUncertain: false,
+    hasUnsavedChanges: false,
+    persistedNoteId: null,
+    attachmentMutationBusy: false,
+    attachmentOutcomeUnknown: false,
+    hasUnresolvedAttachments: false,
+  })),
   persistedNoteIdNow: vi.fn(() => null),
 }));
 
@@ -73,10 +82,19 @@ vi.mock('./useNoteAutosave', () => ({
     discardDraft: state.discardDraft,
     canLeave: true,
     canLeaveNow: state.canLeaveNow,
+    holdQueuedWritesForNavigation: vi.fn(),
+    releaseQueuedWritesForNavigation: vi.fn(),
+    getNavigationSaveStateNow: state.getNavigationSaveStateNow,
     persistedNoteIdNow: state.persistedNoteIdNow,
     prepareLifecycleMutation: state.prepareLifecycleMutation,
     completeLifecycleMutation: state.completeLifecycleMutation,
     cancelLifecycleMutation: state.cancelLifecycleMutation,
+    attachments: {
+      entries: [],
+      waitForIdle: vi.fn(async () => undefined),
+      retryAll: vi.fn(),
+      abandonFailed: vi.fn(),
+    },
   }),
 }));
 vi.mock('./NoteLifecycleProvider', () => ({
