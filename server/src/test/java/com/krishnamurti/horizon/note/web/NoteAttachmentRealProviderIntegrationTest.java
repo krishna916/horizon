@@ -84,6 +84,7 @@ class NoteAttachmentRealProviderIntegrationTest {
 
     @DynamicPropertySource
     static void realProviderProperties(DynamicPropertyRegistry properties) {
+        properties.add("horizon.file.recovery.enabled", () -> false);
         properties.add("horizon.file.storage.s3.endpoint", () -> endpoint(SEAWEED).toString());
         properties.add(
                 "horizon.file.storage.s3.bucket", SeaweedFsTestConfiguration.BUCKET::toString);

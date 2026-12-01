@@ -19,6 +19,16 @@
 - Approved #68 full-page editor; toolbar File button, Files section/drop zone, per-file errors/progress/retry, confirmation, counts. No global state, binary persistence, implicit discard, fake progress, or new provider/deployment scope. Max 3 pipelines per editor; one hash in progress; memory bounded, session/route generation fenced.
 - For each task: implement failing test first, run and record expected failure, minimal implementation, run targeted tests and relevant neighboring regressions, inline review against invariants, commit cohesive change. Do not write placeholder assertions, skip tests, reduce coverage or disable CI. Follow repository `AGENTS.md` and existing conventions. Proposed new file names below may need minor existing-pattern adjustments; do not silently change approved contract, record any change for review.
 
+## Approved PR #99 remediation (2026-12-01)
+
+The owner approved R99-01 through R99-04 in PR #99 comment 7300575176. For R99-01, amend only the M78-02 descriptor fallback: derive canonical `declaredContentType` from the recognized supported filename format, independent of browser `File.type`. Preserve File's independent extension, MIME, byte, length, and SHA-256 validation; raw transfer remains `application/octet-stream`. This amendment supersedes only the original descriptor fallback sentence in the design and does not change File validation or supported formats.
+
+R99-02 restores the pre-PR `AppHeader` and `AppSidebar`; responsiveness belongs within the Note editor. R99-03 permits focused feature-local refactoring for upload and mutation recovery, without a global store, generic state machine, scheduler, service, infrastructure, or wholesale rewrite. R99-04 requires every F99-01 through F99-11 finding to be resolved on this branch and verified locally and by hosted CI before handoff. PR #99 stays open and is not merged.
+
+### R99 local verification record
+
+Before publication, the remediation working tree based on `f52298299b8cabb765bedf977a52626bd1335b69` passed `client/npm run verify` (85 test files, 831 tests; 92.08% statements and lines, 85.36% branches, 87.12% functions; production build and coverage checks passed; lint reported only the three existing Fast Refresh warnings), `client/npm run test:e2e` (109 passed), and `server/./mvnw -B -ntp verify` (617 tests, 0 failures/errors, 1 conditional skip; SpotBugs 0 findings; JaCoCo XML validation passed). The test classpath generation step also succeeded. Hosted CI and SonarCloud results remain pending publication and must be recorded against the final pushed SHA.
+
 ## Review focus / high-risk test ledger
 
 | Risk | Proof owner |

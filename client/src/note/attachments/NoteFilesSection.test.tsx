@@ -137,6 +137,23 @@ describe('NoteFilesSection', () => {
     expect(screen.getByText('Upload expired · 1 KB')).toBeInTheDocument();
   });
 
+  it('keeps retry visible when an unresolved file also appears in the attached list', () => {
+    renderFiles({
+      entries: [
+        entry({
+          id: 'unknown-finalize',
+          filename: 'itinerary.pdf',
+          phase: 'outcome-unknown',
+          fileId: attachment.fileId,
+          error: 'The attachment result could not be confirmed.',
+        }),
+      ],
+    });
+
+    expect(screen.getByRole('button', { name: 'Retry upload itinerary.pdf' })).toBeInTheDocument();
+    expect(screen.getByText('Checking upload status · 1 KB')).toBeInTheDocument();
+  });
+
   it('opens the file picker and tracks drag hover only when uploads are allowed', () => {
     const inputRef = createRef<HTMLInputElement>();
     const { rerender, props } = renderFiles({ files: [], inputRef });

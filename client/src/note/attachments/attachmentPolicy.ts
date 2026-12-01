@@ -1,19 +1,6 @@
 import type { FileFormat, NoteUploadPolicy, UploadLifecycle } from '../types';
 
 const OCTET_STREAM = 'application/octet-stream';
-const KNOWN_BROWSER_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/gif',
-  'application/pdf',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  'text/plain',
-  'text/markdown',
-  'text/csv',
-]);
 
 const EXTENSION_FORMATS: Record<string, FileFormat> = {
   '.jpg': 'JPEG',
@@ -32,17 +19,32 @@ const EXTENSION_FORMATS: Record<string, FileFormat> = {
   '.mermaid': 'MERMAID',
 };
 
+const FORMAT_CONTENT_TYPES: Record<FileFormat, string> = {
+  JPEG: 'image/jpeg',
+  PNG: 'image/png',
+  WEBP: 'image/webp',
+  GIF: 'image/gif',
+  PDF: 'application/pdf',
+  DOCX: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  XLSX: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  PPTX: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  TXT: 'text/plain',
+  MD: 'text/markdown',
+  CSV: 'text/csv',
+  MERMAID: 'text/vnd.mermaid',
+};
+
 export type AttachmentPolicyError =
   'policy-unavailable' | 'empty-file' | 'file-too-large' | 'unsupported-format';
-
-export function getDeclaredContentType(browserMimeType: string): string {
-  const mimeType = browserMimeType.trim().toLowerCase();
-  return KNOWN_BROWSER_MIME_TYPES.has(mimeType) ? mimeType : OCTET_STREAM;
-}
 
 export function getFormatForFilename(filename: string): FileFormat | null {
   const extension = filename.slice(filename.lastIndexOf('.')).toLowerCase();
   return EXTENSION_FORMATS[extension] ?? null;
+}
+
+export function getDeclaredContentType(filename: string): string {
+  const format = getFormatForFilename(filename);
+  return format ? FORMAT_CONTENT_TYPES[format] : OCTET_STREAM;
 }
 
 export function getAttachmentPolicyError(

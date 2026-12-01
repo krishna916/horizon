@@ -9,7 +9,7 @@ import type { NoteSaveSnapshot } from './NoteSaveCoordinator';
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import type { NoteDraftRecoveryEntry } from './NoteDraftRecoveryProvider';
 import type { NoteDraft } from './noteDraft';
-import { noteQueryKeys } from './queries';
+import { setNoteDetailIfNewer } from './queries';
 import type { NoteDetail } from './types';
 import { useNoteAttachments } from './attachments/useNoteAttachments';
 
@@ -61,10 +61,7 @@ export function useNoteAutosave({
       ) {
         return false;
       }
-      queryClient.setQueryData(
-        noteQueryKeys.detail(ownerIdRef.current, note.id),
-        requestResponse(note)
-      );
+      setNoteDetailIfNewer(queryClient, ownerIdRef.current, requestResponse(note));
       void queryClient.invalidateQueries({
         queryKey: ['notes', ownerIdRef.current, 'list'],
       });

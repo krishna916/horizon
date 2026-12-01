@@ -190,6 +190,121 @@ describe('NoteEditorNavigationGuard', () => {
     expect(blockerState.proceed).toHaveBeenCalledOnce();
   });
 
+  it('rechecks for a sent or uncertain write when confirming discard', () => {
+    blockerState.status = 'blocked';
+    const writeState = {
+      writeInFlight: false,
+      outcomeUncertain: false,
+      hasUnsavedChanges: true,
+      persistedNoteId: 9,
+      attachmentMutationBusy: false,
+      attachmentOutcomeUnknown: false,
+      hasUnresolvedAttachments: true,
+    };
+    const abandonFailedAttachments = vi.fn();
+    const discardDraft = vi.fn();
+    render(
+      <NoteEditorNavigationGuard
+        canLeaveNow={() => false}
+        holdQueuedWritesForNavigation={noHold}
+        releaseQueuedWritesForNavigation={noHold}
+        getNavigationSaveStateNow={() => writeState}
+        persistedNoteIdNow={() => 9}
+        phase="saved"
+        writeInFlight={false}
+        outcomeUncertain={false}
+        flush={vi.fn(async () => undefined)}
+        retry={vi.fn(async () => undefined)}
+        discardDraft={discardDraft}
+        attachmentEntries={[
+          {
+            id: 'failed-1',
+            filename: 'report.pdf',
+            sizeBytes: 5,
+            phase: 'failed',
+            progress: 0,
+            fileId: null,
+            error: 'Transfer failed',
+            retryable: true,
+          },
+        ]}
+        abandonFailedAttachments={abandonFailedAttachments}
+      >
+        <p>Editor</p>
+      </NoteEditorNavigationGuard>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard failed uploads and changes' }));
+    writeState.writeInFlight = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm discard uploads and changes' }));
+
+    expect(abandonFailedAttachments).not.toHaveBeenCalled();
+    expect(discardDraft).not.toHaveBeenCalled();
+    expect(blockerState.proceed).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /save or attachment request is in progress or uncertain/i
+    );
+  });
+
+  it.each(['attachmentMutationBusy', 'attachmentOutcomeUnknown'] as const)(
+    'rechecks an attachment %s before confirming discard',
+    (stateField) => {
+      blockerState.status = 'blocked';
+      const writeState = {
+        writeInFlight: false,
+        outcomeUncertain: false,
+        hasUnsavedChanges: true,
+        persistedNoteId: 9,
+        attachmentMutationBusy: false,
+        attachmentOutcomeUnknown: false,
+        hasUnresolvedAttachments: true,
+      };
+      const abandonFailedAttachments = vi.fn();
+      const discardDraft = vi.fn();
+      render(
+        <NoteEditorNavigationGuard
+          canLeaveNow={() => false}
+          holdQueuedWritesForNavigation={noHold}
+          releaseQueuedWritesForNavigation={noHold}
+          getNavigationSaveStateNow={() => writeState}
+          persistedNoteIdNow={() => 9}
+          phase="saved"
+          writeInFlight={false}
+          outcomeUncertain={false}
+          flush={vi.fn(async () => undefined)}
+          retry={vi.fn(async () => undefined)}
+          discardDraft={discardDraft}
+          attachmentEntries={[
+            {
+              id: 'failed-1',
+              filename: 'report.pdf',
+              sizeBytes: 5,
+              phase: 'failed',
+              progress: 0,
+              fileId: null,
+              error: 'Transfer failed',
+              retryable: true,
+            },
+          ]}
+          abandonFailedAttachments={abandonFailedAttachments}
+        >
+          <p>Editor</p>
+        </NoteEditorNavigationGuard>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Discard failed uploads and changes' }));
+      writeState[stateField] = true;
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm discard uploads and changes' }));
+
+      expect(abandonFailedAttachments).not.toHaveBeenCalled();
+      expect(discardDraft).not.toHaveBeenCalled();
+      expect(blockerState.proceed).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /save or attachment request is in progress or uncertain/i
+      );
+    }
+  );
+
   it('blocks dirty navigation and native unload, while allowing clean and create-to-ID replacement', () => {
     let isDirty = true;
     render(

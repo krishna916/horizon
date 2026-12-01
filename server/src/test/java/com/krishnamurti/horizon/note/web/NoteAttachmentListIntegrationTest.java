@@ -1,11 +1,18 @@
 package com.krishnamurti.horizon.note.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -14,15 +21,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.jayway.jsonpath.JsonPath;
 import com.krishnamurti.horizon.TestcontainersConfiguration;
+import com.krishnamurti.horizon.file.api.FileOperationException;
+import com.krishnamurti.horizon.file.api.FileService;
+import com.krishnamurti.horizon.file.api.query.InspectFileQuery;
 import com.krishnamurti.horizon.file.application.FileApplicationTestConfiguration;
 import com.krishnamurti.horizon.file.application.RecordingObjectStorage;
+import com.krishnamurti.horizon.file.application.RecoveryClock;
 import com.krishnamurti.horizon.note.infrastructure.NoteFileRepository;
 import com.krishnamurti.horizon.user.application.UserCommandService;
 import jakarta.servlet.http.Cookie;
 import java.io.InputStream;
 import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,6 +51,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -48,6 +66,8 @@ class NoteAttachmentListIntegrationTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private RecordingObjectStorage storage;
     @MockitoSpyBean private NoteFileRepository noteFileRepository;
+    @MockitoSpyBean private FileService fileService;
+    @MockitoSpyBean private RecoveryClock recoveryClock;
 
     private Cookie ownerCookie;
     private Long ownerId;
@@ -109,6 +129,214 @@ class NoteAttachmentListIntegrationTest {
     }
 
     @Test
+    void detachDuringMetadataInspectionDoesNotFailListOrReturnDetachedAttachment()
+            throws Exception {
+        long noteId = createNote("Detach during list");
+        String detached = prepareTransferAndFinalize(noteId, "detached.webp", 0);
+        String remaining = prepareTransferAndFinalize(noteId, "remaining.webp", 1);
+        CountDownLatch inspectStarted = new CountDownLatch(1);
+        CountDownLatch allowInspect = new CountDownLatch(1);
+        UUID detachedId = UUID.fromString(detached);
+
+        doAnswer(
+                        invocation -> {
+                            InspectFileQuery query = invocation.getArgument(0);
+                            if (query.file().fileId().equals(detachedId)) {
+                                inspectStarted.countDown();
+                                if (!allowInspect.await(10, TimeUnit.SECONDS)) {
+                                    throw new IllegalStateException(
+                                            "Timed out waiting for concurrent detach");
+                                }
+                            }
+                            return invocation.callRealMethod();
+                        })
+                .when(fileService)
+                .inspect(any(InspectFileQuery.class));
+
+        CompletableFuture<MvcResult> listing =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return mockMvc.perform(
+                                                get("/api/v1/notes/{id}/files", noteId)
+                                                        .cookie(ownerCookie))
+                                        .andReturn();
+                            } catch (Exception exception) {
+                                throw new java.util.concurrent.CompletionException(exception);
+                            }
+                        });
+
+        try {
+            assertThat(inspectStarted.await(10, TimeUnit.SECONDS)).isTrue();
+            mockMvc.perform(
+                            delete("/api/v1/notes/{id}/files/{fileId}", noteId, detached)
+                                    .cookie(ownerCookie)
+                                    .header("X-Expected-Version", 2))
+                    .andExpect(status().isOk());
+        } finally {
+            allowInspect.countDown();
+        }
+
+        MvcResult result = listing.get(10, TimeUnit.SECONDS);
+        assertThat(result.getResponse().getStatus()).isEqualTo(200);
+        assertThat(
+                        JsonPath.<List<String>>read(
+                                result.getResponse().getContentAsString(), "$.items[*].fileId"))
+                .containsExactly(remaining);
+    }
+
+    @Test
+    void metadataFailureForStillLiveAttachmentFailsClosed() throws Exception {
+        long noteId = createNote("Live metadata failure");
+        prepareTransferAndFinalize(noteId, "unavailable.webp", 0);
+        doThrow(
+                        new FileOperationException(
+                                FileOperationException.Reason.NOT_FOUND_OR_FORBIDDEN,
+                                "Attachment metadata is unavailable"))
+                .when(fileService)
+                .inspect(any(InspectFileQuery.class));
+
+        mockMvc.perform(get("/api/v1/notes/{id}/files", noteId).cookie(ownerCookie))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void repeatedListAccessPrunesTerminalPendingRowsInBoundedPages() throws Exception {
+        long noteId = createNote("Prune pending uploads");
+        Instant createdAt = Instant.parse("2026-01-01T00:00:00Z");
+        doReturn(createdAt).when(recoveryClock).now();
+        List<String> pendingFileIds = new ArrayList<>();
+        for (int index = 0; index < 19; index++) {
+            String fileId = prepare(noteId, "pending-" + index + ".webp");
+            pendingFileIds.add(fileId);
+            jdbc.update(
+                    "UPDATE note_file SET prepared_at = TIMESTAMPTZ '2000-01-01 00:00:00+00' "
+                            + "+ (? * INTERVAL '1 second') WHERE file_id = ?::uuid",
+                    index,
+                    fileId);
+        }
+        for (int index = 0; index < 16; index++) {
+            jdbc.update(
+                    "UPDATE file_metadata SET expires_at = created_at + INTERVAL '30 days' "
+                            + "WHERE id = ?::uuid",
+                    pendingFileIds.get(index));
+        }
+        String expired = pendingFileIds.get(16);
+        String cleanupRequested = pendingFileIds.get(17);
+        String purged = pendingFileIds.get(18);
+        jdbc.update(
+                "UPDATE file_metadata SET expires_at = created_at + INTERVAL '1 second' "
+                        + "WHERE id = ?::uuid",
+                expired);
+        jdbc.update(
+                "UPDATE file_metadata SET cleanup_requested_at = created_at + INTERVAL '1 second' "
+                        + "WHERE id = ?::uuid",
+                cleanupRequested);
+        jdbc.update(
+                "UPDATE file_metadata SET purged_at = created_at + INTERVAL '1 second', "
+                        + "original_filename = NULL, declared_content_type = NULL, "
+                        + "validated_format = NULL, expected_size_bytes = NULL, "
+                        + "expected_sha256 = NULL, selected_attempt_id = NULL "
+                        + "WHERE id = ?::uuid",
+                purged);
+        doReturn(createdAt.plusSeconds(2)).when(recoveryClock).now();
+        var noteBefore =
+                jdbc.queryForMap("SELECT version, updated_at FROM note WHERE id = ?", noteId);
+        storage.resetReadTracking();
+        clearInvocations(fileService);
+        doAnswer(
+                        invocation -> {
+                            assertThat(
+                                            TransactionSynchronizationManager
+                                                    .isActualTransactionActive())
+                                    .isFalse();
+                            return invocation.callRealMethod();
+                        })
+                .when(fileService)
+                .inspect(any(InspectFileQuery.class));
+
+        mockMvc.perform(get("/api/v1/notes/{id}/files", noteId).cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(0));
+        assertThat(pendingCount(noteId)).isEqualTo(19L);
+        verify(fileService, times(16)).inspect(any(InspectFileQuery.class));
+
+        mockMvc.perform(get("/api/v1/notes/{id}/files", noteId).cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(0));
+
+        for (String terminal : List.of(expired, cleanupRequested, purged)) {
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT COUNT(*) FROM note_file WHERE note_id = ? AND file_id ="
+                                            + " ?::uuid",
+                                    Long.class,
+                                    noteId,
+                                    terminal))
+                    .isZero();
+        }
+        verify(fileService, times(19)).inspect(any(InspectFileQuery.class));
+        assertThat(pendingCount(noteId)).isEqualTo(16L);
+        assertThat(storage.getCount()).isZero();
+        assertThat(jdbc.queryForMap("SELECT version, updated_at FROM note WHERE id = ?", noteId))
+                .containsExactlyInAnyOrderEntriesOf(noteBefore);
+    }
+
+    @Test
+    void pendingPruneCandidatesStayScopedToOwnerAndNote() throws Exception {
+        long firstNoteId = createNote("First pending note");
+        String firstFileId = prepare(firstNoteId, "owned-pending.webp");
+        long secondNoteId = createNote("Second pending note");
+        String secondFileId = prepare(secondNoteId, "other-note-pending.webp");
+        clearInvocations(fileService);
+
+        mockMvc.perform(get("/api/v1/notes/{id}/files", secondNoteId).cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(0));
+        verify(fileService)
+                .inspect(
+                        argThat(
+                                query ->
+                                        query.file()
+                                                .fileId()
+                                                .equals(UUID.fromString(secondFileId))));
+        verify(fileService, never())
+                .inspect(
+                        argThat(
+                                query ->
+                                        query.file()
+                                                .fileId()
+                                                .equals(UUID.fromString(firstFileId))));
+
+        clearInvocations(fileService);
+        mockMvc.perform(get("/api/v1/notes/{id}/files", firstNoteId).cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(0));
+        verify(fileService)
+                .inspect(
+                        argThat(
+                                query ->
+                                        query.file()
+                                                .fileId()
+                                                .equals(UUID.fromString(firstFileId))));
+        verify(fileService, never())
+                .inspect(
+                        argThat(
+                                query ->
+                                        query.file()
+                                                .fileId()
+                                                .equals(UUID.fromString(secondFileId))));
+
+        String foreignEmail = UUID.randomUUID() + "@example.com";
+        userCommandService.register(foreignEmail, PASSWORD);
+        Cookie foreignCookie = login(foreignEmail);
+        clearInvocations(fileService);
+        mockMvc.perform(get("/api/v1/notes/{id}/files", firstNoteId).cookie(foreignCookie))
+                .andExpect(status().isNotFound());
+        verify(fileService, never()).inspect(any(InspectFileQuery.class));
+    }
+
+    @Test
     void notePageLoadsAttachmentCountsWithOneBatchQuery() throws Exception {
         long firstNoteId = createNote("First page count");
         long secondNoteId = createNote("Second page count");
@@ -167,6 +395,13 @@ class NoteAttachmentListIntegrationTest {
                         .andReturn();
         Number id = JsonPath.read(result.getResponse().getContentAsString(), "$.id");
         return id.longValue();
+    }
+
+    private long pendingCount(long noteId) {
+        return jdbc.queryForObject(
+                "SELECT COUNT(*) FROM note_file WHERE note_id = ? AND attached_at IS NULL",
+                Long.class,
+                noteId);
     }
 
     private Cookie login(String email) throws Exception {

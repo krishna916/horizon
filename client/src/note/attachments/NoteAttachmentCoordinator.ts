@@ -1,4 +1,5 @@
 import type { NoteSaveSnapshot, NoteMutationTarget } from '../NoteSaveCoordinator';
+import type { AttachmentMutationOwner } from './attachmentMutation';
 import { createNoteRequestId } from '../noteRequestId';
 import { computeFileSha256 } from './fileHash';
 import {
@@ -72,11 +73,11 @@ export interface NoteAttachmentTransport {
 
 export interface NoteAttachmentSaveLane {
   ensurePersistedForFile: () => Promise<NoteMutationTarget | null>;
-  prepareAttachmentMutation: () => Promise<NoteMutationTarget | null>;
-  completeAttachmentMutation: (note: NoteDetail) => boolean;
-  reconcileAttachmentMutation: (note: NoteDetail) => boolean;
-  cancelAttachmentMutation: () => void;
-  markAttachmentMutationUnknown: () => void;
+  prepareAttachmentMutation: (owner: AttachmentMutationOwner) => Promise<NoteMutationTarget | null>;
+  completeAttachmentMutation: (note: NoteDetail, owner: AttachmentMutationOwner) => boolean;
+  reconcileAttachmentMutation: (note: NoteDetail, owner: AttachmentMutationOwner) => boolean;
+  cancelAttachmentMutation: (owner: AttachmentMutationOwner) => void;
+  markAttachmentMutationUnknown: (owner: AttachmentMutationOwner) => void;
   snapshot: () => NoteSaveSnapshot;
 }
 
@@ -98,6 +99,9 @@ interface InternalEntry extends NoteAttachmentEntry {
   controller: AbortController;
   generation: number;
   active: boolean;
+  validated: boolean;
+  mutationOwner: AttachmentMutationOwner | null;
+  mutationVersion: number | null;
 }
 
 const DEFAULT_MAX_ACTIVE = 3;
@@ -150,12 +154,22 @@ export class NoteAttachmentCoordinator {
   private readonly order: string[] = [];
   private generation = 0;
   private sequence = 0;
+  private mutationSequence = 0;
   private activeCount = 0;
   private disposed = false;
   private navigationHeld = false;
-  private policyPromise: Promise<NoteUploadPolicy> | null = null;
-  private pendingRemoval: { noteId: number; fileId: string } | null = null;
-  private activeRemoval: { noteId: number; fileId: string } | null = null;
+  private pendingRemoval: {
+    noteId: number;
+    fileId: string;
+    owner: AttachmentMutationOwner;
+    expectedVersion: number;
+  } | null = null;
+  private activeRemoval: {
+    noteId: number;
+    fileId: string;
+    owner: AttachmentMutationOwner;
+    expectedVersion: number;
+  } | null = null;
   private activeMutationController: AbortController | null = null;
   private hashTail: Promise<void> = Promise.resolve();
   private mutationTail: Promise<void> = Promise.resolve();
@@ -202,6 +216,9 @@ export class NoteAttachmentCoordinator {
         controller: new AbortController(),
         generation: this.generation,
         active: false,
+        validated: false,
+        mutationOwner: null,
+        mutationVersion: null,
       };
       this.entries.set(id, entry);
       this.order.push(id);
@@ -243,6 +260,10 @@ export class NoteAttachmentCoordinator {
     entry.generation = this.generation;
     entry.controller = new AbortController();
     this.publish();
+    if (!entry.validated && entry.file) {
+      void this.validateAndQueue([entry.id]);
+      return;
+    }
     this.pump();
   }
 
@@ -274,38 +295,49 @@ export class NoteAttachmentCoordinator {
   async remove(noteId: number, fileId: string): Promise<boolean> {
     const generation = this.generation;
     if (this.saveLane.snapshot().attachmentOutcomeUnknown) {
-      const wasRemovalOutcomeUnknown = this.pendingRemoval !== null;
+      const pendingRemoval = this.pendingRemoval;
       const reconciled = await this.retryUnknownMutations();
-      if (!reconciled || this.saveLane.snapshot().attachmentOutcomeUnknown) return false;
-      if (wasRemovalOutcomeUnknown) return reconciled;
+      if (this.saveLane.snapshot().attachmentOutcomeUnknown) return false;
+      if (pendingRemoval?.noteId === noteId && pendingRemoval.fileId === fileId) return reconciled;
+      if (this.saveLane.snapshot().phase === 'conflict') return false;
     }
     return this.serializeMutation(async () => {
       if (!this.isCurrentGeneration(generation)) return false;
-      const target = await this.saveLane.prepareAttachmentMutation();
+      const owner = this.createMutationOwner('remove', noteId, fileId, generation);
+      const target = await this.saveLane.prepareAttachmentMutation(owner);
       if (!target || target.id !== noteId || !this.isCurrentGeneration(generation)) {
-        this.saveLane.cancelAttachmentMutation();
+        this.saveLane.cancelAttachmentMutation(owner);
         return false;
       }
       const controller = new AbortController();
       this.activeMutationController = controller;
-      this.activeRemoval = { noteId, fileId };
+      this.activeRemoval = { noteId, fileId, owner, expectedVersion: target.version };
       try {
         const note = await this.transport.remove(noteId, fileId, target.version, controller.signal);
         if (!this.isCurrentGeneration(generation)) return false;
-        const completed = this.saveLane.completeAttachmentMutation(note);
+        const completed = this.saveLane.completeAttachmentMutation(note, owner);
         this.onNoteChanged?.(note);
         if (completed) return true;
-        if (this.saveLane.snapshot().phase === 'conflict') return false;
-        this.saveLane.markAttachmentMutationUnknown();
-        this.pendingRemoval = { noteId, fileId };
-        return this.reconcileRemoval(noteId, fileId, controller.signal, generation);
+        if (this.saveLane.snapshot().phase === 'conflict') return true;
+        this.saveLane.markAttachmentMutationUnknown(owner);
+        this.pendingRemoval = { noteId, fileId, owner, expectedVersion: target.version };
+        return this.reconcileRemoval(
+          noteId,
+          fileId,
+          owner,
+          target.version,
+          controller.signal,
+          generation
+        );
       } catch {
         if (!this.isCurrentGeneration(generation)) return false;
-        this.saveLane.markAttachmentMutationUnknown();
-        this.pendingRemoval = { noteId, fileId };
+        this.saveLane.markAttachmentMutationUnknown(owner);
+        this.pendingRemoval = { noteId, fileId, owner, expectedVersion: target.version };
         const reconciled = await this.reconcileRemoval(
           noteId,
           fileId,
+          owner,
+          target.version,
           controller.signal,
           generation
         );
@@ -330,7 +362,14 @@ export class NoteAttachmentCoordinator {
       this.activeRemoval = { ...pending };
       const removed = await this.serializeMutation(async () => {
         if (!this.isCurrentGeneration(generation)) return false;
-        return this.reconcileRemoval(pending.noteId, pending.fileId, controller.signal, generation);
+        return this.reconcileRemoval(
+          pending.noteId,
+          pending.fileId,
+          pending.owner,
+          pending.expectedVersion,
+          controller.signal,
+          generation
+        );
       });
       if (this.activeMutationController === controller) {
         this.activeMutationController = null;
@@ -338,8 +377,7 @@ export class NoteAttachmentCoordinator {
       }
       if (this.saveLane.snapshot().attachmentOutcomeUnknown) return false;
       this.pendingRemoval = null;
-      if (!removed) return this.remove(pending.noteId, pending.fileId);
-      return !this.saveLane.snapshot().attachmentOutcomeUnknown;
+      return removed;
     }
     const unknown = this.order
       .map((id) => this.entries.get(id))
@@ -365,7 +403,6 @@ export class NoteAttachmentCoordinator {
     this.entries.clear();
     this.order.length = 0;
     this.activeCount = 0;
-    this.policyPromise = null;
     this.pendingRemoval = null;
     this.publish();
     this.resolveIdleIfNeeded();
@@ -375,7 +412,7 @@ export class NoteAttachmentCoordinator {
     if (this.disposed) return;
     this.generation += 1;
     if (this.activeRemoval) {
-      this.saveLane.markAttachmentMutationUnknown();
+      this.saveLane.markAttachmentMutationUnknown(this.activeRemoval.owner);
       this.pendingRemoval = { ...this.activeRemoval };
     }
     this.activeMutationController?.abort();
@@ -388,7 +425,13 @@ export class NoteAttachmentCoordinator {
         entry.fileId !== null ||
         (entry.phase === 'preparing' && entry.requestKey !== null && entry.descriptor !== null);
       if (!canReconcile || entry.phase === 'attached') continue;
-      if (entry.phase === 'finalizing') this.saveLane.markAttachmentMutationUnknown();
+      if (entry.mutationOwner) {
+        if (entry.phase === 'finalizing') {
+          this.saveLane.markAttachmentMutationUnknown(entry.mutationOwner);
+        } else {
+          this.saveLane.cancelAttachmentMutation(entry.mutationOwner);
+        }
+      }
       retained.push({
         ...entry,
         file: null,
@@ -403,7 +446,6 @@ export class NoteAttachmentCoordinator {
     this.entries.clear();
     this.order.length = 0;
     this.activeCount = 0;
-    this.policyPromise = null;
     for (const entry of retained) {
       this.entries.set(entry.id, entry);
       this.order.push(entry.id);
@@ -429,24 +471,23 @@ export class NoteAttachmentCoordinator {
     for (const id of ids) {
       const entry = this.entries.get(id);
       if (!entry || entry.phase !== 'queued') continue;
-      const reason = getAttachmentPolicyError(entry.file!, policy);
-      if (reason) {
-        this.fail(entry, formatPolicyError(reason), false);
+      if (!entry.file) {
+        this.fail(entry, 'The selected file is no longer available. Select it again.', false);
         continue;
       }
+      const reason = getAttachmentPolicyError(entry.file, policy);
+      if (reason) {
+        this.fail(entry, formatPolicyError(reason), reason === 'policy-unavailable');
+        continue;
+      }
+      entry.validated = true;
       this.pump();
     }
     this.resolveIdleIfNeeded();
   }
 
   private getPolicy(): Promise<NoteUploadPolicy> {
-    if (!this.policyPromise) {
-      this.policyPromise = this.transport.policy().catch((error: unknown) => {
-        this.policyPromise = null;
-        throw error;
-      });
-    }
-    return this.policyPromise;
+    return this.transport.policy();
   }
 
   private pump(): void {
@@ -454,7 +495,9 @@ export class NoteAttachmentCoordinator {
     while (this.activeCount < this.maxActive) {
       const entry = this.order
         .map((id) => this.entries.get(id))
-        .find((candidate) => candidate?.phase === 'queued' && !candidate.active);
+        .find(
+          (candidate) => candidate?.phase === 'queued' && candidate.validated && !candidate.active
+        );
       if (!entry) break;
       entry.active = true;
       this.activeCount += 1;
@@ -477,49 +520,41 @@ export class NoteAttachmentCoordinator {
 
   private async process(entry: InternalEntry): Promise<void> {
     if (!this.isCurrentEntry(entry)) return;
-    if (entry.fileId) {
-      if (this.saveLane.snapshot().attachmentOutcomeUnknown) {
-        const noteId = this.saveLane.snapshot().persisted?.id;
-        if (!noteId) {
-          this.fail(
-            entry,
-            'The Note is unavailable while an attachment result is unresolved.',
-            true,
-            true
-          );
-          return;
-        }
-        const reconciliation = await this.reconcileFinalization(entry, noteId);
-        if (reconciliation === 'attached') return;
-        if (reconciliation === 'conflict') {
-          this.fail(
-            entry,
-            'The Note changed on the server. Resolve the Note conflict before retrying.',
-            false
-          );
-          return;
-        }
-        if (reconciliation === 'verified') {
-          await this.finalize(entry, true);
-          return;
-        }
-        if (reconciliation === 'terminal') {
-          entry.phase = 'expired';
-          entry.error =
-            'This upload reservation has expired. Select the file again to start a new upload.';
-          entry.file = null;
-          entry.retryable = false;
-          this.publish();
-          return;
-        }
+    if (entry.mutationOwner) {
+      const reconciliation = await this.serializeMutation(() =>
+        this.reconcileFinalization(entry, entry.mutationOwner!.noteId, entry.mutationOwner!)
+      );
+      if (reconciliation === 'attached') return;
+      if (reconciliation === 'conflict') {
+        this.fail(
+          entry,
+          'The Note changed on the server. Resolve the Note conflict before retrying.',
+          true
+        );
+      } else if (reconciliation === 'verified') {
+        this.fail(
+          entry,
+          'The finalization was not committed. Resolve the Note version, then retry this verified attachment.',
+          true
+        );
+      } else if (reconciliation === 'terminal') {
+        entry.phase = 'expired';
+        entry.error =
+          'This upload reservation has expired. Select the file again to start a new upload.';
+        entry.file = null;
+        entry.retryable = false;
+        this.publish();
+      } else {
         this.fail(
           entry,
           'The attachment finalization outcome is still unknown. Check again before retrying.',
           true,
           true
         );
-        return;
       }
+      return;
+    }
+    if (entry.fileId) {
       const upload = await this.inspect(entry);
       if (!upload) return;
       if (upload.lifecycle === 'CLAIMED') {
@@ -531,6 +566,8 @@ export class NoteAttachmentCoordinator {
         entry.error =
           'This upload reservation has expired. Select the file again to start a new upload.';
         entry.file = null;
+        entry.requestKey = null;
+        entry.descriptor = null;
         entry.retryable = false;
         this.publish();
         return;
@@ -568,7 +605,7 @@ export class NoteAttachmentCoordinator {
       }
       entry.descriptor = {
         originalFilename: file.name,
-        declaredContentType: getDeclaredContentType(file.type),
+        declaredContentType: getDeclaredContentType(file.name),
         expectedSize: file.size,
         expectedSha256: sha256,
       };
@@ -625,6 +662,8 @@ export class NoteAttachmentCoordinator {
       entry.error =
         'This upload reservation has expired. Select the file again to start a new upload.';
       entry.file = null;
+      entry.requestKey = null;
+      entry.descriptor = null;
       this.publish();
     }
   }
@@ -707,6 +746,8 @@ export class NoteAttachmentCoordinator {
       entry.error =
         'This upload reservation has expired. Select the file again to start a new upload.';
       entry.file = null;
+      entry.requestKey = null;
+      entry.descriptor = null;
       entry.retryable = false;
       this.publish();
     }
@@ -722,14 +763,82 @@ export class NoteAttachmentCoordinator {
     entry.phase = 'verifying';
     this.publish();
     try {
-      return await this.transport.inspect(noteId, entry.fileId, entry.controller.signal);
+      const upload = await this.transport.inspect(noteId, entry.fileId, entry.controller.signal);
+      return this.isCurrentEntry(entry) ? upload : null;
     } catch (error) {
+      if (!this.isCurrentEntry(entry)) return null;
+      if (responseStatus(error) === 404) {
+        return this.replayMissingReservation(entry, noteId);
+      }
       this.fail(
         entry,
         `Upload status could not be confirmed. ${failureMessage(error)}`,
         true,
         true
       );
+      return null;
+    }
+  }
+
+  private async replayMissingReservation(
+    entry: InternalEntry,
+    noteId: number
+  ): Promise<UploadSnapshot | null> {
+    const { fileId, requestKey, descriptor } = entry;
+    if (!fileId || !requestKey || !descriptor) {
+      this.fail(
+        entry,
+        'The original upload reservation is unavailable. Select the file again to retry.',
+        false
+      );
+      return null;
+    }
+    try {
+      const replay = await this.transport.prepare(
+        noteId,
+        requestKey,
+        descriptor,
+        entry.controller.signal
+      );
+      if (!this.isCurrentEntry(entry)) return null;
+      if (replay.fileId !== fileId) {
+        this.fail(
+          entry,
+          'The original upload reservation no longer matches this Note. Select the file again.',
+          false
+        );
+        return null;
+      }
+      if (
+        replay.lifecycle === 'EXPIRED' ||
+        replay.lifecycle === 'CLEANUP_REQUESTED' ||
+        replay.lifecycle === 'PURGED'
+      ) {
+        return replay;
+      }
+      this.fail(
+        entry,
+        'The original upload reservation is no longer linked to this Note. Select the file again.',
+        false
+      );
+      return null;
+    } catch (error) {
+      if (!this.isCurrentEntry(entry)) return null;
+      const status = responseStatus(error);
+      if (status === 404 || status === 409 || (status !== null && status < 500)) {
+        this.fail(
+          entry,
+          'The original upload reservation is unavailable for this Note. Select the file again.',
+          false
+        );
+      } else {
+        this.fail(
+          entry,
+          `Upload status could not be confirmed. ${failureMessage(error)}`,
+          true,
+          true
+        );
+      }
       return null;
     }
   }
@@ -743,13 +852,25 @@ export class NoteAttachmentCoordinator {
           this.fail(entry, 'The Note is no longer available for finalizing this upload.', true);
           return;
         }
-        const target = await this.saveLane.prepareAttachmentMutation();
+        const owner = this.mutationOwnerForEntry(entry, noteId);
+        const target = await this.saveLane.prepareAttachmentMutation(owner);
         if (!target || target.id !== noteId || !this.isCurrentEntry(entry)) {
-          this.saveLane.cancelAttachmentMutation();
+          this.saveLane.cancelAttachmentMutation(owner);
           this.fail(
             entry,
             'The Note could not be prepared for attachment finalization. Retry.',
             true
+          );
+          return;
+        }
+        const mutationVersion = entry.mutationVersion ?? target.version;
+        entry.mutationVersion = mutationVersion;
+        if (mutationVersion !== target.version) {
+          this.saveLane.cancelAttachmentMutation(owner);
+          this.fail(
+            entry,
+            'The Note version changed before this attachment could be finalized. Resolve the Note conflict and retry.',
+            false
           );
           return;
         }
@@ -760,18 +881,14 @@ export class NoteAttachmentCoordinator {
           const note = await this.transport.finalize(
             noteId,
             entry.fileId,
-            target.version,
+            mutationVersion,
             entry.controller.signal
           );
           if (!this.isCurrentEntry(entry)) return;
-          const completed = this.saveLane.completeAttachmentMutation(note);
+          const completed = this.saveLane.completeAttachmentMutation(note, owner);
           if (!completed && this.saveLane.snapshot().phase === 'conflict') {
             this.onNoteChanged?.(note);
-            this.fail(
-              entry,
-              'The Note changed on the server. Resolve the Note conflict before retrying.',
-              false
-            );
+            this.markAttached(entry);
             return;
           }
           if (completed) {
@@ -779,14 +896,14 @@ export class NoteAttachmentCoordinator {
             this.markAttached(entry);
             return;
           }
-          this.saveLane.markAttachmentMutationUnknown();
-          const reconciled = await this.reconcileFinalization(entry, noteId);
+          this.saveLane.markAttachmentMutationUnknown(owner);
+          const reconciled = await this.reconcileFinalization(entry, noteId, owner);
           if (reconciled === 'attached') return;
           if (reconciled === 'conflict') {
             this.fail(
               entry,
               'The Note changed on the server. Resolve the Note conflict before retrying.',
-              false
+              true
             );
             return;
           }
@@ -795,11 +912,20 @@ export class NoteAttachmentCoordinator {
             entry.error =
               'This upload reservation has expired. Select the file again to start a new upload.';
             entry.file = null;
+            entry.requestKey = null;
+            entry.descriptor = null;
             entry.retryable = false;
             this.publish();
             return;
           }
-          if (reconciled === 'verified' && attempt === 0 && allowVerifiedRetry) continue;
+          if (reconciled === 'verified') {
+            this.fail(
+              entry,
+              'The finalization was not committed. Resolve the Note version, then retry this verified attachment.',
+              true
+            );
+            return;
+          }
           this.fail(
             entry,
             'The attachment result could not be confirmed. Check its status before retrying.',
@@ -807,16 +933,16 @@ export class NoteAttachmentCoordinator {
             true
           );
           return;
-        } catch (error) {
+        } catch {
           if (!this.isCurrentEntry(entry)) return;
-          this.saveLane.markAttachmentMutationUnknown();
-          const reconciled = await this.reconcileFinalization(entry, noteId);
+          this.saveLane.markAttachmentMutationUnknown(owner);
+          const reconciled = await this.reconcileFinalization(entry, noteId, owner);
           if (reconciled === 'attached') return;
           if (reconciled === 'conflict') {
             this.fail(
               entry,
               'The Note changed on the server. Resolve the Note conflict before retrying.',
-              false
+              true
             );
             return;
           }
@@ -829,7 +955,6 @@ export class NoteAttachmentCoordinator {
             this.publish();
             return;
           }
-          if (reconciled === 'verified' && attempt === 0 && this.isRetryable(error)) continue;
           if (reconciled === 'verified') {
             this.fail(
               entry,
@@ -852,32 +977,71 @@ export class NoteAttachmentCoordinator {
 
   private async reconcileFinalization(
     entry: InternalEntry,
-    noteId: number
+    noteId: number,
+    owner: AttachmentMutationOwner
   ): Promise<'attached' | 'verified' | 'terminal' | 'conflict' | 'unknown'> {
+    if (!entry.fileId || entry.mutationVersion === null) return 'unknown';
     try {
-      const [upload, attachments, note] = await Promise.all([
-        this.transport.inspect(noteId, entry.fileId!, entry.controller.signal),
-        this.transport.list(noteId, entry.controller.signal),
-        this.transport.getNote(noteId, entry.controller.signal),
-      ]);
+      const note = await this.transport.finalize(
+        noteId,
+        entry.fileId,
+        entry.mutationVersion,
+        entry.controller.signal
+      );
       if (!this.isCurrentEntry(entry)) return 'unknown';
-      const baselineMatches = this.saveLane.reconcileAttachmentMutation(note);
+      this.saveLane.reconcileAttachmentMutation(note, owner);
       this.onNoteChanged?.(note);
-      if (!baselineMatches) return 'conflict';
-      if (attachments.items.some((attachment) => attachment.fileId === entry.fileId)) {
-        this.markAttached(entry);
-        return 'attached';
+      this.markAttached(entry);
+      return 'attached';
+    } catch (error) {
+      if (!this.isCurrentEntry(entry) || responseStatus(error) !== 409) return 'unknown';
+      try {
+        const note = await this.transport.getNote(noteId, entry.controller.signal);
+        if (!this.isCurrentEntry(entry)) return 'unknown';
+        const baselineMatches = this.saveLane.reconcileAttachmentMutation(note, owner);
+        if (!baselineMatches && this.saveLane.snapshot().phase !== 'conflict') return 'unknown';
+        this.onNoteChanged?.(note);
+        entry.mutationOwner = null;
+        entry.mutationVersion = null;
+        return baselineMatches ? 'verified' : 'conflict';
+      } catch {
+        return 'unknown';
       }
-      if (upload.lifecycle === 'VERIFIED') return 'verified';
-      if (
-        upload.lifecycle === 'EXPIRED' ||
-        upload.lifecycle === 'CLEANUP_REQUESTED' ||
-        upload.lifecycle === 'PURGED'
-      )
-        return 'terminal';
-      return 'unknown';
-    } catch {
-      return 'unknown';
+    }
+  }
+
+  private async reconcileRemoval(
+    noteId: number,
+    fileId: string,
+    owner: AttachmentMutationOwner,
+    expectedVersion: number,
+    signal?: AbortSignal,
+    generation = this.generation
+  ): Promise<boolean> {
+    try {
+      const note = await this.transport.remove(noteId, fileId, expectedVersion, signal);
+      if (!this.isCurrentGeneration(generation)) return false;
+      this.saveLane.reconcileAttachmentMutation(note, owner);
+      this.onNoteChanged?.(note);
+      this.pendingRemoval = null;
+      return true;
+    } catch (error) {
+      if (!this.isCurrentGeneration(generation)) return false;
+      if (responseStatus(error) !== 409) {
+        this.saveLane.markAttachmentMutationUnknown(owner);
+        return false;
+      }
+      try {
+        const note = await this.transport.getNote(noteId, signal);
+        if (!this.isCurrentGeneration(generation)) return false;
+        const baselineMatches = this.saveLane.reconcileAttachmentMutation(note, owner);
+        if (!baselineMatches && this.saveLane.snapshot().phase !== 'conflict') return false;
+        this.onNoteChanged?.(note);
+        this.pendingRemoval = null;
+        return false;
+      } catch {
+        return false;
+      }
     }
   }
 
@@ -885,40 +1049,36 @@ export class NoteAttachmentCoordinator {
     await this.serializeMutation(async () => {
       const noteId = this.saveLane.snapshot().persisted?.id;
       if (!noteId || !entry.fileId || !this.isCurrentEntry(entry)) return;
-      const target = await this.saveLane.prepareAttachmentMutation();
-      if (!target || target.id !== noteId) {
-        this.saveLane.cancelAttachmentMutation();
+      const owner = this.mutationOwnerForEntry(entry, noteId);
+      const target = await this.saveLane.prepareAttachmentMutation(owner);
+      if (!target || target.id !== noteId || !this.isCurrentEntry(entry)) {
+        this.saveLane.cancelAttachmentMutation(owner);
         this.fail(entry, 'The Note could not be reconciled with the claimed upload.', true, true);
         return;
       }
-      this.saveLane.markAttachmentMutationUnknown();
-      try {
-        const [attachments, note] = await Promise.all([
-          this.transport.list(noteId, entry.controller.signal),
-          this.transport.getNote(noteId, entry.controller.signal),
-        ]);
-        if (!this.isCurrentEntry(entry)) return;
-        const baselineMatches = this.saveLane.reconcileAttachmentMutation(note);
-        this.onNoteChanged?.(note);
-        if (!baselineMatches) {
-          this.fail(
-            entry,
-            'The Note changed on the server. Resolve the Note conflict first.',
-            false
-          );
-          return;
-        }
-        if (attachments.items.some((attachment) => attachment.fileId === entry.fileId)) {
-          this.markAttached(entry);
-        } else {
-          this.fail(
-            entry,
-            'Upload status is claimed but the attachment is not listed. Check again before retrying.',
-            true,
-            true
-          );
-        }
-      } catch {
+      if (entry.mutationVersion === null) entry.mutationVersion = target.version;
+      if (entry.mutationVersion !== target.version) {
+        this.saveLane.cancelAttachmentMutation(owner);
+        this.fail(entry, 'Resolve the Note conflict before reconciling this attachment.', false);
+        return;
+      }
+      this.saveLane.markAttachmentMutationUnknown(owner);
+      const reconciliation = await this.reconcileFinalization(entry, noteId, owner);
+      if (reconciliation === 'attached') return;
+      if (reconciliation === 'conflict') {
+        this.fail(
+          entry,
+          'The Note changed on the server. Resolve the Note conflict before retrying.',
+          true
+        );
+      } else if (reconciliation === 'terminal') {
+        entry.phase = 'expired';
+        entry.error =
+          'This upload reservation has expired. Select the file again to start a new upload.';
+        entry.file = null;
+        entry.retryable = false;
+        this.publish();
+      } else {
         this.fail(
           entry,
           'The claimed upload could not be reconciled. Check its status before retrying.',
@@ -929,36 +1089,40 @@ export class NoteAttachmentCoordinator {
     });
   }
 
-  private async reconcileRemoval(
+  /*
+   * The mutation lane is deliberately serialized at this feature boundary.
+   * Each owner is immutable across retries so an unrelated response cannot
+   * release another file's versioned Note mutation hold.
+   */
+
+  private mutationOwnerForEntry(entry: InternalEntry, noteId: number): AttachmentMutationOwner {
+    if (
+      entry.mutationOwner?.kind === 'finalize' &&
+      entry.mutationOwner.noteId === noteId &&
+      entry.mutationOwner.fileId === entry.fileId
+    )
+      return entry.mutationOwner;
+
+    const owner = this.createMutationOwner('finalize', noteId, entry.fileId!, entry.generation);
+    entry.mutationOwner = owner;
+    entry.mutationVersion = null;
+    return owner;
+  }
+
+  private createMutationOwner(
+    kind: AttachmentMutationOwner['kind'],
     noteId: number,
     fileId: string,
-    signal?: AbortSignal,
-    generation = this.generation
-  ): Promise<boolean> {
-    try {
-      const [attachments, note] = await Promise.all([
-        this.transport.list(noteId, signal),
-        this.transport.getNote(noteId, signal),
-      ]);
-      if (!this.isCurrentGeneration(generation)) return false;
-      const baselineMatches = this.saveLane.reconcileAttachmentMutation(note);
-      this.onNoteChanged?.(note);
-      if (!baselineMatches) {
-        this.pendingRemoval = null;
-        return false;
-      }
-      if (!attachments.items.some((attachment) => attachment.fileId === fileId)) {
-        this.pendingRemoval = null;
-        return true;
-      }
-      this.saveLane.cancelAttachmentMutation();
-      this.pendingRemoval = null;
-      return false;
-    } catch {
-      if (!this.isCurrentGeneration(generation)) return false;
-      this.saveLane.markAttachmentMutationUnknown();
-      return false;
-    }
+    generation: number
+  ): AttachmentMutationOwner {
+    const sequence = ++this.mutationSequence;
+    return {
+      id: `${kind}:${noteId}:${fileId}:${generation}:${sequence}`,
+      kind,
+      noteId,
+      fileId,
+      generation,
+    };
   }
 
   private async serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
@@ -981,6 +1145,8 @@ export class NoteAttachmentCoordinator {
     entry.file = null;
     entry.requestKey = null;
     entry.descriptor = null;
+    entry.mutationOwner = null;
+    entry.mutationVersion = null;
     this.publish();
   }
 

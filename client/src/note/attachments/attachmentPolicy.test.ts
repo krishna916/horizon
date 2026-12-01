@@ -20,11 +20,38 @@ describe('attachmentPolicy', () => {
     expect(getFormatForFilename('unknown.exe')).toBeNull();
   });
 
-  it('uses octet-stream when the browser MIME type is empty or unknown', () => {
-    expect(getDeclaredContentType('')).toBe('application/octet-stream');
-    expect(getDeclaredContentType('   ')).toBe('application/octet-stream');
-    expect(getDeclaredContentType('application/x-custom')).toBe('application/octet-stream');
-    expect(getDeclaredContentType('application/pdf')).toBe('application/pdf');
+  it.each([
+    ['photo.jpg', 'image/jpeg'],
+    ['photo.JPEG', 'image/jpeg'],
+    ['photo.png', 'image/png'],
+    ['photo.webp', 'image/webp'],
+    ['photo.gif', 'image/gif'],
+    ['report.pdf', 'application/pdf'],
+    ['report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    ['report.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+    ['report.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+    ['notes.txt', 'text/plain'],
+    ['notes.md', 'text/markdown'],
+    ['data.csv', 'text/csv'],
+    ['diagram.mmd', 'text/vnd.mermaid'],
+    ['diagram.MERMAID', 'text/vnd.mermaid'],
+    ['unknown.exe', 'application/octet-stream'],
+  ])('derives the declared content type for %s from its supported filename', (filename, type) => {
+    expect(getDeclaredContentType(filename)).toBe(type);
+  });
+
+  it('does not let an empty, generic, or misleading browser MIME type affect the descriptor', () => {
+    const filenames = ['report.pdf', 'diagram.mmd'];
+    const browserTypes = ['', 'application/octet-stream', 'text/plain', 'image/jpeg'];
+
+    for (const filename of filenames) {
+      for (const browserType of browserTypes) {
+        const file = new File(['x'], filename, { type: browserType });
+        expect(getDeclaredContentType(file.name)).toBe(
+          filename.endsWith('.pdf') ? 'application/pdf' : 'text/vnd.mermaid'
+        );
+      }
+    }
   });
 
   it('accepts the exact inclusive size limit and rejects the next byte', () => {

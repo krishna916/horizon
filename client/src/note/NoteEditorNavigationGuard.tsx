@@ -51,6 +51,7 @@ export function NoteEditorNavigationGuard({
 }) {
   const [confirmUncertainLogout, setConfirmUncertainLogout] = useState(false);
   const [confirmDiscardAttachments, setConfirmDiscardAttachments] = useState(false);
+  const [discardBlockedBySentWrite, setDiscardBlockedBySentWrite] = useState(false);
   const [decisionSawSentWrite, setDecisionSawSentWrite] = useState(false);
   const heldForDecision = useRef(false);
 
@@ -108,22 +109,27 @@ export function NoteEditorNavigationGuard({
     setDecisionSawSentWrite(false);
     setConfirmUncertainLogout(false);
     setConfirmDiscardAttachments(false);
+    setDiscardBlockedBySentWrite(false);
     blocker.reset?.();
   }, [blocker, releaseDecisionHold]);
   const leaveDialogRef = useNoteModal(blocker.status === 'blocked', stay);
   const isExplicitLogout = blocker.status === 'blocked' && blocker.next.pathname === '/login';
   const latestNavigationState = getNavigationSaveStateNow();
-  const hasSentWriteDuringDecision =
-    decisionSawSentWrite ||
-    writeInFlight ||
-    outcomeUncertain ||
+  const currentWriteIsActive =
+    latestNavigationState.writeInFlight ||
+    latestNavigationState.outcomeUncertain ||
     latestNavigationState.attachmentMutationBusy ||
     latestNavigationState.attachmentOutcomeUnknown;
+  if (blocker.status === 'blocked' && currentWriteIsActive && !decisionSawSentWrite)
+    setDecisionSawSentWrite(true);
+  const hasSentWriteDuringDecision =
+    decisionSawSentWrite || writeInFlight || outcomeUncertain || currentWriteIsActive;
   const hasUnresolvedAttachments = latestNavigationState.hasUnresolvedAttachments ?? false;
   const canRetryAttachments =
     attachmentEntries.some((entry) => entry.retryable) ||
     latestNavigationState.attachmentOutcomeUnknown === true;
   const canDiscardFailedAttachments =
+    !hasSentWriteDuringDecision &&
     attachmentEntries.some((entry) => entry.phase === 'failed' || entry.phase === 'expired') &&
     attachmentEntries
       .filter((entry) => entry.phase !== 'attached')
@@ -168,6 +174,19 @@ export function NoteEditorNavigationGuard({
   }
 
   function discardFailedUploadsAndLeave() {
+    const latest = recordCurrentWriteState();
+    if (
+      decisionSawSentWrite ||
+      latest.writeInFlight ||
+      latest.outcomeUncertain ||
+      latest.attachmentMutationBusy ||
+      latest.attachmentOutcomeUnknown
+    ) {
+      setConfirmDiscardAttachments(false);
+      setDiscardBlockedBySentWrite(true);
+      return;
+    }
+    setDiscardBlockedBySentWrite(false);
     if (!confirmDiscardAttachments) {
       setConfirmDiscardAttachments(true);
       return;
@@ -215,6 +234,12 @@ export function NoteEditorNavigationGuard({
               {title}
             </h2>
             <p className="mt-2 text-sm text-muted-foreground">{description}</p>
+            {discardBlockedBySentWrite && (
+              <p role="alert" className="mt-3 text-sm text-destructive">
+                A save or attachment request is in progress or uncertain. Resolve it before
+                discarding.
+              </p>
+            )}
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"

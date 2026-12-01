@@ -22,6 +22,13 @@ const detail = (id: number, version: number, draft: NoteDraft): NoteDetail => ({
   createdAt: '2026-11-09T10:00:00Z',
   updatedAt: '2026-11-09T10:00:00Z',
 });
+const mutationOwner = (noteId: number, fileId: string) => ({
+  id: `finalize:${noteId}:${fileId}:1`,
+  kind: 'finalize' as const,
+  noteId,
+  fileId,
+  generation: 1,
+});
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -1764,11 +1771,15 @@ describe('NoteSaveCoordinator', () => {
       onChange: vi.fn(),
     });
 
-    await expect(coordinator.prepareAttachmentMutation()).resolves.toEqual({ id: 43, version: 4 });
+    const owner = mutationOwner(43, 'file-43');
+    await expect(coordinator.prepareAttachmentMutation(owner)).resolves.toEqual({
+      id: 43,
+      version: 4,
+    });
     coordinator.edit({ title: 'Typed during finalize', content: null });
     expect(update).not.toHaveBeenCalled();
 
-    coordinator.completeAttachmentMutation(detail(43, 5, initial));
+    coordinator.completeAttachmentMutation(detail(43, 5, initial), owner);
     expect(coordinator.snapshot()).toMatchObject({
       persisted: { id: 43, version: 5 },
       draft: { title: 'Typed during finalize' },
@@ -1781,6 +1792,88 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  it('keeps an unresolved attachment mutation held when another file is reconciled', async () => {
+    const initial = { title: 'Existing', content: null };
+    const update = vi.fn();
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(46, 4, initial),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const ownerA = {
+      id: 'finalize:entry-a:1',
+      kind: 'finalize' as const,
+      noteId: 46,
+      fileId: 'file-a',
+      generation: 1,
+    };
+    const ownerB = {
+      id: 'finalize:entry-b:1',
+      kind: 'finalize' as const,
+      noteId: 46,
+      fileId: 'file-b',
+      generation: 1,
+    };
+
+    await coordinator.prepareAttachmentMutation(ownerA);
+    coordinator.markAttachmentMutationUnknown(ownerA);
+
+    expect(coordinator.reconcileAttachmentMutation(detail(46, 5, initial), ownerB)).toBe(false);
+    expect(coordinator.snapshot()).toMatchObject({ attachmentOutcomeUnknown: true });
+    await expect(coordinator.prepareAttachmentMutation(ownerB)).resolves.toBeNull();
+    coordinator.edit({ title: 'Local changes stay frozen', content: null });
+    await coordinator.flush();
+    await expect(coordinator.prepareLifecycleMutation()).resolves.toBeNull();
+    expect(update).not.toHaveBeenCalled();
+    expect(coordinator.completeAttachmentMutation(detail(46, 5, initial), ownerB)).toBe(false);
+    expect(coordinator.snapshot()).toMatchObject({
+      persisted: { id: 46, version: 4 },
+      attachmentOutcomeUnknown: true,
+      attachmentMutationBusy: true,
+    });
+
+    expect(coordinator.reconcileAttachmentMutation(detail(46, 5, initial), ownerA)).toBe(true);
+    expect(coordinator.snapshot()).toMatchObject({
+      persisted: { id: 46, version: 5 },
+      attachmentOutcomeUnknown: false,
+      attachmentMutationBusy: false,
+    });
+    coordinator.dispose();
+  });
+
+  it('does not let a cancelled attachment preparation acquire the lane after its save finishes', async () => {
+    const initial = { title: 'Before', content: null };
+    const changed = { title: 'After', content: null };
+    const updatePending = deferred<NoteDetail>();
+    const update = vi.fn(async () => updatePending.promise);
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(47, 4, initial),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const ownerA = mutationOwner(47, 'file-a');
+    const ownerB = mutationOwner(47, 'file-b');
+    coordinator.edit(changed);
+    const flush = coordinator.flush();
+    await vi.waitFor(() => expect(update).toHaveBeenCalledOnce());
+    const preparing = coordinator.prepareAttachmentMutation(ownerA);
+
+    coordinator.cancelAttachmentMutation(ownerA);
+    updatePending.resolve(detail(47, 5, changed));
+    await flush;
+
+    await expect(preparing).resolves.toBeNull();
+    expect(coordinator.snapshot()).toMatchObject({ attachmentMutationBusy: false });
+    await expect(coordinator.prepareAttachmentMutation(ownerB)).resolves.toEqual({
+      id: 47,
+      version: 5,
+    });
+    coordinator.cancelAttachmentMutation(ownerB);
+    coordinator.dispose();
+  });
+
   it('does not adopt remote text after a stale attachment mutation', async () => {
     const initial = { title: 'My draft', content: null };
     const coordinator = new NoteSaveCoordinator({
@@ -1789,12 +1882,14 @@ describe('NoteSaveCoordinator', () => {
       transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
       onChange: vi.fn(),
     });
-    await coordinator.prepareAttachmentMutation();
+    const owner = mutationOwner(44, 'file-44');
+    await coordinator.prepareAttachmentMutation(owner);
     coordinator.edit({ title: 'Edited while waiting', content: null });
 
     expect(
       coordinator.reconcileAttachmentMutation(
-        detail(44, 5, { title: 'Remote edit', content: null })
+        detail(44, 5, { title: 'Remote edit', content: null }),
+        owner
       )
     ).toBe(false);
     expect(coordinator.snapshot()).toMatchObject({
@@ -1818,10 +1913,11 @@ describe('NoteSaveCoordinator', () => {
       onChange: vi.fn(),
     });
 
-    await coordinator.prepareAttachmentMutation();
+    const owner = mutationOwner(45, 'file-45');
+    await coordinator.prepareAttachmentMutation(owner);
     await expect(coordinator.prepareLifecycleMutation()).resolves.toBeNull();
     coordinator.edit({ title: 'Typed during finalize', content: null });
-    coordinator.completeAttachmentMutation(detail(45, 5, initial));
+    coordinator.completeAttachmentMutation(detail(45, 5, initial), owner);
     await expect(coordinator.prepareLifecycleMutation()).resolves.toEqual({ id: 45, version: 6 });
 
     expect(update).toHaveBeenCalledWith(45, expect.objectContaining({ expectedVersion: 5 }));

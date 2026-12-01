@@ -13,7 +13,7 @@ import type { InfiniteData } from '@tanstack/react-query';
 import type { AxiosResponse } from 'axios';
 import { getCurrentOwnerRevision, getCurrentSessionEpoch } from '@/user/session/sessionRuntime';
 import { noteApi } from './api';
-import { noteQueryKeys } from './queries';
+import { noteQueryKeys, setNoteDetailIfNewer } from './queries';
 import type {
   NoteDetail,
   NoteLifecycleOperation,
@@ -260,7 +260,7 @@ export function NoteLifecycleProvider({
       }
 
       if (note)
-        queryClient.setQueryData<AxiosResponse<NoteDetail>>(detailKey, {
+        setNoteDetailIfNewer(queryClient, expectedOwner, {
           data: note,
         } as AxiosResponse<NoteDetail>);
       else queryClient.removeQueries({ queryKey: detailKey, exact: true });
@@ -330,7 +330,7 @@ export function NoteLifecycleProvider({
         if (!isCurrent(requestedOwnerId, ownerRevision, sessionEpoch)) return null;
         await reconcile(requestedOwnerId, ownerRevision, sessionEpoch, null, target.id);
         if (!isCurrent(requestedOwnerId, ownerRevision, sessionEpoch)) return null;
-        queryClient.setQueryData(noteQueryKeys.detail(requestedOwnerId, target.id), response);
+        setNoteDetailIfNewer(queryClient, requestedOwnerId, response);
         publishState(operationKey(requestedOwnerId, target.id), {
           pending: false,
           error: null,
@@ -545,7 +545,7 @@ export function NoteLifecycleProvider({
         } else if (!statesRef.current.get(key)?.recoveryRequired) {
           throw new Error('Editor recovery is unavailable');
         }
-        queryClient.setQueryData(noteQueryKeys.detail(requestedOwnerId, noteId), response);
+        setNoteDetailIfNewer(queryClient, requestedOwnerId, response);
         if (!editorIsCurrent)
           void queryClient.invalidateQueries({
             queryKey: ['notes', requestedOwnerId, 'list'],

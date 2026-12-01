@@ -48,58 +48,53 @@ export function AppSidebar() {
   const userInitial = user?.email ? user.email.charAt(0).toUpperCase() : 'U';
 
   return (
-    <aside className="w-14 shrink-0 h-full bg-sidebar border-r border-sidebar-border text-sidebar-foreground flex flex-col md:w-64">
+    <aside className="w-64 h-full bg-sidebar border-r border-sidebar-border text-sidebar-foreground flex flex-col">
       {/* Branding Logo */}
-      <div className="px-1 pt-4 pb-2 flex flex-col items-center gap-0.5 select-none md:items-start md:px-6 md:pt-8 md:pb-4">
-        <span className="font-serif text-xl font-semibold tracking-tight text-foreground md:text-2xl">
-          <span className="hidden md:inline">Horizon</span>
-          <span className="md:hidden" aria-hidden="true">
-            H
-          </span>
+      <div className="px-6 pt-8 pb-4 flex flex-col gap-0.5 select-none">
+        <span className="font-serif text-2xl font-semibold tracking-tight text-foreground">
+          Horizon
         </span>
-        <span className="hidden text-[9px] font-mono tracking-[0.25em] text-muted-foreground uppercase md:inline">
+        <span className="text-[9px] font-mono tracking-[0.25em] text-muted-foreground uppercase">
           Productivity
         </span>
       </div>
 
       {/* Prominent Action Button */}
-      <div className="px-1 py-2 md:px-4">
+      <div className="px-4 py-2">
         <button
           type="button"
           onClick={() => alert('Capture triggered (placeholder)')}
-          aria-label="Capture"
-          className="w-full bg-primary text-primary-foreground font-medium rounded-md p-2.5 flex items-center justify-center gap-2 hover:bg-primary/95 transition-all text-sm cursor-pointer select-none md:px-4"
+          className="w-full bg-primary text-primary-foreground font-medium rounded-md py-2.5 px-4 flex items-center justify-center gap-2 hover:bg-primary/95 transition-all text-sm cursor-pointer select-none"
         >
           <Plus className="h-4 w-4" />
-          <span className="hidden md:inline">Capture</span>
+          <span>Capture</span>
         </button>
       </div>
 
       {/* Navigation Links */}
-      <nav className="flex-1 px-1 py-4 space-y-1 overflow-y-auto md:px-3">
+      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
         {navItems.map((item) => {
           const isActive = location.pathname === item.path;
           return (
             <Link
               key={item.path}
               to={item.path}
-              aria-label={item.label}
               className={cn(
-                'flex items-center justify-center gap-0 rounded-md px-2 py-2.5 text-sm text-sidebar-foreground transition-all duration-200 cursor-pointer select-none md:justify-start md:gap-3 md:px-3',
+                'flex items-center gap-3 rounded-md px-3 py-2.5 text-sm text-sidebar-foreground transition-all duration-200 cursor-pointer select-none',
                 isActive
                   ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
                   : 'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
               )}
             >
               <item.icon className="h-4 w-4 shrink-0" />
-              <span className="hidden md:inline">{item.label}</span>
+              <span>{item.label}</span>
             </Link>
           );
         })}
       </nav>
 
       {/* Footer Section */}
-      <div className="px-1 py-3 border-t border-sidebar-border mt-auto md:px-3 md:py-4">
+      <div className="px-3 py-4 border-t border-sidebar-border mt-auto">
         {logoutError && (
           <p role="alert" className="mb-2 px-2 text-xs text-destructive">
             {logoutError}
@@ -107,25 +102,24 @@ export function AppSidebar() {
         )}
         <Link
           to="/settings"
-          aria-label="Settings"
           className={cn(
-            'flex items-center justify-center gap-0 rounded-md px-2 py-2.5 text-sm text-sidebar-foreground transition-all duration-200 cursor-pointer select-none mb-2 md:justify-start md:gap-3 md:px-3',
+            'flex items-center gap-3 rounded-md px-3 py-2.5 text-sm text-sidebar-foreground transition-all duration-200 cursor-pointer select-none mb-2',
             location.pathname === '/settings'
               ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
               : 'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
           )}
         >
           <Settings className="h-4 w-4 shrink-0" />
-          <span className="hidden md:inline">Settings</span>
+          <span>Settings</span>
         </Link>
 
         {/* Profile Card */}
-        <div className="flex items-center justify-center p-1 rounded-md bg-sidebar-accent/50 border border-sidebar-border/50 md:justify-between md:p-2">
+        <div className="flex items-center justify-between p-2 rounded-md bg-sidebar-accent/50 border border-sidebar-border/50">
           <div className="flex items-center gap-2 overflow-hidden">
             <div className="w-7 h-7 bg-zinc-200 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-semibold flex items-center justify-center rounded-full shrink-0 select-none">
               {userInitial}
             </div>
-            <div className="hidden flex-col overflow-hidden md:flex">
+            <div className="flex flex-col overflow-hidden">
               <span className="text-[10px] text-muted-foreground select-none">Profile</span>
               <span
                 className="text-xs font-medium text-sidebar-foreground truncate max-w-[120px]"

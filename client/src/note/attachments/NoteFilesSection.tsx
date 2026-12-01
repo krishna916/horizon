@@ -133,7 +133,9 @@ export function NoteFilesSection({
     [policy]
   );
   const visibleEntries = entries.filter(
-    (entry) => entry.phase !== 'attached' && !files.some((file) => file.fileId === entry.fileId)
+    (entry) =>
+      entry.phase !== 'attached' &&
+      (entry.phase === 'outcome-unknown' || !files.some((file) => file.fileId === entry.fileId))
   );
   const pickerDisabled = policyLoading || policyError || !policy || disabled;
 

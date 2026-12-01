@@ -7,6 +7,7 @@ import {
   type NoteDraft,
 } from './noteDraft';
 import type { NoteDetail } from './types';
+import type { AttachmentMutationOwner } from './attachments/attachmentMutation';
 import { createNoteRequestId } from './noteRequestId';
 import type { Tag } from '@/tag/types';
 
@@ -180,6 +181,8 @@ export class NoteSaveCoordinator {
   private attachmentMutationPreparing = false;
   private attachmentMutationHeld = false;
   private attachmentOutcomeUnknown = false;
+  private attachmentMutationOwner: AttachmentMutationOwner | null = null;
+  private attachmentMutationPreparingOwner: AttachmentMutationOwner | null = null;
   private generation = 0;
 
   constructor(options: NoteSaveCoordinatorOptions) {
@@ -314,18 +317,36 @@ export class NoteSaveCoordinator {
     return persisted ? { ...persisted } : null;
   }
 
-  async prepareAttachmentMutation(): Promise<NoteMutationTarget | null> {
-    if (this.attachmentPreparationBlocked()) return null;
+  async prepareAttachmentMutation(
+    owner: AttachmentMutationOwner
+  ): Promise<NoteMutationTarget | null> {
+    if (
+      this.attachmentMutationOwner !== null ||
+      this.attachmentMutationPreparingOwner !== null ||
+      this.attachmentPreparationBlocked()
+    )
+      return null;
 
     if (!this.persisted && !this.hasWork() && !this.inFlight) return null;
 
+    this.attachmentMutationPreparingOwner = owner;
     this.attachmentMutationPreparing = true;
     this.clearTimer();
     this.publish();
     try {
-      while (!this.disposed && !this.paused && !this.navigationHeld && !this.lifecycleHeld) {
+      while (
+        this.attachmentMutationPreparingOwner === owner &&
+        !this.disposed &&
+        !this.paused &&
+        !this.navigationHeld &&
+        !this.lifecycleHeld
+      ) {
         if (this.inFlight) await this.inFlight;
-        if (this.attachmentPreparationInterrupted()) break;
+        if (
+          this.attachmentMutationPreparingOwner !== owner ||
+          this.attachmentPreparationInterrupted()
+        )
+          break;
         if (this.hasWork()) {
           const revisionBeforeFlush = this.localRevision;
           const versionBeforeFlush = this.persisted?.version ?? null;
@@ -340,6 +361,9 @@ export class NoteSaveCoordinator {
           continue;
         }
         if (!this.inFlight && this.persisted) {
+          this.attachmentMutationOwner = owner;
+          this.attachmentMutationPreparingOwner = null;
+          this.attachmentMutationPreparing = false;
           this.attachmentMutationHeld = true;
           this.publish();
           return { ...this.persisted };
@@ -347,7 +371,10 @@ export class NoteSaveCoordinator {
       }
       return null;
     } finally {
-      this.attachmentMutationPreparing = false;
+      if (this.attachmentMutationPreparingOwner === owner) {
+        this.attachmentMutationPreparingOwner = null;
+        this.attachmentMutationPreparing = false;
+      }
       if (
         !this.attachmentMutationHeld &&
         this.phase === 'dirty' &&
@@ -360,17 +387,22 @@ export class NoteSaveCoordinator {
     }
   }
 
-  completeAttachmentMutation(note: NoteDetail): boolean {
-    return this.finishAttachmentMutation(note);
+  completeAttachmentMutation(note: NoteDetail, owner: AttachmentMutationOwner): boolean {
+    return this.finishAttachmentMutation(note, owner);
   }
 
-  reconcileAttachmentMutation(note: NoteDetail): boolean {
-    return this.finishAttachmentMutation(note);
+  reconcileAttachmentMutation(note: NoteDetail, owner: AttachmentMutationOwner): boolean {
+    return this.finishAttachmentMutation(note, owner);
   }
 
-  cancelAttachmentMutation(): void {
-    if (this.disposed || this.attachmentOutcomeUnknown) return;
-    this.attachmentMutationPreparing = false;
+  cancelAttachmentMutation(owner: AttachmentMutationOwner): void {
+    if (this.disposed) return;
+    if (this.attachmentMutationPreparingOwner === owner) {
+      this.attachmentMutationPreparingOwner = null;
+      this.attachmentMutationPreparing = false;
+    }
+    if (this.attachmentMutationOwner !== owner || this.attachmentOutcomeUnknown) return;
+    this.attachmentMutationOwner = null;
     this.attachmentMutationHeld = false;
     if (this.phase === 'dirty' && this.hasWork() && !this.paused && !this.navigationHeld) {
       this.scheduleSave();
@@ -378,16 +410,18 @@ export class NoteSaveCoordinator {
     this.publish();
   }
 
-  markAttachmentMutationUnknown(): void {
-    if (this.disposed || !this.attachmentMutationHeld) return;
+  markAttachmentMutationUnknown(owner: AttachmentMutationOwner): void {
+    if (this.disposed || !this.attachmentMutationHeld || this.attachmentMutationOwner !== owner)
+      return;
     this.attachmentOutcomeUnknown = true;
     this.publish();
   }
 
-  private finishAttachmentMutation(note: NoteDetail): boolean {
+  private finishAttachmentMutation(note: NoteDetail, owner: AttachmentMutationOwner): boolean {
     if (
       this.disposed ||
       !this.attachmentMutationHeld ||
+      this.attachmentMutationOwner !== owner ||
       !this.persisted ||
       this.persisted.id !== note.id ||
       note.version < this.persisted.version
@@ -400,6 +434,7 @@ export class NoteSaveCoordinator {
     this.onServerReconciled?.(note);
     this.attachmentMutationHeld = false;
     this.attachmentOutcomeUnknown = false;
+    this.attachmentMutationOwner = null;
 
     if (!baselineMatches) {
       this.phase = 'conflict';
@@ -1014,6 +1049,7 @@ export class NoteSaveCoordinator {
   private attachmentPreparationInterrupted(): boolean {
     return (
       this.disposed ||
+      this.attachmentMutationOwner !== null ||
       this.attachmentMutationHeld ||
       this.attachmentOutcomeUnknown ||
       this.lifecyclePreparing ||

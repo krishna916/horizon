@@ -36,6 +36,15 @@ public class NoteFileRepository {
                     + "AND note_file.removed_at IS NULL AND note_file.role = 'ATTACHMENT' "
                     + "ORDER BY note_file.attached_at, note_file.file_id";
 
+    private static final String PENDING_ATTACHMENT_PRUNE_SQL =
+            "SELECT note_file.* FROM note_file "
+                    + "JOIN note ON note.id = note_file.note_id "
+                    + "WHERE note.user_id = :userId AND note.deleted_at IS NULL "
+                    + "AND note_file.note_id = :noteId AND note_file.attached_at IS NULL "
+                    + "AND note_file.removed_at IS NULL AND note_file.role = 'ATTACHMENT' "
+                    + "ORDER BY note_file.prepared_at, note_file.file_id "
+                    + "LIMIT :limit OFFSET :offset";
+
     private static final String LIVE_COUNTS_SQL =
             "SELECT note_file.note_id, COUNT(*) AS attachment_count FROM note_file "
                     + "JOIN note ON note.id = note_file.note_id "
@@ -89,6 +98,18 @@ public class NoteFileRepository {
                 .createNativeQuery(LIVE_ASSOCIATIONS_SQL, NoteFile.class)
                 .setParameter("userId", userId)
                 .setParameter("noteId", noteId)
+                .getResultList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<NoteFile> findPendingAttachmentsForPruning(
+            Long userId, Long noteId, long offset, int limit) {
+        return entityManager
+                .createNativeQuery(PENDING_ATTACHMENT_PRUNE_SQL, NoteFile.class)
+                .setParameter("userId", userId)
+                .setParameter("noteId", noteId)
+                .setParameter("offset", offset)
+                .setParameter("limit", limit)
                 .getResultList();
     }
 

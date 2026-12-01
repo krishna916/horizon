@@ -133,6 +133,18 @@ public class NoteAttachmentTransactions {
     }
 
     @Transactional
+    public List<AttachmentAdmission> pendingAttachmentsForPruning(
+            Long noteId, long offset, int limit) {
+        Long userId = currentUserId();
+        requireOwnedLiveNote(noteId, userId);
+        return noteFileRepository
+                .findPendingAttachmentsForPruning(userId, noteId, offset, limit)
+                .stream()
+                .map(row -> attachmentAdmission(userId, noteId, row))
+                .toList();
+    }
+
+    @Transactional
     public Set<UUID> recheckLiveAttachments(Long noteId, Collection<UUID> candidates) {
         Long userId = currentUserId();
         requireOwnedLiveNote(noteId, userId);

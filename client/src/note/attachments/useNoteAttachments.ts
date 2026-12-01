@@ -7,7 +7,7 @@ import { noteApi } from '../api';
 import type { NoteAttachmentSaveLane, NoteAttachmentEntry } from './NoteAttachmentCoordinator';
 import { NoteAttachmentCoordinator } from './NoteAttachmentCoordinator';
 import { noteAttachmentApi } from './attachmentApi';
-import { noteAttachmentQueryKeys, noteQueryKeys } from '../queries';
+import { noteAttachmentQueryKeys, setNoteDetailIfNewer } from '../queries';
 import type { NoteDetail } from '../types';
 
 interface UseNoteAttachmentsOptions {
@@ -29,11 +29,27 @@ function sessionIdentity(session: ReturnType<typeof useAuthSession>, ownerId: nu
   ].join(':');
 }
 
+function createRuntime(session: ReturnType<typeof useAuthSession>, ownerId: number) {
+  let currentSession = session;
+  let currentOwnerId = ownerId;
+  return {
+    get session() {
+      return currentSession;
+    },
+    get ownerId() {
+      return currentOwnerId;
+    },
+    update(nextSession: ReturnType<typeof useAuthSession>, nextOwnerId: number) {
+      currentSession = nextSession;
+      currentOwnerId = nextOwnerId;
+    },
+  };
+}
+
 export function useNoteAttachments({ ownerId, saveLane }: UseNoteAttachmentsOptions) {
   const queryClient = useQueryClient();
   const session = useAuthSession();
-  const sessionRef = useRef(session);
-  const ownerIdRef = useRef(ownerId);
+  const [runtime] = useState(() => createRuntime(session, ownerId));
   const identityOwnerRef = useRef(ownerId);
   const identityRef = useRef(sessionIdentity(session, ownerId));
   const [entries, setEntries] = useState<NoteAttachmentEntry[]>([]);
@@ -42,7 +58,13 @@ export function useNoteAttachments({ ownerId, saveLane }: UseNoteAttachmentsOpti
       new NoteAttachmentCoordinator({
         saveLane,
         transport: {
-          policy: async () => (await noteAttachmentApi.policy()).data,
+          policy: async () => {
+            const policyResponse = await queryClient.fetchQuery({
+              queryKey: noteAttachmentQueryKeys.policy(runtime.ownerId),
+              queryFn: ({ signal }) => noteAttachmentApi.policy(signal),
+            });
+            return policyResponse.data;
+          },
           list: async (noteId, signal) => (await noteAttachmentApi.list(noteId, signal)).data,
           prepare: async (noteId, key, descriptor, signal) =>
             (await noteAttachmentApi.prepare(noteId, key, descriptor, signal)).data,
@@ -66,30 +88,27 @@ export function useNoteAttachments({ ownerId, saveLane }: UseNoteAttachmentsOpti
         },
         onChange: setEntries,
         onNoteChanged: (note) => {
-          const currentSession = sessionRef.current;
+          const currentSession = runtime.session;
           if (
             currentSession.phase !== 'verified' ||
-            currentSession.verifiedUserId !== ownerIdRef.current ||
+            currentSession.verifiedUserId !== runtime.ownerId ||
             currentSession.epoch !== getCurrentSessionEpoch() ||
             currentSession.ownerRevision !== getCurrentOwnerRevision()
           )
             return;
-          queryClient.setQueryData(
-            noteQueryKeys.detail(ownerIdRef.current, note.id),
-            requestResponse(note)
-          );
+          setNoteDetailIfNewer(queryClient, runtime.ownerId, requestResponse(note));
           void queryClient.invalidateQueries({
-            queryKey: noteAttachmentQueryKeys.list(ownerIdRef.current, note.id),
+            queryKey: noteAttachmentQueryKeys.list(runtime.ownerId, note.id),
           });
           void queryClient.invalidateQueries({
-            queryKey: ['notes', ownerIdRef.current, 'list'],
+            queryKey: ['notes', runtime.ownerId, 'list'],
           });
         },
         canDispatch: () => {
-          const currentSession = sessionRef.current;
+          const currentSession = runtime.session;
           return (
             currentSession.phase === 'verified' &&
-            currentSession.verifiedUserId === ownerIdRef.current &&
+            currentSession.verifiedUserId === runtime.ownerId &&
             currentSession.epoch === getCurrentSessionEpoch() &&
             currentSession.ownerRevision === getCurrentOwnerRevision()
           );
@@ -98,9 +117,8 @@ export function useNoteAttachments({ ownerId, saveLane }: UseNoteAttachmentsOpti
   );
 
   useLayoutEffect(() => {
-    sessionRef.current = session;
-    ownerIdRef.current = ownerId;
-  }, [ownerId, session]);
+    runtime.update(session, ownerId);
+  }, [ownerId, runtime, session]);
 
   useEffect(() => {
     const identity = sessionIdentity(session, ownerId);

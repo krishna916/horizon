@@ -508,6 +508,33 @@ describe('useNoteAutosave', () => {
     rendered.unmount();
   });
 
+  it('does not replace a newer detail cache with an older save response', async () => {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue({
+      data: { id: 1, email: 'one@example.com' },
+    } as never);
+    vi.mocked(noteApi.get).mockResolvedValue(response(initial));
+    vi.mocked(noteApi.update).mockResolvedValue(
+      response({ ...initial, version: 3, content: localDraft.content })
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(
+      noteQueryKeys.detail(1, 7),
+      response({ ...initial, version: 4, title: 'Newer server state' })
+    );
+    const rendered = renderAutosave(queryClient);
+    await waitFor(() => expect(screen.getByTestId('phase')).toHaveTextContent('verified:saved'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flush' }));
+    await waitFor(() => expect(noteApi.update).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.getByTestId('phase')).toHaveTextContent('verified:saved'));
+
+    expect(queryClient.getQueryData(noteQueryKeys.detail(1, 7))).toMatchObject({
+      data: { version: 4, title: 'Newer server state' },
+    });
+    rendered.unmount();
+  });
+
   it('keeps a dirty editor draft when its background detail cache changes', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValue({
       data: { id: 1, email: 'one@example.com' },
