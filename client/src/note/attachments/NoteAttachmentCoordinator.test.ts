@@ -336,6 +336,29 @@ describe('NoteAttachmentCoordinator', () => {
     coordinator.dispose();
   });
 
+  it('retries an upload whose transfer and first status check both have unknown outcomes', async () => {
+    const api = transport({
+      transfer: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('connection lost'))
+        .mockResolvedValueOnce({ disposition: 'VERIFIED' as const, upload: upload('VERIFIED') }),
+      inspect: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('status unavailable'))
+        .mockResolvedValueOnce(upload('PREPARED')),
+    });
+    const { coordinator } = makeCoordinator({ api });
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(coordinator.snapshot()[0]?.phase).toBe('outcome-unknown');
+    await expect(coordinator.retryUnknownMutations()).resolves.toBe(true);
+    expect(api.inspect).toHaveBeenCalledTimes(2);
+    expect(api.transfer).toHaveBeenCalledTimes(2);
+    expect(coordinator.snapshot()[0]?.phase).toBe('attached');
+    coordinator.dispose();
+  });
+
   it('inspects prepared content before explicit retry and keeps the same reservation', async () => {
     const api = transport({
       transfer: vi

@@ -114,6 +114,60 @@ describe('NoteFilesSection', () => {
     expect(screen.getByRole('heading', { name: 'Files 1' })).toBeInTheDocument();
   });
 
+  it('renders every pending upload phase and formats byte and megabyte sizes', () => {
+    renderFiles({
+      files: [],
+      entries: [
+        entry({ id: 'queued', filename: 'queued.pdf', phase: 'queued', sizeBytes: 100 }),
+        entry({ id: 'hashing', filename: 'hashing.pdf', phase: 'hashing', sizeBytes: 1024 * 1024 }),
+        entry({ id: 'preparing', filename: 'preparing.pdf', phase: 'preparing' }),
+        entry({ id: 'verifying', filename: 'verifying.pdf', phase: 'verifying' }),
+        entry({ id: 'finalizing', filename: 'finalizing.pdf', phase: 'finalizing' }),
+        entry({ id: 'unknown', filename: 'unknown.pdf', phase: 'outcome-unknown' }),
+        entry({ id: 'expired', filename: 'expired.pdf', phase: 'expired', retryable: false }),
+      ],
+    });
+
+    expect(screen.getByText('Waiting to upload · 100 B')).toBeInTheDocument();
+    expect(screen.getByText('Preparing file · 1 MB')).toBeInTheDocument();
+    expect(screen.getByText('Preparing upload · 1 KB')).toBeInTheDocument();
+    expect(screen.getByText('Verifying file · 1 KB')).toBeInTheDocument();
+    expect(screen.getByText('Saving to note · 1 KB')).toBeInTheDocument();
+    expect(screen.getByText('Checking upload status · 1 KB')).toBeInTheDocument();
+    expect(screen.getByText('Upload expired · 1 KB')).toBeInTheDocument();
+  });
+
+  it('opens the file picker and tracks drag hover only when uploads are allowed', () => {
+    const inputRef = createRef<HTMLInputElement>();
+    const { rerender, props } = renderFiles({ files: [], inputRef });
+    const inputClick = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    const dropTarget = screen.getByRole('group', { name: 'Drop files here' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Attach files' }));
+    expect(inputClick).toHaveBeenCalledOnce();
+    fireEvent.dragEnter(dropTarget);
+    expect(dropTarget).toHaveClass('border-primary');
+    fireEvent.dragLeave(dropTarget);
+    expect(dropTarget).toHaveClass('border-border');
+
+    rerender(<NoteFilesSection {...props} disabled />);
+    fireEvent.dragEnter(dropTarget);
+    expect(dropTarget).not.toHaveClass('border-primary');
+  });
+
+  it('formats small policy limits and omits empty format groups', () => {
+    const { rerender, props } = renderFiles({
+      files: [],
+      policy: { maxFileSizeBytes: 512, supportedFormats: ['JPEG', 'XLSX', 'CSV'] },
+    });
+
+    expect(screen.getByText('Up to 512 B per file · Images, Office, Text')).toBeInTheDocument();
+    rerender(
+      <NoteFilesSection {...props} policy={{ maxFileSizeBytes: 10 * 1024, supportedFormats: [] }} />
+    );
+    expect(screen.getByText('Up to 10 KB per file')).toBeInTheDocument();
+  });
+
   it('keeps a removal cancel side-effect free, then confirms against the current note', async () => {
     const { props } = renderFiles();
     fireEvent.click(screen.getByRole('button', { name: 'Remove itinerary.pdf' }));
@@ -157,6 +211,22 @@ describe('NoteFilesSection', () => {
     expect(createObjectURL).toHaveBeenCalledOnce();
     expect(click).toHaveBeenCalledOnce();
     await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:private-download'));
+  });
+
+  it('reports download failures and dismisses a failed pending upload locally', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    vi.spyOn(noteAttachmentApi, 'download').mockRejectedValue(new Error('offline'));
+    const { props } = renderFiles({
+      entries: [entry({ retryable: false })],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+    expect(await screen.findByText('We couldn’t download itinerary.pdf.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss upload research.md' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard upload' }));
+    await waitFor(() => expect(props.onAbandon).toHaveBeenCalledWith('upload-1'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
   it('shows loading and retryable attachment-list failures', () => {

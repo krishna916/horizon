@@ -5,7 +5,13 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { noteApi } from './api';
 import type { NoteListResponse } from './types';
-import { noteAttachmentQueryKeys, useNoteList } from './queries';
+import { noteAttachmentApi } from './attachments/attachmentApi';
+import {
+  noteAttachmentQueryKeys,
+  useNoteAttachments,
+  useNoteList,
+  useNoteUploadPolicy,
+} from './queries';
 
 const page = (
   pageNumber: number,
@@ -158,5 +164,54 @@ describe('Note attachment query keys', () => {
   it('scopes cached attachment data by owner and Note', () => {
     expect(noteAttachmentQueryKeys.list(4, 7)).not.toEqual(noteAttachmentQueryKeys.list(5, 7));
     expect(noteAttachmentQueryKeys.list(4, 7)).not.toEqual(noteAttachmentQueryKeys.list(4, 8));
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('waits for both owner and Note before loading attachment lists', async () => {
+    const listSpy = vi
+      .spyOn(noteAttachmentApi, 'list')
+      .mockResolvedValue({ data: { items: [] } } as never);
+    const { Wrapper, queryClient } = createWrapper();
+    const { result, rerender } = renderHook(
+      ({ userId, noteId }) => useNoteAttachments(userId, noteId),
+      {
+        initialProps: { userId: undefined as number | undefined, noteId: null as number | null },
+        wrapper: Wrapper,
+      }
+    );
+
+    expect(result.current.fetchStatus).toBe('idle');
+    rerender({ userId: 4, noteId: null });
+    expect(result.current.fetchStatus).toBe('idle');
+    expect(listSpy).not.toHaveBeenCalled();
+
+    rerender({ userId: 4, noteId: 7 });
+    await waitFor(() => expect(listSpy).toHaveBeenCalledWith(7, expect.any(AbortSignal)));
+    await waitFor(() =>
+      expect(queryClient.getQueryData(noteAttachmentQueryKeys.list(4, 7))).toEqual({
+        data: { items: [] },
+      })
+    );
+  });
+
+  it('loads upload policy only after an owner is available', async () => {
+    const policySpy = vi
+      .spyOn(noteAttachmentApi, 'policy')
+      .mockResolvedValue({ data: { maxFileSizeBytes: 1024, supportedFormats: ['PDF'] } } as never);
+    const { Wrapper, queryClient } = createWrapper();
+    const { result, rerender } = renderHook(({ userId }) => useNoteUploadPolicy(userId), {
+      initialProps: { userId: undefined as number | undefined },
+      wrapper: Wrapper,
+    });
+
+    expect(result.current.fetchStatus).toBe('idle');
+    rerender({ userId: 4 });
+    await waitFor(() => expect(policySpy).toHaveBeenCalledWith(expect.any(AbortSignal)));
+    await waitFor(() =>
+      expect(queryClient.getQueryData(noteAttachmentQueryKeys.policy(4))).toEqual({
+        data: { maxFileSizeBytes: 1024, supportedFormats: ['PDF'] },
+      })
+    );
   });
 });
