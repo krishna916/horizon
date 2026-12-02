@@ -25,9 +25,11 @@ The owner approved R99-01 through R99-04 in PR #99 comment 7300575176. For R99-0
 
 R99-02 restores the pre-PR `AppHeader` and `AppSidebar`; responsiveness belongs within the Note editor. R99-03 permits focused feature-local refactoring for upload and mutation recovery, without a global store, generic state machine, scheduler, service, infrastructure, or wholesale rewrite. R99-04 requires every F99-01 through F99-11 finding to be resolved on this branch and verified locally and by hosted CI before handoff. PR #99 stays open and is not merged.
 
-### R99 local verification record
+### R99 verification record
 
-Before publication, the remediation working tree based on `f52298299b8cabb765bedf977a52626bd1335b69` passed `client/npm run verify` (85 test files, 831 tests; 92.08% statements and lines, 85.36% branches, 87.12% functions; production build and coverage checks passed; lint reported only the three existing Fast Refresh warnings), `client/npm run test:e2e` (109 passed), and `server/./mvnw -B -ntp verify` (617 tests, 0 failures/errors, 1 conditional skip; SpotBugs 0 findings; JaCoCo XML validation passed). The test classpath generation step also succeeded. Hosted CI and SonarCloud results remain pending publication and must be recorded against the final pushed SHA.
+The final code change is `64bb1de70364c3926bde23b6a6a380fca4ca319a`. Local `client/npm run verify` passed (85 test files, 831 tests; 92.08% statements and lines, 85.36% branches, 87.12% functions; production build and coverage checks passed; lint reported only the three existing Fast Refresh warnings). Local `client/npm run test:e2e` passed all 109 tests. Local `server/./mvnw -B -ntp verify` passed 617 tests with 0 failures/errors and 1 conditional skip; SpotBugs reported 0 findings and JaCoCo XML validation passed. The test classpath generation step succeeded. The Sonar S1751 finding was fixed by removing the unreachable finalize retry loop; the final frontend and browser checks passed again afterward.
+
+Hosted CI run [#264](https://github.com/krishna916/horizon/actions/runs/46796601459) passed backend, frontend, Playwright, and the SonarCloud workflow jobs on that exact code SHA. The separate [SonarCloud Code Analysis check](https://github.com/krishna916/horizon/runs/143175761946) passed: quality gate `OK`, new-code reliability rating A, 83.4% coverage, and zero open new-code bugs. All eight addressed CodeRabbit review threads are resolved. CodeRabbit's automated check was skipped by the repository's manual-review setting; the permitted read-only review found no actionable issues. A documentation-only plan evidence commit follows these results; its own final-head checks must also pass before handoff.
 
 ## Review focus / high-risk test ledger
 
