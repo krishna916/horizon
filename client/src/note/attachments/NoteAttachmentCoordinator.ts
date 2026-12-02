@@ -573,7 +573,7 @@ export class NoteAttachmentCoordinator {
         return;
       }
       if (upload.lifecycle === 'VERIFIED') {
-        await this.finalize(entry, true);
+        await this.finalize(entry);
         return;
       }
       await this.transfer(entry);
@@ -654,7 +654,7 @@ export class NoteAttachmentCoordinator {
       await this.reconcileClaimed(entry);
     } else if (prepared.lifecycle === 'VERIFIED') {
       entry.progress = 100;
-      await this.finalize(entry, true);
+      await this.finalize(entry);
     } else if (prepared.lifecycle === 'PREPARED') {
       await this.transfer(entry);
     } else {
@@ -713,7 +713,7 @@ export class NoteAttachmentCoordinator {
       entry.progress = 100;
       this.publish();
       if (response.disposition === 'VERIFIED' || response.disposition === 'ALREADY_VERIFIED') {
-        await this.finalize(entry, true);
+        await this.finalize(entry);
       } else if (response.disposition === 'OUTCOME_UNKNOWN') {
         await this.reconcileTransfer(entry);
       } else {
@@ -736,7 +736,7 @@ export class NoteAttachmentCoordinator {
       entry.phase = 'verifying';
       entry.progress = 100;
       this.publish();
-      await this.finalize(entry, true);
+      await this.finalize(entry);
     } else if (upload.lifecycle === 'PREPARED') {
       this.fail(entry, 'The transfer was not verified. Retry to send the same file again.', true);
     } else if (upload.lifecycle === 'CLAIMED') {
@@ -843,134 +843,132 @@ export class NoteAttachmentCoordinator {
     }
   }
 
-  private async finalize(entry: InternalEntry, allowVerifiedRetry: boolean): Promise<void> {
+  private async finalize(entry: InternalEntry): Promise<void> {
     await this.serializeMutation(async () => {
-      for (let attempt = 0; attempt < (allowVerifiedRetry ? 2 : 1); attempt += 1) {
-        if (!entry.fileId || !this.isCurrentEntry(entry)) return;
-        const noteId = this.saveLane.snapshot().persisted?.id;
-        if (!noteId) {
-          this.fail(entry, 'The Note is no longer available for finalizing this upload.', true);
+      if (!entry.fileId || !this.isCurrentEntry(entry)) return;
+      const noteId = this.saveLane.snapshot().persisted?.id;
+      if (!noteId) {
+        this.fail(entry, 'The Note is no longer available for finalizing this upload.', true);
+        return;
+      }
+      const owner = this.mutationOwnerForEntry(entry, noteId);
+      const target = await this.saveLane.prepareAttachmentMutation(owner);
+      if (!target || target.id !== noteId || !this.isCurrentEntry(entry)) {
+        this.saveLane.cancelAttachmentMutation(owner);
+        this.fail(
+          entry,
+          'The Note could not be prepared for attachment finalization. Retry.',
+          true
+        );
+        return;
+      }
+      const mutationVersion = entry.mutationVersion ?? target.version;
+      entry.mutationVersion = mutationVersion;
+      if (mutationVersion !== target.version) {
+        this.saveLane.cancelAttachmentMutation(owner);
+        this.fail(
+          entry,
+          'The Note version changed before this attachment could be finalized. Resolve the Note conflict and retry.',
+          false
+        );
+        return;
+      }
+      entry.phase = 'finalizing';
+      entry.progress = 100;
+      this.publish();
+      try {
+        const note = await this.transport.finalize(
+          noteId,
+          entry.fileId,
+          mutationVersion,
+          entry.controller.signal
+        );
+        if (!this.isCurrentEntry(entry)) return;
+        const completed = this.saveLane.completeAttachmentMutation(note, owner);
+        if (!completed && this.saveLane.snapshot().phase === 'conflict') {
+          this.onNoteChanged?.(note);
+          this.markAttached(entry);
           return;
         }
-        const owner = this.mutationOwnerForEntry(entry, noteId);
-        const target = await this.saveLane.prepareAttachmentMutation(owner);
-        if (!target || target.id !== noteId || !this.isCurrentEntry(entry)) {
-          this.saveLane.cancelAttachmentMutation(owner);
+        if (completed) {
+          this.onNoteChanged?.(note);
+          this.markAttached(entry);
+          return;
+        }
+        this.saveLane.markAttachmentMutationUnknown(owner);
+        const reconciled = await this.reconcileFinalization(entry, noteId, owner);
+        if (reconciled === 'attached') return;
+        if (reconciled === 'conflict') {
           this.fail(
             entry,
-            'The Note could not be prepared for attachment finalization. Retry.',
+            'The Note changed on the server. Resolve the Note conflict before retrying.',
             true
           );
           return;
         }
-        const mutationVersion = entry.mutationVersion ?? target.version;
-        entry.mutationVersion = mutationVersion;
-        if (mutationVersion !== target.version) {
-          this.saveLane.cancelAttachmentMutation(owner);
-          this.fail(
-            entry,
-            'The Note version changed before this attachment could be finalized. Resolve the Note conflict and retry.',
-            false
-          );
+        if (reconciled === 'terminal') {
+          entry.phase = 'expired';
+          entry.error =
+            'This upload reservation has expired. Select the file again to start a new upload.';
+          entry.file = null;
+          entry.requestKey = null;
+          entry.descriptor = null;
+          entry.retryable = false;
+          this.publish();
           return;
         }
-        entry.phase = 'finalizing';
-        entry.progress = 100;
-        this.publish();
-        try {
-          const note = await this.transport.finalize(
-            noteId,
-            entry.fileId,
-            mutationVersion,
-            entry.controller.signal
-          );
-          if (!this.isCurrentEntry(entry)) return;
-          const completed = this.saveLane.completeAttachmentMutation(note, owner);
-          if (!completed && this.saveLane.snapshot().phase === 'conflict') {
-            this.onNoteChanged?.(note);
-            this.markAttached(entry);
-            return;
-          }
-          if (completed) {
-            this.onNoteChanged?.(note);
-            this.markAttached(entry);
-            return;
-          }
-          this.saveLane.markAttachmentMutationUnknown(owner);
-          const reconciled = await this.reconcileFinalization(entry, noteId, owner);
-          if (reconciled === 'attached') return;
-          if (reconciled === 'conflict') {
-            this.fail(
-              entry,
-              'The Note changed on the server. Resolve the Note conflict before retrying.',
-              true
-            );
-            return;
-          }
-          if (reconciled === 'terminal') {
-            entry.phase = 'expired';
-            entry.error =
-              'This upload reservation has expired. Select the file again to start a new upload.';
-            entry.file = null;
-            entry.requestKey = null;
-            entry.descriptor = null;
-            entry.retryable = false;
-            this.publish();
-            return;
-          }
-          if (reconciled === 'verified') {
-            this.fail(
-              entry,
-              'The finalization was not committed. Resolve the Note version, then retry this verified attachment.',
-              true
-            );
-            return;
-          }
+        if (reconciled === 'verified') {
           this.fail(
             entry,
-            'The attachment result could not be confirmed. Check its status before retrying.',
-            true,
-            true
-          );
-          return;
-        } catch {
-          if (!this.isCurrentEntry(entry)) return;
-          this.saveLane.markAttachmentMutationUnknown(owner);
-          const reconciled = await this.reconcileFinalization(entry, noteId, owner);
-          if (reconciled === 'attached') return;
-          if (reconciled === 'conflict') {
-            this.fail(
-              entry,
-              'The Note changed on the server. Resolve the Note conflict before retrying.',
-              true
-            );
-            return;
-          }
-          if (reconciled === 'terminal') {
-            entry.phase = 'expired';
-            entry.error =
-              'This upload reservation has expired. Select the file again to start a new upload.';
-            entry.file = null;
-            entry.retryable = false;
-            this.publish();
-            return;
-          }
-          if (reconciled === 'verified') {
-            this.fail(
-              entry,
-              'The attachment is verified but not finalized. Retry to finish attaching it.',
-              true
-            );
-            return;
-          }
-          this.fail(
-            entry,
-            'The attachment finalization outcome is unknown. Check its status before retrying.',
-            true,
+            'The finalization was not committed. Resolve the Note version, then retry this verified attachment.',
             true
           );
           return;
         }
+        this.fail(
+          entry,
+          'The attachment result could not be confirmed. Check its status before retrying.',
+          true,
+          true
+        );
+        return;
+      } catch {
+        if (!this.isCurrentEntry(entry)) return;
+        this.saveLane.markAttachmentMutationUnknown(owner);
+        const reconciled = await this.reconcileFinalization(entry, noteId, owner);
+        if (reconciled === 'attached') return;
+        if (reconciled === 'conflict') {
+          this.fail(
+            entry,
+            'The Note changed on the server. Resolve the Note conflict before retrying.',
+            true
+          );
+          return;
+        }
+        if (reconciled === 'terminal') {
+          entry.phase = 'expired';
+          entry.error =
+            'This upload reservation has expired. Select the file again to start a new upload.';
+          entry.file = null;
+          entry.retryable = false;
+          this.publish();
+          return;
+        }
+        if (reconciled === 'verified') {
+          this.fail(
+            entry,
+            'The attachment is verified but not finalized. Retry to finish attaching it.',
+            true
+          );
+          return;
+        }
+        this.fail(
+          entry,
+          'The attachment finalization outcome is unknown. Check its status before retrying.',
+          true,
+          true
+        );
+        return;
       }
     });
   }
