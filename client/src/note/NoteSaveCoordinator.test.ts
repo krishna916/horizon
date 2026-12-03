@@ -1816,8 +1816,15 @@ describe('NoteSaveCoordinator', () => {
       generation: 1,
     };
 
+    const isOwner = (owner: typeof ownerA) =>
+      Reflect.get(coordinator, 'isAttachmentMutationOwner')?.call(coordinator, owner) as boolean;
+
+    expect(isOwner(ownerA)).toBe(false);
     await coordinator.prepareAttachmentMutation(ownerA);
+    expect(isOwner(ownerA)).toBe(true);
+    expect(isOwner(ownerB)).toBe(false);
     coordinator.markAttachmentMutationUnknown(ownerA);
+    expect(isOwner(ownerA)).toBe(true);
 
     expect(coordinator.reconcileAttachmentMutation(detail(46, 5, initial), ownerB)).toBe(false);
     expect(coordinator.snapshot()).toMatchObject({ attachmentOutcomeUnknown: true });
@@ -1834,6 +1841,7 @@ describe('NoteSaveCoordinator', () => {
     });
 
     expect(coordinator.reconcileAttachmentMutation(detail(46, 5, initial), ownerA)).toBe(true);
+    expect(isOwner(ownerA)).toBe(false);
     expect(coordinator.snapshot()).toMatchObject({
       persisted: { id: 46, version: 5 },
       attachmentOutcomeUnknown: false,

@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 
 const time = '2026-11-29T10:00:00Z';
@@ -48,10 +49,15 @@ async function installAttachmentApi(page: Page) {
   let currentNote = note();
   let attached = false;
   let deleted = false;
+  let failNextTransfer = false;
+  let unknownRemoval = false;
+  let removalFailureResponses = 0;
+  let unknownFinalization = false;
   const createBodies: Array<Record<string, unknown>> = [];
   const uploads: Array<{ method: string; path: string; headers: Record<string, string> }> = [];
   const prepareBodies: Array<Record<string, unknown>> = [];
   const transferredBodies: Buffer[] = [];
+  const downloadedFileIds: string[] = [];
 
   await page.route('**/api/v1/users/me', (route) =>
     route.fulfill({
@@ -77,8 +83,9 @@ async function installAttachmentApi(page: Page) {
       return;
     }
     if (path === '/api/v1/notes' && method === 'POST') {
-      createBodies.push(request.postDataJSON() as Record<string, unknown>);
-      currentNote = note(0, 0);
+      const body = request.postDataJSON() as Record<string, unknown>;
+      createBodies.push(body);
+      currentNote = { ...note(0, 0), tags: (body.tags as NoteDetail['tags']) ?? [] };
       await route.fulfill({
         status: 201,
         contentType: 'application/json',
@@ -187,6 +194,11 @@ async function installAttachmentApi(page: Page) {
       return;
     }
     if (path === `/api/v1/notes/42/files/${fileId}/content` && method === 'PUT') {
+      if (failNextTransfer) {
+        failNextTransfer = false;
+        await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
       transferredBodies.push(await request.postDataBuffer());
       await route.fulfill({
         status: 200,
@@ -204,7 +216,29 @@ async function installAttachmentApi(page: Page) {
       });
       return;
     }
+    if (path === `/api/v1/notes/42/files/${fileId}/upload` && method === 'GET') {
+      if (unknownFinalization) {
+        await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          fileId,
+          lifecycle: attached ? 'CLAIMED' : 'PREPARED',
+          expiresAt: '2026-11-29T11:00:00Z',
+          attachedAt: attached ? time : null,
+          removedAt: null,
+        }),
+      });
+      return;
+    }
     if (path === `/api/v1/notes/42/files/${fileId}/finalize` && method === 'POST') {
+      if (unknownFinalization) {
+        await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
       currentNote = note(1, 1);
       attached = true;
       await route.fulfill({
@@ -215,6 +249,7 @@ async function installAttachmentApi(page: Page) {
       return;
     }
     if (path === `/api/v1/notes/42/files/${fileId}/download` && method === 'GET') {
+      downloadedFileIds.push(fileId);
       await route.fulfill({
         status: 200,
         contentType: 'application/pdf',
@@ -228,6 +263,11 @@ async function installAttachmentApi(page: Page) {
       return;
     }
     if (path === `/api/v1/notes/42/files/${fileId}` && method === 'DELETE') {
+      if (unknownRemoval) {
+        removalFailureResponses += 1;
+        await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
       currentNote = note(0, 2);
       attached = false;
       await route.fulfill({
@@ -241,7 +281,17 @@ async function installAttachmentApi(page: Page) {
     await route.fulfill({ status: 404, contentType: 'application/problem+json', body: '{}' });
   });
 
-  return { createBodies, uploads, prepareBodies, transferredBodies };
+  return {
+    createBodies,
+    uploads,
+    prepareBodies,
+    transferredBodies,
+    downloadedFileIds,
+    getRemovalFailureResponses: () => removalFailureResponses,
+    failTransferOnce: () => (failNextTransfer = true),
+    setUnknownRemoval: (unknown: boolean) => (unknownRemoval = unknown),
+    setUnknownFinalization: (unknown: boolean) => (unknownFinalization = unknown),
+  };
 }
 
 test('creates a Note with its first file, downloads the original, and confirms versioned detach', async ({
@@ -293,12 +343,16 @@ test('creates a Note with its first file, downloads the original, and confirms v
 
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download agenda.pdf' }).click();
-  expect((await download).suggestedFilename()).toBe('agenda.pdf');
+  const downloaded = await download;
+  expect(downloaded.suggestedFilename()).toBe('agenda.pdf');
+  expect(await readFile((await downloaded.path())!)).toEqual(fileBytes);
+  expect(api.downloadedFileIds).toEqual([fileId]);
 
   const removeFile = page.getByRole('button', { name: 'Remove agenda.pdf' });
   await removeFile.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('alertdialog', { name: 'Remove this file?' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(768);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('alertdialog', { name: 'Remove this file?' })).not.toBeVisible();
   await expect(removeFile).toBeFocused();
@@ -314,7 +368,9 @@ test('creates a Note with its first file, downloads the original, and confirms v
   expect(api.createBodies).toHaveLength(1);
 });
 
-test('keeps the same attachment through Archive, Trash, and restore', async ({ page }) => {
+test('keeps the same attachment through Archive, Trash, and Undo back to Archived', async ({
+  page,
+}) => {
   const api = await installAttachmentApi(page);
   await page.goto('/notes/new');
   await page.getByLabel('Choose note files').setInputFiles({
@@ -330,21 +386,26 @@ test('keeps the same attachment through Archive, Trash, and restore', async ({ p
   await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
   await expect(page.getByText('agenda.pdf')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Restore from Archive' }).click();
-  await expect(page.getByText(/^Note · Updated/)).toBeVisible();
-  await expect(page.getByText('agenda.pdf')).toBeVisible();
-
   await page.getByRole('button', { name: 'More actions for Untitled note' }).click();
   await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
   const deleteDialog = page.getByRole('alertdialog', { name: 'Move note to Trash?' });
   await deleteDialog.getByRole('button', { name: 'Move to Trash' }).click();
   await expect(page).toHaveURL(/\/notes$/);
   await expect(page.getByRole('status')).toContainText('Note 42 moved to Trash');
+  expect(await page.evaluate(async () => (await fetch('/api/v1/notes/42')).status)).toBe(404);
   await page.getByRole('button', { name: 'Undo Note 42 delete' }).click();
 
   await page.goto('/notes/42');
+  await expect(page.getByText(/^Archived · Updated/)).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
   await expect(page.getByText('agenda.pdf')).toBeVisible();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download agenda.pdf' }).click();
+  const downloaded = await download;
+  expect(await readFile((await downloaded.path())!)).toEqual(fileBytes);
+  expect(api.downloadedFileIds).toEqual([fileId]);
+  expect(api.prepareBodies).toHaveLength(1);
+  expect(api.transferredBodies).toEqual([fileBytes]);
   expect(
     api.uploads.filter(({ method, path }) => method === 'DELETE' && path.includes('/files/'))
   ).toHaveLength(0);
@@ -365,18 +426,7 @@ test('keeps the same attachment through Archive, Trash, and restore', async ({ p
       path,
       version: headers['x-expected-version'],
     }))
-  ).toContainEqual({
-    method: 'POST',
-    path: '/api/v1/notes/42/restore',
-    version: '2',
-  });
-  expect(
-    api.uploads.map(({ method, path, headers }) => ({
-      method,
-      path,
-      version: headers['x-expected-version'],
-    }))
-  ).toContainEqual({ method: 'DELETE', path: '/api/v1/notes/42', version: '3' });
+  ).toContainEqual({ method: 'DELETE', path: '/api/v1/notes/42', version: '2' });
   expect(
     api.uploads.map(({ method, path, headers }) => ({
       method,
@@ -386,8 +436,113 @@ test('keeps the same attachment through Archive, Trash, and restore', async ({ p
   ).toContainEqual({
     method: 'POST',
     path: '/api/v1/notes/42/restore-deleted',
-    version: '4',
+    version: '3',
   });
+});
+
+test('retries one valid sibling while retaining an invalid selected file', async ({ page }) => {
+  const api = await installAttachmentApi(page);
+  api.failTransferOnce();
+  await page.goto('/notes/new');
+  await page.getByLabel('Choose note files').setInputFiles([
+    { name: 'agenda.pdf', mimeType: 'application/pdf', buffer: fileBytes },
+    { name: 'unsupported.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('bad') },
+  ]);
+
+  await expect(page).toHaveURL(/\/notes\/42$/);
+  await expect(page.getByRole('button', { name: 'Retry upload agenda.pdf' })).toBeVisible();
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'This file format is not supported.' })
+  ).toBeVisible();
+  expect(api.prepareBodies).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Retry upload agenda.pdf' }).click();
+  await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+  await expect(page.getByText('unsupported.exe')).toBeVisible();
+  expect(api.transferredBodies).toEqual([fileBytes]);
+  expect(api.prepareBodies).toHaveLength(1);
+  expect(
+    api.uploads.filter(({ method, path }) => method === 'POST' && path.endsWith('/finalize'))
+  ).toHaveLength(1);
+});
+
+test('keeps unknown finalization visible and offers an explicit status retry', async ({ page }) => {
+  const api = await installAttachmentApi(page);
+  api.setUnknownFinalization(true);
+  await page.goto('/notes/new');
+  await page.getByLabel('Choose note files').setInputFiles({
+    name: 'agenda.pdf',
+    mimeType: 'application/pdf',
+    buffer: fileBytes,
+  });
+
+  await expect(page).toHaveURL(/\/notes\/42$/);
+  await expect(page.getByText('Checking upload status')).toBeVisible();
+  const retry = page.getByRole('button', { name: 'Retry upload agenda.pdf' });
+  await expect(retry).toBeEnabled();
+  await retry.click();
+  await expect(page.getByText('Checking upload status')).toBeVisible();
+  expect(
+    api.uploads.filter(({ method, path }) => method === 'POST' && path.endsWith('/finalize'))
+  ).toHaveLength(3);
+  expect(
+    api.uploads.filter(({ method, path }) => method === 'GET' && path.endsWith('/upload'))
+  ).toHaveLength(2);
+  await expect(retry).toBeEnabled();
+});
+
+test('retains an attached file row when removal has an unknown outcome', async ({ page }) => {
+  const api = await installAttachmentApi(page);
+  await page.goto('/notes/new');
+  await page.getByLabel('Choose note files').setInputFiles({
+    name: 'agenda.pdf',
+    mimeType: 'application/pdf',
+    buffer: fileBytes,
+  });
+  await expect(page).toHaveURL(/\/notes\/42$/);
+  await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+
+  api.setUnknownRemoval(true);
+  await page.getByRole('button', { name: 'Remove agenda.pdf' }).click();
+  await page
+    .getByRole('alertdialog', { name: 'Remove this file?' })
+    .getByRole('button', { name: 'Remove file' })
+    .click();
+  await expect(page.getByRole('alertdialog').getByText(/still attached to the note/)).toBeVisible();
+  expect(api.getRemovalFailureResponses()).toBe(2);
+  await expect(page.getByRole('button', { name: 'Download agenda.pdf' })).toBeVisible();
+  expect(
+    api.uploads.filter(({ method, path }) => method === 'DELETE' && path.endsWith(`/${fileId}`))
+  ).toHaveLength(2);
+  expect(api.createBodies).toHaveLength(1);
+});
+
+test('keeps staged tags and replaces the file-first route history entry', async ({ page }) => {
+  const api = await installAttachmentApi(page);
+  await page.route('**/api/v1/tags/suggestions**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ items: [{ id: 12, name: 'Research' }] }),
+    })
+  );
+  await page.goto('/notes/new');
+  const tagInput = page.getByRole('combobox', { name: 'Add tags' });
+  await tagInput.fill('Res');
+  await page.getByRole('option', { name: 'Research' }).click();
+  await page.getByLabel('Choose note files').setInputFiles({
+    name: 'agenda.pdf',
+    mimeType: 'application/pdf',
+    buffer: fileBytes,
+  });
+
+  await expect(page).toHaveURL(/\/notes\/42$/);
+  expect(api.createBodies[0]).toMatchObject({
+    creationIntent: 'FILE_FIRST',
+    tags: [{ id: 12 }],
+  });
+  await page.goBack();
+  await expect(page).not.toHaveURL(/\/notes\/new$/);
 });
 
 test('hashes and uploads a file from a genuinely insecure HTTP origin', async ({ page }) => {

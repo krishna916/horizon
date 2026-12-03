@@ -1,6 +1,7 @@
 package com.krishnamurti.horizon.note.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -141,6 +142,85 @@ class NoteAttachmentFinalizeIntegrationTest {
         mockMvc.perform(finalizeRequest(noteId, verified, ownerCookie, 0))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.version").value(1));
+    }
+
+    @Test
+    void expiredVerifiedReservationCannotBeFinalizedOrResurrectedByPrepareReplay()
+            throws Exception {
+        long noteId = createNote("Expired verified attachment");
+        String key = UUID.randomUUID().toString();
+        String descriptor = descriptor("expired-verified.webp");
+        MvcResult prepared =
+                mockMvc.perform(
+                                post("/api/v1/notes/{id}/files/prepare", noteId)
+                                        .cookie(ownerCookie)
+                                        .header("Idempotency-Key", key)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(descriptor))
+                        .andExpect(status().isOk())
+                        .andReturn();
+        String fileId = JsonPath.read(prepared.getResponse().getContentAsString(), "$.fileId");
+        mockMvc.perform(
+                        put("/api/v1/notes/{id}/files/{fileId}/content", noteId, fileId)
+                                .cookie(ownerCookie)
+                                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                                .content(VALID_WEBP))
+                .andExpect(status().isOk());
+        Object originalUpdatedAt =
+                jdbc.queryForObject(
+                        "SELECT updated_at FROM note WHERE id = ?", Object.class, noteId);
+        jdbc.update(
+                "UPDATE file_metadata SET created_at = CURRENT_TIMESTAMP - INTERVAL '2 seconds',"
+                    + " expires_at = CURRENT_TIMESTAMP - INTERVAL '1 second' WHERE id = ?::uuid",
+                fileId);
+
+        mockMvc.perform(finalizeRequest(noteId, fileId, ownerCookie, 0))
+                .andExpect(status().isConflict());
+        mockMvc.perform(
+                        get("/api/v1/notes/{id}/files/{fileId}/upload", noteId, fileId)
+                                .cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.lifecycle").value("EXPIRED"))
+                .andExpect(jsonPath("$.attachedAt").doesNotExist())
+                .andExpect(jsonPath("$.removedAt").doesNotExist());
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM note_file WHERE file_id = ?::uuid",
+                                Long.class,
+                                fileId))
+                .isZero();
+
+        mockMvc.perform(finalizeRequest(noteId, fileId, ownerCookie, 0))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(
+                        post("/api/v1/notes/{id}/files/prepare", noteId)
+                                .cookie(ownerCookie)
+                                .header("Idempotency-Key", key)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(descriptor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fileId").value(fileId))
+                .andExpect(jsonPath("$.lifecycle").value("EXPIRED"));
+
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM note_file WHERE file_id = ?::uuid",
+                                Long.class,
+                                fileId))
+                .isZero();
+        assertThat(
+                        booleanQuery(
+                                "SELECT claimed_at IS NOT NULL FROM file_metadata WHERE id ="
+                                        + " ?::uuid",
+                                fileId))
+                .isFalse();
+        assertThat(jdbc.queryForObject("SELECT version FROM note WHERE id = ?", Long.class, noteId))
+                .isZero();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT updated_at FROM note WHERE id = ?", Object.class, noteId))
+                .isEqualTo(originalUpdatedAt);
+        assertThat(storage.putCount()).isEqualTo(1);
     }
 
     @Test

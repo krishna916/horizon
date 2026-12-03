@@ -32,7 +32,8 @@ function note(version = 2, title = 'Attachment note'): NoteDetail {
 
 function upload(
   lifecycle: UploadSnapshot['lifecycle'] = 'PREPARED',
-  fileId = 'server-file-1'
+  fileId = 'server-file-1',
+  facts: Partial<UploadSnapshot> = {}
 ): UploadSnapshot {
   return {
     fileId,
@@ -40,7 +41,12 @@ function upload(
     expiresAt: null,
     attachedAt: lifecycle === 'CLAIMED' ? '2026-11-29T00:00:00Z' : null,
     removedAt: null,
+    ...facts,
   };
+}
+
+function responseFailure(status: number): Error & { response: { status: number } } {
+  return Object.assign(new Error(`HTTP ${status}`), { response: { status } });
 }
 
 const policy: NoteUploadPolicy = { maxFileSizeBytes: 100_000, supportedFormats: ['PDF'] };
@@ -49,6 +55,7 @@ function saveLane(overrides: Partial<NoteAttachmentSaveLane> = {}): NoteAttachme
   return {
     ensurePersistedForFile: vi.fn(async () => ({ id: 9, version: 1 })),
     prepareAttachmentMutation: vi.fn(async () => ({ id: 9, version: 1 })),
+    isAttachmentMutationOwner: vi.fn(() => true),
     completeAttachmentMutation: vi.fn(() => true),
     reconcileAttachmentMutation: vi.fn(() => true),
     cancelAttachmentMutation: vi.fn(),
@@ -572,6 +579,513 @@ describe('NoteAttachmentCoordinator', () => {
     coordinator.dispose();
   });
 
+  it('uses scoped expired evidence before releasing a lost finalize mutation', async () => {
+    const update = vi.fn(
+      async (_noteId: number, request: { expectedVersion: number; title?: string | null }) =>
+        note(request.expectedVersion + 1, request.title ?? 'Original')
+    );
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    let requestId = 0;
+    let finalizeCalls = 0;
+    const api = transport({
+      prepare: vi
+        .fn()
+        .mockResolvedValueOnce(upload('PREPARED', 'expired-file'))
+        .mockResolvedValueOnce(upload('PREPARED', 'new-file')),
+      transfer: vi.fn(async (_noteId, fileId) => ({
+        disposition: 'VERIFIED' as const,
+        upload: upload('VERIFIED', fileId),
+      })),
+      finalize: vi.fn(async (_noteId, fileId, expectedVersion) => {
+        finalizeCalls += 1;
+        if (finalizeCalls === 1) throw new Error('response lost');
+        if (finalizeCalls === 2) throw responseFailure(409);
+        return note(
+          expectedVersion + 1,
+          fileId === 'new-file' ? 'Edited after expiry' : 'Original'
+        );
+      }),
+      inspect: vi.fn(async () => upload('EXPIRED', 'expired-file')),
+      getNote: vi.fn(async () => note(1, 'Original')),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => `00000000-0000-4000-8000-${String(++requestId).padStart(12, '0')}`,
+    });
+    const [expiredId] = coordinator.addFiles([makeFile('expired.pdf')]);
+    await coordinator.waitForIdle();
+
+    expect(api.finalize).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.finalize).mock.calls[1]).toEqual(vi.mocked(api.finalize).mock.calls[0]);
+    expect(api.inspect).toHaveBeenCalledOnce();
+    expect(api.getNote).toHaveBeenCalledOnce();
+    expect(coordinator.snapshot()).toEqual([
+      expect.objectContaining({
+        id: expiredId,
+        fileId: 'expired-file',
+        phase: 'expired',
+        retryable: false,
+      }),
+    ]);
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      persisted: { id: 9, version: 1 },
+      attachmentMutationBusy: false,
+      attachmentOutcomeUnknown: false,
+    });
+
+    saveCoordinator.edit({ title: 'Edited after expiry', content: null });
+    await saveCoordinator.flush();
+    expect(update).toHaveBeenCalledWith(9, expect.objectContaining({ expectedVersion: 1 }));
+    await expect(saveCoordinator.prepareLifecycleMutation()).resolves.toEqual({
+      id: 9,
+      version: 2,
+    });
+    saveCoordinator.cancelLifecycleMutation();
+
+    coordinator.addFiles([makeFile('selected-again.pdf')]);
+    await coordinator.waitForIdle();
+    expect(api.prepare).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.prepare).mock.calls[1]?.[1]).not.toBe(
+      vi.mocked(api.prepare).mock.calls[0]?.[1]
+    );
+    await expect(vi.mocked(api.prepare).mock.results[1]?.value).resolves.toMatchObject({
+      fileId: 'new-file',
+    });
+    expect(api.transfer).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.finalize).mock.calls[2]?.[1]).toBe('new-file');
+    expect(vi.mocked(api.finalize).mock.calls[2]?.[2]).toBe(2);
+    expect(coordinator.snapshot().at(-1)?.phase).toBe('attached');
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('replays the frozen prepare identity after a pruned reservation and requires the same terminal file', async () => {
+    const stale = responseFailure(404);
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const key = '00000000-0000-4000-8000-000000000200';
+    const api = transport({
+      prepare: vi
+        .fn()
+        .mockResolvedValueOnce(upload('PREPARED', 'pruned-file'))
+        .mockResolvedValueOnce(upload('CLEANUP_REQUESTED', 'pruned-file')),
+      transfer: vi.fn(async () => ({
+        disposition: 'VERIFIED' as const,
+        upload: upload('VERIFIED'),
+      })),
+      finalize: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockRejectedValueOnce(stale),
+      inspect: vi.fn(async () => Promise.reject(responseFailure(404))),
+      getNote: vi.fn(async () => note(1, 'Original')),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => key,
+    });
+    coordinator.addFiles([makeFile('pruned.pdf')]);
+    await coordinator.waitForIdle();
+
+    expect(api.finalize).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.finalize).mock.calls[1]).toEqual(vi.mocked(api.finalize).mock.calls[0]);
+    expect(api.inspect).toHaveBeenCalledOnce();
+    expect(api.prepare).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.prepare).mock.calls[1]).toEqual(vi.mocked(api.prepare).mock.calls[0]);
+    expect(api.getNote).toHaveBeenCalledOnce();
+    expect(coordinator.snapshot()[0]).toMatchObject({
+      fileId: 'pruned-file',
+      phase: 'expired',
+      retryable: false,
+    });
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      persisted: { id: 9, version: 1 },
+      attachmentMutationBusy: false,
+      attachmentOutcomeUnknown: false,
+    });
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('keeps a same-version verified finalize conflict held and actionable', async () => {
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const api = transport({
+      finalize: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockRejectedValueOnce(responseFailure(409)),
+      inspect: vi.fn(async () => upload('VERIFIED')),
+      getNote: vi.fn(async () => note(1, 'Original')),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000201',
+    });
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(api.finalize).toHaveBeenCalledTimes(2);
+    expect(api.inspect).toHaveBeenCalledOnce();
+    expect(api.getNote).toHaveBeenCalledOnce();
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      persisted: { id: 9, version: 1 },
+      attachmentMutationBusy: true,
+      attachmentOutcomeUnknown: true,
+    });
+    expect(coordinator.snapshot()[0]).toMatchObject({
+      phase: 'outcome-unknown',
+      retryable: true,
+      fileId: 'server-file-1',
+    });
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('keeps the mutation unknown when removed facts pair with only the attached Note version', async () => {
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: {
+        create: vi.fn(),
+        update: vi.fn(async (_noteId, request) => note(request.expectedVersion + 1, 'Original')),
+        get: vi.fn(),
+      },
+      onChange: vi.fn(),
+    });
+    const api = transport({
+      finalize: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockRejectedValueOnce(responseFailure(409)),
+      inspect: vi.fn(async () =>
+        upload('CLEANUP_REQUESTED', 'server-file-1', {
+          attachedAt: '2026-11-29T00:00:00Z',
+          removedAt: '2026-11-29T00:01:00Z',
+        })
+      ),
+      getNote: vi.fn(async () => note(2, 'Original')),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000203',
+    });
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(api.inspect).toHaveBeenCalledOnce();
+    expect(api.getNote).toHaveBeenCalledOnce();
+    expect(coordinator.snapshot()[0]).toMatchObject({
+      phase: 'outcome-unknown',
+      retryable: true,
+      fileId: 'server-file-1',
+    });
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      persisted: { id: 9, version: 1 },
+      attachmentMutationBusy: true,
+      attachmentOutcomeUnknown: true,
+    });
+
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('treats a confirmed removed association as terminal without reporting an attachment', async () => {
+    const update = vi.fn(
+      async (_noteId: number, request: { expectedVersion: number; title?: string | null }) =>
+        note(request.expectedVersion + 1, request.title ?? 'Original')
+    );
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const api = transport({
+      finalize: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockRejectedValueOnce(responseFailure(409)),
+      inspect: vi.fn(async () =>
+        upload('CLEANUP_REQUESTED', 'server-file-1', {
+          attachedAt: '2026-11-29T00:00:00Z',
+          removedAt: '2026-11-29T00:01:00Z',
+        })
+      ),
+      getNote: vi.fn(async () => note(3, 'Original')),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000202',
+    });
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(api.inspect).toHaveBeenCalledOnce();
+    expect(api.getNote).toHaveBeenCalledOnce();
+    expect(api.prepare).toHaveBeenCalledOnce();
+    expect(api.transfer).toHaveBeenCalledOnce();
+    expect(api.finalize).toHaveBeenCalledTimes(2);
+    expect(coordinator.snapshot()[0]).toMatchObject({
+      phase: 'failed',
+      retryable: false,
+      fileId: 'server-file-1',
+      error: expect.stringContaining('already removed'),
+    });
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      persisted: { id: 9, version: 3 },
+      attachmentMutationBusy: false,
+      attachmentOutcomeUnknown: false,
+    });
+
+    saveCoordinator.edit({ title: 'Changed after removal', content: null });
+    await saveCoordinator.flush();
+    expect(update).toHaveBeenCalledWith(9, expect.objectContaining({ expectedVersion: 3 }));
+    await expect(saveCoordinator.prepareLifecycleMutation()).resolves.toEqual({
+      id: 9,
+      version: 4,
+    });
+    saveCoordinator.cancelLifecycleMutation();
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('keeps the matching mutation held when upload status remains inconclusive', async () => {
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const api = transport({
+      finalize: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockRejectedValueOnce(responseFailure(503)),
+      inspect: vi.fn(async () => Promise.reject(responseFailure(503))),
+      getNote: vi.fn(async () => note(2, 'Remote edit')),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000203',
+    });
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(api.finalize).toHaveBeenCalledTimes(2);
+    expect(api.inspect).toHaveBeenCalledOnce();
+    expect(api.getNote).not.toHaveBeenCalled();
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      attachmentMutationBusy: true,
+      attachmentOutcomeUnknown: true,
+    });
+    expect(coordinator.snapshot()[0]).toMatchObject({
+      phase: 'outcome-unknown',
+      retryable: true,
+      fileId: 'server-file-1',
+    });
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('does not inspect or release a sent mutation after an authorization response', async () => {
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const api = transport({
+      finalize: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockRejectedValueOnce(responseFailure(403)),
+      inspect: vi.fn(async () => upload('EXPIRED')),
+      getNote: vi.fn(async () => note(1, 'Original')),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000204',
+    });
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(api.finalize).toHaveBeenCalledTimes(2);
+    expect(api.inspect).not.toHaveBeenCalled();
+    expect(api.getNote).not.toHaveBeenCalled();
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      attachmentMutationBusy: true,
+      attachmentOutcomeUnknown: true,
+    });
+    expect(coordinator.snapshot()[0]).toMatchObject({ phase: 'outcome-unknown', retryable: true });
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('does not release a held mutation when frozen-prepare replay returns another file id', async () => {
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const api = transport({
+      prepare: vi
+        .fn()
+        .mockResolvedValueOnce(upload('PREPARED', 'original-file'))
+        .mockResolvedValueOnce(upload('EXPIRED', 'different-file')),
+      transfer: vi.fn(async (_noteId, fileId) => ({
+        disposition: 'VERIFIED' as const,
+        upload: upload('VERIFIED', fileId),
+      })),
+      finalize: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockRejectedValueOnce(responseFailure(404)),
+      inspect: vi.fn(async () => Promise.reject(responseFailure(404))),
+      getNote: vi.fn(async () => note(1, 'Original')),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000205',
+    });
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(api.inspect).toHaveBeenCalledOnce();
+    expect(api.prepare).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.prepare).mock.calls[1]).toEqual(vi.mocked(api.prepare).mock.calls[0]);
+    expect(api.getNote).not.toHaveBeenCalled();
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      attachmentMutationBusy: true,
+      attachmentOutcomeUnknown: true,
+    });
+    expect(coordinator.snapshot()[0]).toMatchObject({
+      fileId: 'original-file',
+      phase: 'outcome-unknown',
+      retryable: true,
+    });
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('ignores scoped upload evidence read after a session change', async () => {
+    const inspection = deferred<UploadSnapshot>();
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const api = transport({
+      finalize: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockRejectedValueOnce(responseFailure(409)),
+      inspect: vi.fn(async () => inspection.promise),
+      getNote: vi.fn(async () => note(1, 'Original')),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000206',
+    });
+    coordinator.addFiles([makeFile()]);
+    await vi.waitFor(() => expect(api.inspect).toHaveBeenCalledOnce());
+
+    coordinator.handleSessionChange();
+    inspection.resolve(upload('EXPIRED'));
+    await coordinator.waitForIdle();
+
+    expect(api.getNote).not.toHaveBeenCalled();
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      attachmentMutationBusy: true,
+      attachmentOutcomeUnknown: true,
+    });
+    expect(coordinator.snapshot()[0]).toMatchObject({ phase: 'outcome-unknown', retryable: true });
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('preserves local edits when an accepted exact replay contains a remote text conflict', async () => {
+    const replay = deferred<NoteDetail>();
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const api = transport({
+      finalize: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockImplementationOnce(async () => replay.promise),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000207',
+    });
+    coordinator.addFiles([makeFile()]);
+    await vi.waitFor(() => expect(api.finalize).toHaveBeenCalledTimes(2));
+    saveCoordinator.edit({ title: 'Local unsaved text', content: null });
+    replay.resolve(note(2, 'Remote edit'));
+    await coordinator.waitForIdle();
+
+    expect(vi.mocked(api.finalize).mock.calls[1]).toEqual(vi.mocked(api.finalize).mock.calls[0]);
+    expect(api.inspect).not.toHaveBeenCalled();
+    expect(coordinator.snapshot()[0]?.phase).toBe('attached');
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      persisted: { id: 9, version: 2 },
+      draft: { title: 'Local unsaved text' },
+      phase: 'conflict',
+      attachmentMutationBusy: false,
+    });
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
   it.each(['keep-local', 'load-server'] as const)(
     'keeps the verified reservation retryable after a %s Note conflict resolution',
     async (resolution) => {
@@ -612,6 +1126,7 @@ describe('NoteAttachmentCoordinator', () => {
 
       expect(api.finalize).toHaveBeenCalledTimes(2);
       expect(vi.mocked(api.finalize).mock.calls[1]).toEqual(vi.mocked(api.finalize).mock.calls[0]);
+      expect(api.inspect).toHaveBeenCalledOnce();
       expect(api.getNote).toHaveBeenCalledTimes(1);
       expect(api.transfer).toHaveBeenCalledOnce();
       expect(saveCoordinator.snapshot().phase).toBe('conflict');
@@ -645,6 +1160,7 @@ describe('NoteAttachmentCoordinator', () => {
         heldOwner = owner;
         return { id: 9, version };
       }),
+      isAttachmentMutationOwner: vi.fn((owner) => heldOwner === owner),
       completeAttachmentMutation: vi.fn((current, owner) => {
         if (heldOwner !== owner) return false;
         heldOwner = null;
@@ -680,15 +1196,18 @@ describe('NoteAttachmentCoordinator', () => {
       prepare: vi.fn(async (_noteId, _key, descriptor) =>
         upload('PREPARED', descriptor.originalFilename === 'first.pdf' ? 'file-a' : 'file-b')
       ),
-      finalize: vi.fn(async (_noteId, _fileId) => {
+      finalize: vi.fn(async (_noteId, _fileId, _expectedVersion) => {
         finalizeCalls += 1;
         if (finalizeCalls <= 2) throw new Error('response and replay unavailable');
-        return note(finalizeCalls + 1);
+        return note(finalizeCalls === 3 ? 2 : 3);
       }),
     });
     const { coordinator } = makeCoordinator({ api, lane });
 
-    coordinator.addFiles([makeFile('first.pdf'), makeFile('second.pdf')]);
+    const [firstId, secondId] = coordinator.addFiles([
+      makeFile('first.pdf'),
+      makeFile('second.pdf'),
+    ]);
     await coordinator.waitForIdle();
 
     expect(api.finalize).toHaveBeenCalledTimes(2);
@@ -711,6 +1230,27 @@ describe('NoteAttachmentCoordinator', () => {
     expect(coordinator.snapshot().find((entry) => entry.filename === 'second.pdf')?.phase).toBe(
       'failed'
     );
+
+    coordinator.retry(secondId!);
+    await coordinator.waitForIdle();
+
+    expect(api.inspect).toHaveBeenCalledTimes(2);
+    expect(api.prepare).toHaveBeenCalledTimes(2);
+    expect(api.transfer).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.finalize).mock.calls.map((call) => [call[1], call[2]])).toEqual([
+      ['file-a', 1],
+      ['file-a', 1],
+      ['file-a', 1],
+      ['file-b', 2],
+    ]);
+    expect(coordinator.snapshot()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: firstId, phase: 'attached', fileId: 'file-a' }),
+        expect.objectContaining({ id: secondId, phase: 'attached', fileId: 'file-b' }),
+      ])
+    );
+    expect(heldOwner).toBeNull();
+    expect(outcomeUnknown).toBe(false);
     coordinator.dispose();
   });
 
@@ -736,6 +1276,360 @@ describe('NoteAttachmentCoordinator', () => {
     finalizeReleases.shift()?.();
     await coordinator.waitForIdle();
     expect(maximumFinalizes).toBe(1);
+    coordinator.dispose();
+  });
+
+  it.each(['lifecycle', 'navigation'] as const)(
+    'retries the same verified reservation after a %s hold denies lane acquisition',
+    async (blocker) => {
+      const transferPending = deferred<Awaited<ReturnType<NoteAttachmentTransport['transfer']>>>();
+      const saveCoordinator = new NoteSaveCoordinator({
+        initialDraft: { title: 'Original', content: null },
+        initialNote: note(1, 'Original'),
+        transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+        onChange: vi.fn(),
+      });
+      const api = transport({
+        transfer: vi.fn(async () => transferPending.promise),
+        finalize: vi.fn(async (_noteId, _fileId, expectedVersion) =>
+          note(expectedVersion + 1, 'Original')
+        ),
+      });
+      const coordinator = new NoteAttachmentCoordinator({
+        saveLane: saveCoordinator,
+        transport: api,
+        onChange: vi.fn(),
+        hashFile: vi.fn(async () => 'a'.repeat(64)),
+        createRequestId: () => '00000000-0000-4000-8000-000000000199',
+      });
+      const [id] = coordinator.addFiles([makeFile()]);
+      await vi.waitFor(() => expect(api.transfer).toHaveBeenCalledOnce());
+
+      if (blocker === 'lifecycle') {
+        await expect(saveCoordinator.prepareLifecycleMutation()).resolves.toEqual({
+          id: 9,
+          version: 1,
+        });
+      } else {
+        saveCoordinator.holdQueuedWritesForNavigation();
+      }
+      transferPending.resolve({ disposition: 'VERIFIED', upload: upload('VERIFIED') });
+      await coordinator.waitForIdle();
+
+      expect(api.finalize).not.toHaveBeenCalled();
+      expect(coordinator.snapshot()[0]).toMatchObject({ phase: 'failed', retryable: true });
+
+      if (blocker === 'lifecycle') saveCoordinator.cancelLifecycleMutation();
+      else saveCoordinator.releaseQueuedWritesForNavigation();
+      coordinator.retry(id!);
+      await coordinator.waitForIdle();
+
+      expect(api.inspect).toHaveBeenCalledOnce();
+      expect(api.prepare).toHaveBeenCalledOnce();
+      expect(api.transfer).toHaveBeenCalledOnce();
+      expect(api.finalize).toHaveBeenCalledOnce();
+      expect(vi.mocked(api.finalize).mock.calls[0]?.[2]).toBe(1);
+      expect(coordinator.snapshot()[0]?.phase).toBe('attached');
+      expect(saveCoordinator.snapshot()).toMatchObject({
+        persisted: { id: 9, version: 2 },
+        attachmentMutationBusy: false,
+        attachmentOutcomeUnknown: false,
+      });
+      coordinator.dispose();
+      saveCoordinator.dispose();
+    }
+  );
+
+  it.each(['keep-local', 'load-server'] as const)(
+    'retries after a Note conflict denied attachment acquisition and resolution is %s',
+    async (resolution) => {
+      const transferPending = deferred<Awaited<ReturnType<NoteAttachmentTransport['transfer']>>>();
+      const stale = () => Object.assign(new Error('stale'), { response: { status: 409 } });
+      const update = vi
+        .fn()
+        .mockRejectedValueOnce(stale())
+        .mockImplementation(async (_noteId, request) =>
+          note(request.expectedVersion + 1, request.title ?? 'Remote edit')
+        );
+      const saveCoordinator = new NoteSaveCoordinator({
+        initialDraft: { title: 'Original', content: null },
+        initialNote: note(1, 'Original'),
+        transport: {
+          create: vi.fn(),
+          update,
+          get: vi.fn(async () => note(2, 'Remote edit')),
+        },
+        onChange: vi.fn(),
+      });
+      const api = transport({
+        transfer: vi.fn(async () => transferPending.promise),
+        finalize: vi.fn(async (_noteId, _fileId, expectedVersion) =>
+          note(expectedVersion + 1, resolution === 'keep-local' ? 'Local edit' : 'Remote edit')
+        ),
+      });
+      const coordinator = new NoteAttachmentCoordinator({
+        saveLane: saveCoordinator,
+        transport: api,
+        onChange: vi.fn(),
+        hashFile: vi.fn(async () => 'a'.repeat(64)),
+        createRequestId: () => '00000000-0000-4000-8000-000000000198',
+      });
+      const [id] = coordinator.addFiles([makeFile()]);
+      await vi.waitFor(() => expect(api.transfer).toHaveBeenCalledOnce());
+
+      saveCoordinator.edit({ title: 'Local edit', content: null });
+      await saveCoordinator.flush();
+      expect(saveCoordinator.snapshot().phase).toBe('conflict');
+      transferPending.resolve({ disposition: 'VERIFIED', upload: upload('VERIFIED') });
+      await coordinator.waitForIdle();
+
+      expect(api.finalize).not.toHaveBeenCalled();
+      expect(coordinator.snapshot()[0]).toMatchObject({ phase: 'failed', retryable: true });
+      await saveCoordinator.resolveConflict(resolution);
+      const safeVersion = saveCoordinator.snapshot().persisted?.version;
+      coordinator.retry(id!);
+      await coordinator.waitForIdle();
+
+      expect(api.inspect).toHaveBeenCalledOnce();
+      expect(api.prepare).toHaveBeenCalledOnce();
+      expect(api.transfer).toHaveBeenCalledOnce();
+      expect(api.finalize).toHaveBeenCalledOnce();
+      expect(vi.mocked(api.finalize).mock.calls[0]?.[2]).toBe(safeVersion);
+      expect(coordinator.snapshot()[0]?.phase).toBe('attached');
+      expect(saveCoordinator.snapshot().phase).toBe('saved');
+      coordinator.dispose();
+      saveCoordinator.dispose();
+    }
+  );
+
+  it('waits for an in-flight autosave before acquiring the attachment lane', async () => {
+    const transferPending = deferred<Awaited<ReturnType<NoteAttachmentTransport['transfer']>>>();
+    const updatePending = deferred<NoteDetail>();
+    const update = vi.fn(async () => updatePending.promise);
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const api = transport({
+      transfer: vi.fn(async () => transferPending.promise),
+      finalize: vi.fn(async (_noteId, _fileId, expectedVersion) =>
+        note(expectedVersion + 1, 'Edited while uploading')
+      ),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000197',
+    });
+    coordinator.addFiles([makeFile()]);
+    await vi.waitFor(() => expect(api.transfer).toHaveBeenCalledOnce());
+
+    saveCoordinator.edit({ title: 'Edited while uploading', content: null });
+    const saving = saveCoordinator.flush();
+    await vi.waitFor(() => expect(update).toHaveBeenCalledOnce());
+    transferPending.resolve({ disposition: 'VERIFIED', upload: upload('VERIFIED') });
+    await vi.waitFor(() => expect(saveCoordinator.snapshot().attachmentMutationBusy).toBe(true));
+    expect(api.finalize).not.toHaveBeenCalled();
+
+    updatePending.resolve(note(2, 'Edited while uploading'));
+    await saving;
+    await coordinator.waitForIdle();
+
+    expect(vi.mocked(api.finalize).mock.calls[0]?.[2]).toBe(2);
+    expect(api.finalize).toHaveBeenCalledOnce();
+    expect(api.prepare).toHaveBeenCalledOnce();
+    expect(api.transfer).toHaveBeenCalledOnce();
+    expect(coordinator.snapshot()[0]?.phase).toBe('attached');
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('does not mark a finalize response attached after its lane owner changes in flight', async () => {
+    type Owner = Parameters<NoteAttachmentSaveLane['prepareAttachmentMutation']>[0];
+    let heldOwner: Owner | null = null;
+    const lane = saveLane({
+      prepareAttachmentMutation: vi.fn(async (owner) => {
+        heldOwner = owner;
+        return { id: 9, version: 1 };
+      }),
+      isAttachmentMutationOwner: vi.fn((owner) => heldOwner === owner),
+      completeAttachmentMutation: vi.fn(() => false),
+      snapshot: vi.fn(
+        () =>
+          ({
+            persisted: { id: 9, version: 1 },
+            phase: 'conflict',
+            attachmentMutationBusy: heldOwner !== null,
+            attachmentOutcomeUnknown: heldOwner !== null,
+          }) as NoteSaveSnapshot
+      ),
+    });
+    const otherOwner: Owner = {
+      id: 'finalize:other-entry',
+      kind: 'finalize',
+      noteId: 9,
+      fileId: 'other-file',
+      generation: 1,
+    };
+    const onNoteChanged = vi.fn();
+    const api = transport({
+      finalize: vi.fn(async () => {
+        heldOwner = otherOwner;
+        return note(2, 'Remote edit');
+      }),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: lane,
+      transport: api,
+      onChange: vi.fn(),
+      onNoteChanged,
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000196',
+    });
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(api.finalize).toHaveBeenCalledOnce();
+    expect(lane.completeAttachmentMutation).not.toHaveBeenCalled();
+    expect(onNoteChanged).not.toHaveBeenCalled();
+    expect(lane.snapshot()).toMatchObject({
+      persisted: { id: 9, version: 1 },
+      attachmentMutationBusy: true,
+      attachmentOutcomeUnknown: true,
+    });
+    expect(coordinator.snapshot()[0]).toMatchObject({
+      phase: 'outcome-unknown',
+      retryable: true,
+      fileId: 'server-file-1',
+    });
+    coordinator.dispose();
+  });
+
+  it('does not accept an exact finalize replay after its lane owner changes in flight', async () => {
+    type Owner = Parameters<NoteAttachmentSaveLane['prepareAttachmentMutation']>[0];
+    let heldOwner: Owner | null = null;
+    let outcomeUnknown = false;
+    const otherOwner: Owner = {
+      id: 'finalize:other-entry',
+      kind: 'finalize',
+      noteId: 9,
+      fileId: 'other-file',
+      generation: 1,
+    };
+    const lane = saveLane({
+      prepareAttachmentMutation: vi.fn(async (owner) => {
+        heldOwner = owner;
+        return { id: 9, version: 1 };
+      }),
+      isAttachmentMutationOwner: vi.fn((owner) => heldOwner === owner),
+      completeAttachmentMutation: vi.fn((_, owner) => {
+        if (heldOwner !== owner) return false;
+        heldOwner = null;
+        outcomeUnknown = false;
+        return true;
+      }),
+      reconcileAttachmentMutation: vi.fn((_, owner) => {
+        if (heldOwner !== owner) return false;
+        heldOwner = null;
+        outcomeUnknown = false;
+        return true;
+      }),
+      markAttachmentMutationUnknown: vi.fn((owner) => {
+        if (heldOwner === owner) outcomeUnknown = true;
+      }),
+      snapshot: vi.fn(
+        () =>
+          ({
+            persisted: { id: 9, version: 1 },
+            phase: 'saved',
+            attachmentMutationBusy: heldOwner !== null,
+            attachmentOutcomeUnknown: outcomeUnknown,
+          }) as NoteSaveSnapshot
+      ),
+    });
+    const onNoteChanged = vi.fn();
+    let finalizeCalls = 0;
+    const api = transport({
+      finalize: vi.fn(async () => {
+        finalizeCalls += 1;
+        if (finalizeCalls === 1) throw new Error('response lost');
+        heldOwner = otherOwner;
+        outcomeUnknown = true;
+        return note(2);
+      }),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: lane,
+      transport: api,
+      onChange: vi.fn(),
+      onNoteChanged,
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+      createRequestId: () => '00000000-0000-4000-8000-000000000195',
+    });
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(api.finalize).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.finalize).mock.calls[1]).toEqual(vi.mocked(api.finalize).mock.calls[0]);
+    expect(lane.reconcileAttachmentMutation).not.toHaveBeenCalled();
+    expect(onNoteChanged).not.toHaveBeenCalled();
+    expect(coordinator.snapshot()[0]).toMatchObject({ phase: 'outcome-unknown', retryable: true });
+    coordinator.dispose();
+  });
+
+  it('keeps a pending removal when its response belongs to a different lane owner', async () => {
+    type Owner = Parameters<NoteAttachmentSaveLane['prepareAttachmentMutation']>[0];
+    let heldOwner: Owner | null = null;
+    const otherOwner: Owner = {
+      id: 'remove:other-entry',
+      kind: 'remove',
+      noteId: 9,
+      fileId: 'other-file',
+      generation: 1,
+    };
+    const lane = saveLane({
+      prepareAttachmentMutation: vi.fn(async (owner) => {
+        heldOwner = owner;
+        return { id: 9, version: 1 };
+      }),
+      isAttachmentMutationOwner: vi.fn((owner) => heldOwner === owner),
+      completeAttachmentMutation: vi.fn(() => false),
+      markAttachmentMutationUnknown: vi.fn(),
+      snapshot: vi.fn(
+        () =>
+          ({
+            persisted: { id: 9, version: 1 },
+            phase: 'saved',
+            attachmentMutationBusy: heldOwner !== null,
+            attachmentOutcomeUnknown: heldOwner === otherOwner,
+          }) as NoteSaveSnapshot
+      ),
+    });
+    const onNoteChanged = vi.fn();
+    const api = transport({
+      remove: vi.fn(async () => {
+        heldOwner = otherOwner;
+        return note(2);
+      }),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: lane,
+      transport: api,
+      onChange: vi.fn(),
+      onNoteChanged,
+    });
+
+    await expect(coordinator.remove(9, 'file-a')).resolves.toBe(false);
+    await expect(coordinator.retryUnknownMutations()).resolves.toBe(false);
+
+    expect(api.remove).toHaveBeenCalledTimes(2);
+    expect(lane.completeAttachmentMutation).not.toHaveBeenCalled();
+    expect(lane.reconcileAttachmentMutation).not.toHaveBeenCalled();
+    expect(onNoteChanged).not.toHaveBeenCalled();
     coordinator.dispose();
   });
 
@@ -839,6 +1733,51 @@ describe('NoteAttachmentCoordinator', () => {
     expect(api.list).not.toHaveBeenCalled();
     expect(api.getNote).not.toHaveBeenCalled();
     expect(lane.reconcileAttachmentMutation).toHaveBeenCalledOnce();
+    expect(coordinator.snapshot()[0]?.phase).toBe('attached');
+    coordinator.dispose();
+  });
+
+  it('cancels pre-dispatch lane acquisition on session change and reuses the verified reservation', async () => {
+    const acquisition = deferred<{ id: number; version: number } | null>();
+    const lane = saveLane({
+      prepareAttachmentMutation: vi.fn(async () => acquisition.promise),
+    });
+    const api = transport();
+    const { coordinator } = makeCoordinator({ api, lane });
+    const [id] = coordinator.addFiles([makeFile()]);
+
+    await vi.waitFor(() => expect(lane.prepareAttachmentMutation).toHaveBeenCalledOnce());
+    const originalOwner = vi.mocked(lane.prepareAttachmentMutation).mock.calls[0]![0];
+    coordinator.handleSessionChange();
+
+    expect(lane.cancelAttachmentMutation).toHaveBeenCalledWith(originalOwner);
+    expect(lane.markAttachmentMutationUnknown).not.toHaveBeenCalled();
+    acquisition.resolve({ id: 9, version: 1 });
+    await coordinator.waitForIdle();
+    expect(api.finalize).not.toHaveBeenCalled();
+    expect(coordinator.snapshot()[0]).toMatchObject({
+      id,
+      phase: 'outcome-unknown',
+      retryable: true,
+      fileId: 'server-file-1',
+    });
+
+    coordinator.retry(id!);
+    await coordinator.waitForIdle();
+
+    const owners = vi.mocked(lane.prepareAttachmentMutation).mock.calls.map(([owner]) => owner);
+    expect(owners).toHaveLength(2);
+    expect(owners[1]).not.toBe(originalOwner);
+    expect(api.inspect).toHaveBeenCalledOnce();
+    expect(api.prepare).toHaveBeenCalledOnce();
+    expect(api.transfer).toHaveBeenCalledOnce();
+    expect(api.finalize).toHaveBeenCalledOnce();
+    expect(vi.mocked(api.finalize).mock.calls[0]).toEqual([
+      9,
+      'server-file-1',
+      1,
+      expect.any(AbortSignal),
+    ]);
     expect(coordinator.snapshot()[0]?.phase).toBe('attached');
     coordinator.dispose();
   });

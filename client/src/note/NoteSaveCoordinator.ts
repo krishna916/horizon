@@ -391,6 +391,10 @@ export class NoteSaveCoordinator {
     return this.finishAttachmentMutation(note, owner);
   }
 
+  isAttachmentMutationOwner(owner: AttachmentMutationOwner): boolean {
+    return !this.disposed && this.attachmentMutationHeld && this.attachmentMutationOwner === owner;
+  }
+
   reconcileAttachmentMutation(note: NoteDetail, owner: AttachmentMutationOwner): boolean {
     return this.finishAttachmentMutation(note, owner);
   }

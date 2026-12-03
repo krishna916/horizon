@@ -34,6 +34,7 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
@@ -85,34 +86,69 @@ class NoteAttachmentListIntegrationTest {
         long noteId = createNote("List attachments");
         String first = prepareTransferAndFinalize(noteId, "first.webp", 0);
         String second = prepareTransferAndFinalize(noteId, "second.webp", 1);
-        String removed = prepareTransferAndFinalize(noteId, "removed.webp", 2);
+        String tied = prepareTransferAndFinalize(noteId, "tied.webp", 2);
+        String removed = prepareTransferAndFinalize(noteId, "removed.webp", 3);
         String pending = prepare(noteId, "pending.webp");
 
+        Instant attachmentBase =
+                jdbc.queryForObject("SELECT CURRENT_TIMESTAMP", java.sql.Timestamp.class)
+                        .toInstant();
+        List<String> preparedFiles = List.of(first, second, tied, removed);
+        for (int index = 0; index < preparedFiles.size(); index++) {
+            jdbc.update(
+                    "UPDATE note_file SET prepared_at = ?::timestamptz - (? * INTERVAL '2 seconds')"
+                            + " WHERE file_id = ?::uuid",
+                    java.sql.Timestamp.from(attachmentBase),
+                    preparedFiles.size() - index,
+                    preparedFiles.get(index));
+        }
         jdbc.update(
-                "UPDATE note_file SET attached_at = prepared_at + INTERVAL '2 seconds' "
+                "UPDATE note_file SET attached_at = ?::timestamptz + INTERVAL '2 seconds' "
                         + "WHERE file_id = ?::uuid",
+                java.sql.Timestamp.from(attachmentBase),
                 first);
         jdbc.update(
-                "UPDATE note_file SET attached_at = prepared_at + INTERVAL '1 second' "
+                "UPDATE note_file SET attached_at = ?::timestamptz + INTERVAL '1 second' "
                         + "WHERE file_id = ?::uuid",
+                java.sql.Timestamp.from(attachmentBase),
                 second);
+        jdbc.update(
+                "UPDATE note_file SET attached_at = ?::timestamptz + INTERVAL '2 seconds' "
+                        + "WHERE file_id = ?::uuid",
+                java.sql.Timestamp.from(attachmentBase),
+                tied);
+        jdbc.update(
+                "UPDATE note_file SET attached_at = ?::timestamptz + INTERVAL '3 seconds' "
+                        + "WHERE file_id = ?::uuid",
+                java.sql.Timestamp.from(attachmentBase),
+                removed);
         jdbc.update(
                 "UPDATE note_file SET removed_at = attached_at WHERE file_id = ?::uuid", removed);
         storage.resetReadTracking();
 
-        mockMvc.perform(get("/api/v1/notes/{id}/files", noteId).cookie(ownerCookie))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(2))
-                .andExpect(jsonPath("$.items[0].fileId").value(second))
-                .andExpect(jsonPath("$.items[0].originalFilename").value("second.webp"))
-                .andExpect(jsonPath("$.items[0].format").value("WEBP"))
-                .andExpect(jsonPath("$.items[0].sizeBytes").value(VALID_WEBP.length))
-                .andExpect(jsonPath("$.items[1].fileId").value(first));
+        List<String> tieOrder = new ArrayList<>(List.of(first, tied));
+        tieOrder.sort(Comparator.naturalOrder());
+        List<String> expectedFileOrder = new ArrayList<>(List.of(second));
+        expectedFileOrder.addAll(tieOrder);
+        MvcResult attachmentList =
+                mockMvc.perform(get("/api/v1/notes/{id}/files", noteId).cookie(ownerCookie))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.items.length()").value(3))
+                        .andExpect(jsonPath("$.items[0].fileId").value(second))
+                        .andExpect(jsonPath("$.items[0].originalFilename").value("second.webp"))
+                        .andExpect(jsonPath("$.items[0].format").value("WEBP"))
+                        .andExpect(jsonPath("$.items[0].sizeBytes").value(VALID_WEBP.length))
+                        .andReturn();
+        assertThat(
+                        JsonPath.<List<String>>read(
+                                attachmentList.getResponse().getContentAsString(),
+                                "$.items[*].fileId"))
+                .containsExactlyElementsOf(expectedFileOrder);
 
         mockMvc.perform(get("/api/v1/notes").cookie(ownerCookie))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.items[0].attachmentCount").value(2));
+                .andExpect(jsonPath("$.items[0].attachmentCount").value(3));
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT COUNT(*) FROM note_file WHERE file_id = ?::uuid",

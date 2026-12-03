@@ -241,6 +241,8 @@ class NoteAttachmentPreparationIntegrationTest {
     @Test
     void terminalInspectionPreservesAttachedAndRemovedAssociationFacts() throws Exception {
         long noteId = createNote("{\"title\":\"Retained facts\"}");
+        var originalNote =
+                jdbc.queryForMap("SELECT version, updated_at FROM note WHERE id = ?", noteId);
         String key = UUID.randomUUID().toString();
         String descriptor = descriptor("retained.webp", 1, sha256("x"));
         MvcResult prepared = prepare(noteId, key, descriptor, 200);
@@ -267,11 +269,16 @@ class NoteAttachmentPreparationIntegrationTest {
 
         jdbc.update(
                 "UPDATE note_file SET removed_at = attached_at WHERE file_id = ?::uuid", fileId);
+        jdbc.update(
+                "UPDATE file_metadata SET cleanup_requested_at = CURRENT_TIMESTAMP"
+                        + " WHERE id = ?::uuid",
+                fileId);
         mockMvc.perform(
                         get("/api/v1/notes/{id}/files/{fileId}/upload", noteId, fileId)
                                 .cookie(ownerCookie))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.lifecycle").value("EXPIRED"))
+                .andExpect(jsonPath("$.lifecycle").value("CLEANUP_REQUESTED"))
+                .andExpect(jsonPath("$.attachedAt").isNotEmpty())
                 .andExpect(jsonPath("$.removedAt").isNotEmpty());
         assertThat(
                         jdbc.queryForObject(
@@ -279,6 +286,29 @@ class NoteAttachmentPreparationIntegrationTest {
                                 Long.class,
                                 fileId))
                 .isEqualTo(1L);
+
+        mockMvc.perform(
+                        post("/api/v1/notes/{id}/files/prepare", noteId)
+                                .cookie(ownerCookie)
+                                .header("Idempotency-Key", key)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(descriptor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fileId").value(fileId))
+                .andExpect(jsonPath("$.lifecycle").value("CLEANUP_REQUESTED"))
+                .andExpect(jsonPath("$.attachedAt").isNotEmpty())
+                .andExpect(jsonPath("$.removedAt").isNotEmpty());
+
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM note_file WHERE file_id = ?::uuid",
+                                Long.class,
+                                fileId))
+                .isEqualTo(1L);
+        var currentNote =
+                jdbc.queryForMap("SELECT version, updated_at FROM note WHERE id = ?", noteId);
+        assertThat(currentNote.get("version")).isEqualTo(originalNote.get("version"));
+        assertThat(currentNote.get("updated_at")).isEqualTo(originalNote.get("updated_at"));
     }
 
     @Test

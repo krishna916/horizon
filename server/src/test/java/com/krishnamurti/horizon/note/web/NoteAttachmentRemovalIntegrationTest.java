@@ -13,6 +13,7 @@ import com.krishnamurti.horizon.TestcontainersConfiguration;
 import com.krishnamurti.horizon.file.application.FileApplicationTestConfiguration;
 import com.krishnamurti.horizon.file.application.FileRecoveryWorker;
 import com.krishnamurti.horizon.file.application.RecordingObjectStorage;
+import com.krishnamurti.horizon.file.application.port.ObjectKey;
 import com.krishnamurti.horizon.file.application.port.ObjectStorageException;
 import com.krishnamurti.horizon.user.application.UserCommandService;
 import jakarta.servlet.http.Cookie;
@@ -23,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,12 +33,14 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 @SpringBootTest(properties = "horizon.file.recovery.enabled=false")
 @AutoConfigureMockMvc
 @Import({TestcontainersConfiguration.class, FileApplicationTestConfiguration.class})
+@DirtiesContext(classMode = DirtiesContext.ClassMode.BEFORE_CLASS)
 class NoteAttachmentRemovalIntegrationTest {
 
     private static final String PASSWORD = "Password123!";
@@ -193,21 +197,45 @@ class NoteAttachmentRemovalIntegrationTest {
     @Test
     void committedDetachStaysPrivateAcrossWorkerFailureAndRetry() throws Exception {
         long noteId = createNote();
-        String fileId = prepareTransferAndFinalize(noteId, "retry-cleanup.webp");
-        mockMvc.perform(removeRequest(noteId, fileId, ownerCookie, 1))
+        String previousFileId = prepareTransferAndFinalize(noteId, "previous-cleanup.webp");
+        String previousObjectKey = storage.lastPut().key().value();
+        mockMvc.perform(removeRequest(noteId, previousFileId, ownerCookie, 1))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.version").value(2));
+        jdbc.update(
+                "UPDATE file_transfer_attempt SET next_cleanup_at = now() - interval '1 minute'"
+                        + " WHERE file_id = ?::uuid",
+                previousFileId);
+
+        String fileId = prepareTransferAndFinalize(noteId, "retry-cleanup.webp", 2);
+        String targetObjectKey = storage.lastPut().key().value();
+        mockMvc.perform(removeRequest(noteId, fileId, ownerCookie, 3))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(4));
         assertThat(storage.deleteCount()).isZero();
 
         AtomicBoolean failOnce = new AtomicBoolean(true);
+        AtomicInteger targetDeleteAttempts = new AtomicInteger();
         storage.deleteHook(
                 key -> {
-                    if (failOnce.getAndSet(false)) {
+                    if (key.value().equals(targetObjectKey)) {
+                        targetDeleteAttempts.incrementAndGet();
+                    }
+                    if (key.value().equals(targetObjectKey) && failOnce.getAndSet(false)) {
                         throw new ObjectStorageException("simulated cleanup provider failure");
                     }
                 });
         recoveryWorker.runCycle();
-        assertThat(storage.deleteCount()).isEqualTo(1);
+        assertThat(targetDeleteAttempts).hasValue(1);
+        assertThat(storage.head(new ObjectKey(previousObjectKey)).found()).isFalse();
+        assertThat(storage.head(new ObjectKey(targetObjectKey)).found()).isTrue();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT cleanup_confirmed_at IS NOT NULL FROM"
+                                        + " file_transfer_attempt WHERE file_id = ?::uuid",
+                                Boolean.class,
+                                previousFileId))
+                .isTrue();
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT last_cleanup_error_code = 'STORAGE_UNAVAILABLE' AND"
@@ -229,7 +257,8 @@ class NoteAttachmentRemovalIntegrationTest {
                         + " WHERE file_id = ?::uuid",
                 fileId);
         recoveryWorker.runCycle();
-        assertThat(storage.deleteCount()).isEqualTo(2);
+        assertThat(targetDeleteAttempts).hasValue(2);
+        assertThat(storage.head(new ObjectKey(targetObjectKey)).found()).isFalse();
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT cleanup_confirmed_at IS NOT NULL FROM"
