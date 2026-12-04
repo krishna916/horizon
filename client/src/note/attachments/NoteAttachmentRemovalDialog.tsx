@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useNoteModal } from '../useNoteModal';
 
@@ -6,18 +6,24 @@ export function NoteAttachmentRemovalDialog({
   kind,
   filename,
   open,
+  sessionId,
   onCancel,
   onConfirm,
 }: {
   readonly kind: 'attached' | 'pending';
   readonly filename: string;
   readonly open: boolean;
+  readonly sessionId: number;
   readonly onCancel: () => void;
   readonly onConfirm: () => Promise<boolean>;
 }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const dialogRef = useNoteModal(open, onCancel);
+  const [error, setError] = useState<{ sessionId: number; message: string } | null>(null);
+  const cancel = useCallback(() => {
+    if (!busy) onCancel();
+  }, [busy, onCancel]);
+  const dialogRef = useNoteModal(open, cancel);
+
   const titleId = 'note-file-removal-title';
   const descriptionId = 'note-file-removal-description';
 
@@ -27,18 +33,22 @@ export function NoteAttachmentRemovalDialog({
     setError(null);
     try {
       if (!(await onConfirm())) {
-        setError(
-          kind === 'attached'
-            ? 'We couldn’t remove this file. It is still attached to the note.'
-            : 'We couldn’t dismiss this upload. Its status is still being checked.'
-        );
+        setError({
+          sessionId,
+          message:
+            kind === 'attached'
+              ? 'We couldn’t remove this file. It is still attached to the note.'
+              : 'We couldn’t dismiss this upload. Its status is still being checked.',
+        });
       }
     } catch {
-      setError(
-        kind === 'attached'
-          ? 'We couldn’t remove this file. It is still attached to the note.'
-          : 'We couldn’t dismiss this upload. Its status is still being checked.'
-      );
+      setError({
+        sessionId,
+        message:
+          kind === 'attached'
+            ? 'We couldn’t remove this file. It is still attached to the note.'
+            : 'We couldn’t dismiss this upload. Its status is still being checked.',
+      });
     } finally {
       setBusy(false);
     }
@@ -52,7 +62,7 @@ export function NoteAttachmentRemovalDialog({
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       className="m-auto w-[min(100%-2rem,28rem)] rounded-xl border border-border bg-card p-0 text-card-foreground shadow-xl backdrop:bg-black/50"
-      onClose={onCancel}
+      onClose={cancel}
     >
       <div className="space-y-4 p-5 sm:p-6">
         <div>
@@ -65,13 +75,13 @@ export function NoteAttachmentRemovalDialog({
               : `${filename} will be removed from this editor. Any other files and their progress will be kept.`}
           </p>
         </div>
-        {error && (
+        {error?.sessionId === sessionId && (
           <p role="alert" className="text-sm text-destructive">
-            {error}
+            {error.message}
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
+          <Button type="button" variant="outline" disabled={busy} onClick={cancel}>
             Cancel
           </Button>
           <Button

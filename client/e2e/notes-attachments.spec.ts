@@ -548,7 +548,8 @@ test('keeps staged tags and replaces the file-first route history entry', async 
 test('hashes and uploads a file from a genuinely insecure HTTP origin', async ({ page }) => {
   const api = await installAttachmentApi(page);
   const host = nonLoopbackIPv4();
-  await page.goto(`http://${host}:5173/notes/new`);
+  const e2ePort = process.env.PLAYWRIGHT_PORT ?? '5174';
+  await page.goto(`http://${host}:${e2ePort}/notes/new`);
 
   const capabilities = await page.evaluate(() => ({
     secureContext: window.isSecureContext,

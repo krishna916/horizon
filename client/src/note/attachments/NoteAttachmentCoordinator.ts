@@ -659,7 +659,7 @@ export class NoteAttachmentCoordinator {
           entry.controller.signal
         );
       } catch (retryError) {
-        this.fail(entry, failureMessage(retryError), true);
+        this.fail(entry, failureMessage(retryError), this.isRetryable(retryError));
         return;
       }
     }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Attachment, NoteUploadPolicy } from '../types';
@@ -205,6 +205,61 @@ describe('NoteFilesSection', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/couldn’t remove/i);
     expect(screen.getByText('itinerary.pdf')).toBeInTheDocument();
+  });
+
+  it('keeps other download buttons disabled while one download is in flight', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    let resolveDownload!: (response: { data: Blob }) => void;
+    const pendingDownload = new Promise<{ data: Blob }>((resolve) => {
+      resolveDownload = resolve;
+    });
+    vi.spyOn(noteAttachmentApi, 'download').mockReturnValue(pendingDownload as never);
+    const secondAttachment: Attachment = {
+      ...attachment,
+      fileId: 'file-2',
+      originalFilename: 'agenda.pdf',
+    };
+    renderFiles({ files: [attachment, secondAttachment] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+
+    expect(screen.getByRole('button', { name: 'Download itinerary.pdf' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Download agenda.pdf' })).toBeDisabled();
+    await act(async () => {
+      resolveDownload({ data: new Blob(['pdf']) });
+    });
+  });
+
+  it('keeps the removal dialog open while confirmation is in flight', async () => {
+    let resolveRemoval!: (removed: boolean) => void;
+    const pendingRemoval = new Promise<boolean>((resolve) => {
+      resolveRemoval = resolve;
+    });
+    renderFiles({ onRemove: vi.fn(() => pendingRemoval) });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove itinerary.pdf' }));
+    const dialog = screen.getByRole('alertdialog', { name: 'Remove this file?' });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Removing…' })).toBeDisabled());
+
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    expect(screen.getByRole('alertdialog', { name: 'Remove this file?' })).toBeInTheDocument();
+    resolveRemoval(false);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn’t remove/i);
+  });
+
+  it('clears a prior removal error when a new dialog session opens', async () => {
+    renderFiles({ onRemove: vi.fn(async () => false) });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove itinerary.pdf' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn’t remove/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove itinerary.pdf' }));
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('downloads the original through the authenticated attachment API', async () => {

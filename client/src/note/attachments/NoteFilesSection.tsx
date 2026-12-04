@@ -116,6 +116,7 @@ export function NoteFilesSection({
   const [removeTarget, setRemoveTarget] = useState<
     { kind: 'attached'; file: Attachment } | { kind: 'pending'; entry: NoteAttachmentEntry } | null
   >(null);
+  const [removeSessionId, setRemoveSessionId] = useState(0);
   const downloadController = useRef<AbortController | null>(null);
   const objectUrl = useRef<string | null>(null);
 
@@ -152,6 +153,13 @@ export function NoteFilesSection({
     event.preventDefault();
     setDropActive(false);
     if (event.dataTransfer.files.length > 0) selectFiles(event.dataTransfer.files);
+  }
+
+  function openRemovalDialog(
+    target: { kind: 'attached'; file: Attachment } | { kind: 'pending'; entry: NoteAttachmentEntry }
+  ) {
+    setRemoveSessionId((current) => current + 1);
+    setRemoveTarget(target);
   }
 
   async function download(file: Attachment) {
@@ -256,9 +264,10 @@ export function NoteFilesSection({
             key={file.fileId}
             attachment={file}
             downloading={downloadedFileId === file.fileId}
+            downloadDisabled={downloadedFileId !== null}
             disabled={disabled}
             onDownload={() => void download(file)}
-            onRemove={() => setRemoveTarget({ kind: 'attached', file })}
+            onRemove={() => openRemovalDialog({ kind: 'attached', file })}
           />
         ))}
       </ul>
@@ -317,7 +326,7 @@ export function NoteFilesSection({
                     type="button"
                     className="min-h-8 rounded px-2 text-sm underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     aria-label={`Dismiss upload ${entry.filename}`}
-                    onClick={() => setRemoveTarget({ kind: 'pending', entry })}
+                    onClick={() => openRemovalDialog({ kind: 'pending', entry })}
                   >
                     Dismiss
                   </button>
@@ -351,6 +360,7 @@ export function NoteFilesSection({
             : (removeTarget?.entry.filename ?? '')
         }
         open={removeTarget !== null}
+        sessionId={removeSessionId}
         onCancel={() => setRemoveTarget(null)}
         onConfirm={confirmRemoval}
       />

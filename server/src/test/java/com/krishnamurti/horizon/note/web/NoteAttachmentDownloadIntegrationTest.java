@@ -1,6 +1,7 @@
 package com.krishnamurti.horizon.note.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -20,6 +21,9 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +35,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -135,6 +140,82 @@ class NoteAttachmentDownloadIntegrationTest {
                                 .cookie(ownerCookie))
                 .andExpect(status().isNotFound());
         assertThat(storage.getCount()).isZero();
+    }
+
+    @Test
+    void admittedDownloadFinishesAcrossDetachAndTrashButLaterReadsAreDenied() throws Exception {
+        long detachedNoteId = createNote();
+        String detachedFileId = prepareTransferAndFinalize(detachedNoteId, "detach-race.webp");
+        assertAdmittedDownloadFinishesAcross(
+                detachedNoteId,
+                detachedFileId,
+                delete("/api/v1/notes/{id}/files/{fileId}", detachedNoteId, detachedFileId)
+                        .cookie(ownerCookie)
+                        .header("X-Expected-Version", 1));
+
+        long trashedNoteId = createNote();
+        String trashedFileId = prepareTransferAndFinalize(trashedNoteId, "trash-race.webp");
+        assertAdmittedDownloadFinishesAcross(
+                trashedNoteId,
+                trashedFileId,
+                delete("/api/v1/notes/{id}", trashedNoteId)
+                        .cookie(ownerCookie)
+                        .header("X-Expected-Version", 1));
+    }
+
+    private void assertAdmittedDownloadFinishesAcross(
+            long noteId, String fileId, MockHttpServletRequestBuilder mutation) throws Exception {
+        storage.resetReadTracking();
+        CountDownLatch storageReadStarted = new CountDownLatch(1);
+        CountDownLatch allowStorageReadToFinish = new CountDownLatch(1);
+        storage.nextGetObject(
+                () -> {
+                    storageReadStarted.countDown();
+                    try {
+                        if (!allowStorageReadToFinish.await(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("Timed out waiting to finish the read");
+                        }
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(
+                                "Interrupted while waiting to finish the read", exception);
+                    }
+                    return new StoredObject(
+                            new java.io.ByteArrayInputStream(VALID_WEBP),
+                            VALID_WEBP.length,
+                            "image/webp");
+                });
+
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var download =
+                    executor.submit(
+                            () ->
+                                    mockMvc.perform(
+                                                    get(
+                                                                    "/api/v1/notes/{id}/files/{fileId}/download",
+                                                                    noteId,
+                                                                    fileId)
+                                                            .cookie(ownerCookie))
+                                            .andReturn());
+            try {
+                assertThat(storageReadStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                mockMvc.perform(mutation).andExpect(status().isOk());
+            } finally {
+                allowStorageReadToFinish.countDown();
+            }
+
+            MvcResult admitted = download.get(5, TimeUnit.SECONDS);
+            assertThat(admitted.getResponse().getStatus()).isEqualTo(200);
+            assertThat(admitted.getResponse().getContentAsByteArray()).containsExactly(VALID_WEBP);
+        } finally {
+            allowStorageReadToFinish.countDown();
+        }
+
+        mockMvc.perform(
+                        get("/api/v1/notes/{id}/files/{fileId}/download", noteId, fileId)
+                                .cookie(ownerCookie))
+                .andExpect(status().isNotFound());
+        assertThat(storage.getCount()).isEqualTo(1);
     }
 
     @Test

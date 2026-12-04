@@ -134,6 +134,15 @@ export function NoteEditorNavigationGuard({
     attachmentEntries
       .filter((entry) => entry.phase !== 'attached')
       .every((entry) => entry.phase === 'failed' || entry.phase === 'expired');
+  const hasActiveAttachments = attachmentEntries.some(
+    (entry) => entry.phase !== 'attached' && entry.phase !== 'failed' && entry.phase !== 'expired'
+  );
+  const hasSaveWorkToWaitFor =
+    phase === 'dirty' ||
+    phase === 'saving' ||
+    latestNavigationState.hasUnsavedChanges ||
+    hasSentWriteDuringDecision ||
+    hasActiveAttachments;
   const isTagOnlyDraft =
     blocker.status === 'blocked' &&
     hasTagOnlyDraft &&
@@ -269,7 +278,8 @@ export function NoteEditorNavigationGuard({
               {!isTagOnlyDraft &&
                 phase !== 'failed' &&
                 phase !== 'conflict' &&
-                phase !== 'paused' && (
+                phase !== 'paused' &&
+                hasSaveWorkToWaitFor && (
                   <button
                     type="button"
                     onClick={() => void waitAndLeave()}

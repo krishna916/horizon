@@ -422,6 +422,49 @@ describe('NoteEditorNavigationGuard', () => {
     expect(blockerState.proceed).toHaveBeenCalledOnce();
   });
 
+  it('does not offer Wait for save when only failed uploads remain', () => {
+    blockerState.status = 'blocked';
+    render(
+      <NoteEditorNavigationGuard
+        canLeaveNow={() => false}
+        holdQueuedWritesForNavigation={noHold}
+        releaseQueuedWritesForNavigation={noHold}
+        getNavigationSaveStateNow={() => ({
+          ...cleanNavigationState(),
+          persistedNoteId: 9,
+          hasUnresolvedAttachments: true,
+        })}
+        persistedNoteIdNow={() => 9}
+        phase="saved"
+        writeInFlight={false}
+        outcomeUncertain={false}
+        flush={vi.fn()}
+        retry={vi.fn()}
+        discardDraft={vi.fn()}
+        attachmentEntries={[
+          {
+            id: 'failed-1',
+            filename: 'research.pdf',
+            sizeBytes: 100,
+            phase: 'failed',
+            progress: 0,
+            fileId: 'file-1',
+            error: 'Upload failed',
+            retryable: true,
+          },
+        ]}
+      >
+        <p>Editor</p>
+      </NoteEditorNavigationGuard>
+    );
+
+    expect(screen.queryByRole('button', { name: 'Wait for save' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry uploads and leave' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Discard failed uploads and changes' })
+    ).toBeInTheDocument();
+  });
+
   it('requires explicit discard confirmation before a logout navigation proceeds', () => {
     blockerState.status = 'blocked';
     blockerState.nextPathname = '/login';

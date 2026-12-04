@@ -486,6 +486,23 @@ describe('NoteAttachmentCoordinator', () => {
     coordinator.dispose();
   });
 
+  it('does not offer retry when the automatic prepare replay is forbidden', async () => {
+    const api = transport({
+      prepare: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockRejectedValueOnce(responseFailure(403)),
+    });
+    const { coordinator } = makeCoordinator({ api });
+
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(api.prepare).toHaveBeenCalledTimes(2);
+    expect(coordinator.snapshot()[0]).toMatchObject({ phase: 'failed', retryable: false });
+    coordinator.dispose();
+  });
+
   it.each([
     [makeFile('valid-first.pdf', [1, 2, 3]), makeFile('oversized-second.pdf', [1, 2, 3, 4])],
     [makeFile('oversized-first.pdf', [1, 2, 3, 4]), makeFile('valid-second.pdf', [1, 2, 3])],
@@ -760,6 +777,47 @@ describe('NoteAttachmentCoordinator', () => {
       retryable: true,
       fileId: 'server-file-1',
     });
+    coordinator.dispose();
+    saveCoordinator.dispose();
+  });
+
+  it('does not adopt an authoritative Note read older than claimed attachment evidence', async () => {
+    const saveCoordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'Original', content: null },
+      initialNote: note(1, 'Original'),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const api = transport({
+      finalize: vi.fn(async () => {
+        throw new Error('finalize response lost');
+      }),
+      inspect: vi.fn(async () => upload('CLAIMED')),
+      getNote: vi.fn(async () => note(1, 'Original')),
+    });
+    const coordinator = new NoteAttachmentCoordinator({
+      saveLane: saveCoordinator,
+      transport: api,
+      onChange: vi.fn(),
+      hashFile: vi.fn(async () => 'a'.repeat(64)),
+    });
+
+    coordinator.addFiles([makeFile()]);
+    await coordinator.waitForIdle();
+
+    expect(api.inspect).toHaveBeenCalledOnce();
+    expect(api.getNote).toHaveBeenCalledOnce();
+    expect(coordinator.snapshot()[0]).toMatchObject({
+      phase: 'outcome-unknown',
+      retryable: true,
+      fileId: 'server-file-1',
+    });
+    expect(saveCoordinator.snapshot()).toMatchObject({
+      persisted: { id: 9, version: 1 },
+      attachmentMutationBusy: true,
+      attachmentOutcomeUnknown: true,
+    });
+
     coordinator.dispose();
     saveCoordinator.dispose();
   });
@@ -1789,7 +1847,10 @@ describe('NoteAttachmentCoordinator', () => {
     coordinator.addFiles([makeFile()]);
     await vi.waitFor(() => expect(api.transfer).toHaveBeenCalledTimes(1));
     coordinator.reset();
-    transferPending.resolve({ disposition: 'VERIFIED', upload: upload('VERIFIED') });
+    const transferResult = { disposition: 'VERIFIED' as const, upload: upload('VERIFIED') };
+    transferPending.resolve(transferResult);
+    await transferPending.promise;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     await coordinator.waitForIdle();
 
     expect(coordinator.snapshot()).toEqual([]);

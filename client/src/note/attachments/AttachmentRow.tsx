@@ -11,12 +11,14 @@ function formatSize(bytes: number): string {
 export function AttachmentRow({
   attachment,
   downloading,
+  downloadDisabled,
   disabled,
   onDownload,
   onRemove,
 }: {
   readonly attachment: Attachment;
   readonly downloading: boolean;
+  readonly downloadDisabled?: boolean;
   readonly disabled: boolean;
   readonly onDownload: () => void;
   readonly onRemove: () => void;
@@ -40,7 +42,7 @@ export function AttachmentRow({
         variant="ghost"
         aria-label={`Download ${attachment.originalFilename}`}
         title={`Download ${attachment.originalFilename}`}
-        disabled={disabled || downloading}
+        disabled={disabled || downloading || downloadDisabled}
         onClick={onDownload}
       >
         <Download aria-hidden="true" />
