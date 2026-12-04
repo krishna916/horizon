@@ -25,6 +25,11 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -109,6 +114,71 @@ class NoteAttachmentFinalizeIntegrationTest {
                                 "SELECT updated_at FROM note WHERE id = ?", Object.class, noteId))
                 .isEqualTo(updatedAt);
         assertThat(storage.putCount()).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentSameFileFinalizationClaimsAndVersionsOnlyOnce() throws Exception {
+        long noteId = createNote("Concurrent finalize");
+        String fileId = prepareAndTransfer(noteId, "concurrent.webp");
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<MvcResult> first =
+                    executor.submit(
+                            () -> {
+                                ready.countDown();
+                                if (!start.await(10, TimeUnit.SECONDS)) {
+                                    throw new IllegalStateException(
+                                            "Finalize start was not released");
+                                }
+                                return mockMvc.perform(
+                                                finalizeRequest(noteId, fileId, ownerCookie, 0))
+                                        .andReturn();
+                            });
+            Future<MvcResult> second =
+                    executor.submit(
+                            () -> {
+                                ready.countDown();
+                                if (!start.await(10, TimeUnit.SECONDS)) {
+                                    throw new IllegalStateException(
+                                            "Finalize start was not released");
+                                }
+                                return mockMvc.perform(
+                                                finalizeRequest(noteId, fileId, ownerCookie, 0))
+                                        .andReturn();
+                            });
+
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            MvcResult firstResult = first.get(20, TimeUnit.SECONDS);
+            MvcResult secondResult = second.get(20, TimeUnit.SECONDS);
+
+            assertThat(firstResult.getResponse().getStatus()).isEqualTo(200);
+            assertThat(secondResult.getResponse().getStatus()).isEqualTo(200);
+            assertThat(
+                            JsonPath.parse(firstResult.getResponse().getContentAsString())
+                                    .read("$.version", Integer.class))
+                    .isEqualTo(1);
+            assertThat(
+                            JsonPath.parse(secondResult.getResponse().getContentAsString())
+                                    .read("$.version", Integer.class))
+                    .isEqualTo(1);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT version FROM note WHERE id = ?", Long.class, noteId))
+                    .isEqualTo(1L);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT count(*) FROM note_file WHERE note_id = ? AND"
+                                            + " attached_at IS NOT NULL",
+                                    Long.class,
+                                    noteId))
+                    .isEqualTo(1L);
+            assertThat(storage.putCount()).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test

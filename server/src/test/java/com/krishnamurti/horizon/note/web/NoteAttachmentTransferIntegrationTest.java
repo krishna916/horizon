@@ -132,6 +132,30 @@ class NoteAttachmentTransferIntegrationTest {
     }
 
     @Test
+    void spoofedWebpBytesFailBeforeObjectStoragePut() throws Exception {
+        long noteId = createNote();
+        byte[] spoofedBytes = "not a WebP image".getBytes(StandardCharsets.UTF_8);
+        String fileId = prepare(noteId, "spoofed.webp", spoofedBytes, sha256(spoofedBytes));
+
+        mockMvc.perform(
+                        put("/api/v1/notes/{id}/files/{fileId}/content", noteId, fileId)
+                                .cookie(ownerCookie)
+                                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                                .content(spoofedBytes))
+                .andExpect(status().isBadRequest());
+
+        assertThat(storage.putCount()).isZero();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM file_transfer_attempt a"
+                                        + " JOIN file_metadata f ON f.id = a.file_id"
+                                        + " WHERE f.user_id = ?",
+                                Long.class,
+                                ownerId))
+                .isZero();
+    }
+
+    @Test
     void declaredContentLengthMustMatchPreparedDescriptorBeforeStoragePut() throws Exception {
         long noteId = createNote();
         String fileId = prepare(noteId, "length.webp", VALID_WEBP, sha256(VALID_WEBP));
