@@ -33,6 +33,7 @@ import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.core.Ordered;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
@@ -45,6 +46,7 @@ import org.testcontainers.utility.DockerImageName;
             "horizon.file.recovery.poll-interval=100ms"
         })
 @Import({TestcontainersConfiguration.class, FileApplicationTestConfiguration.class})
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class FileRecoveryShutdownIntegrationTest {
     @Autowired private ConfigurableApplicationContext context;
     @Autowired private FileRecoveryWorker worker;

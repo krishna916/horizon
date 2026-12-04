@@ -7,6 +7,8 @@ import {
   type NoteDraft,
 } from './noteDraft';
 import type { NoteDetail } from './types';
+import type { AttachmentMutationOwner } from './attachments/attachmentMutation';
+import { createNoteRequestId } from './noteRequestId';
 import type { Tag } from '@/tag/types';
 
 export type NoteSavePhase =
@@ -21,14 +23,22 @@ export interface NoteSaveSnapshot {
   hasUnsavedChanges: boolean;
   hasTagOnlyDraft: boolean;
   tagValidationError: string | null;
+  requestIdError: string | null;
   knownTags: Tag[];
   writeInFlight: boolean;
   outcomeUncertain: boolean;
   resolvingConflict: boolean;
   lifecycleBusy: boolean;
+  attachmentMutationBusy: boolean;
+  attachmentOutcomeUnknown: boolean;
   replacementRevision: number;
   frozenCreateRequest?: { body: ReturnType<typeof normalizeNoteDraft>; key: string };
   frozenUpdateRequest?: FrozenNoteUpdate;
+}
+
+export interface NoteMutationTarget {
+  id: number;
+  version: number;
 }
 
 export interface NoteTransport {
@@ -157,6 +167,7 @@ export class NoteSaveCoordinator {
   private inFlight: Promise<void> | null = null;
   private outcomeUncertain = false;
   private tagValidationError: string | null = null;
+  private requestIdError: string | null = null;
   private knownTags: Tag[];
   private resolvingConflict = false;
   private pendingCreate: FrozenCreate | null = null;
@@ -167,6 +178,11 @@ export class NoteSaveCoordinator {
   private lifecyclePreparing = false;
   private lifecycleHeld = false;
   private lifecycleDeleted = false;
+  private attachmentMutationPreparing = false;
+  private attachmentMutationHeld = false;
+  private attachmentOutcomeUnknown = false;
+  private attachmentMutationOwner: AttachmentMutationOwner | null = null;
+  private attachmentMutationPreparingOwner: AttachmentMutationOwner | null = null;
   private generation = 0;
 
   constructor(options: NoteSaveCoordinatorOptions) {
@@ -208,7 +224,13 @@ export class NoteSaveCoordinator {
       this.clearTimer();
     } else {
       this.phase = this.paused ? 'paused' : 'dirty';
-      if (!this.paused && !this.navigationHeld) this.scheduleSave();
+      if (
+        !this.paused &&
+        !this.navigationHeld &&
+        !this.attachmentMutationPreparing &&
+        !this.attachmentMutationHeld
+      )
+        this.scheduleSave();
     }
     this.publish();
   }
@@ -219,6 +241,7 @@ export class NoteSaveCoordinator {
       this.paused ||
       this.navigationHeld ||
       this.lifecycleHeld ||
+      this.attachmentMutationHeld ||
       this.lifecycleDeleted ||
       this.phase === 'conflict' ||
       this.phase === 'failed'
@@ -247,6 +270,190 @@ export class NoteSaveCoordinator {
       this.publish();
     }
     if (this.shouldContinue()) await this.flush();
+  }
+
+  async ensurePersistedForFile(): Promise<NoteMutationTarget | null> {
+    if (
+      this.disposed ||
+      this.paused ||
+      this.navigationHeld ||
+      this.lifecycleHeld ||
+      this.lifecycleDeleted ||
+      this.phase === 'conflict'
+    )
+      return null;
+
+    if (this.inFlight) await this.inFlight;
+    if (this.disposed || this.paused || this.lifecycleDeleted) return null;
+    if (this.persisted) return { ...this.persisted };
+    if (this.phase === 'failed' && !this.outcomeUncertain && this.tagValidationError) return null;
+
+    if (!this.pendingCreate) {
+      let key: string;
+      try {
+        key = createNoteRequestId();
+      } catch (error) {
+        this.requestIdError =
+          error instanceof Error
+            ? error.message
+            : 'Secure random generation is unavailable. Use a supported browser and try again.';
+        this.outcomeUncertain = false;
+        this.phase = 'failed';
+        this.publish();
+        return null;
+      }
+      this.pendingCreate = {
+        body: { ...normalizeNoteDraft(this.draft), creationIntent: 'FILE_FIRST' },
+        key,
+        revision: this.localRevision,
+      };
+    }
+
+    this.requestIdError = null;
+    this.phase = 'dirty';
+    this.debounceElapsed = true;
+    await this.flush();
+    const persisted = this.snapshot().persisted;
+    return persisted ? { ...persisted } : null;
+  }
+
+  async prepareAttachmentMutation(
+    owner: AttachmentMutationOwner
+  ): Promise<NoteMutationTarget | null> {
+    if (
+      this.attachmentMutationOwner !== null ||
+      this.attachmentMutationPreparingOwner !== null ||
+      this.attachmentPreparationBlocked()
+    )
+      return null;
+
+    if (!this.persisted && !this.hasWork() && !this.inFlight) return null;
+
+    this.attachmentMutationPreparingOwner = owner;
+    this.attachmentMutationPreparing = true;
+    this.clearTimer();
+    this.publish();
+    try {
+      while (
+        this.attachmentMutationPreparingOwner === owner &&
+        !this.disposed &&
+        !this.paused &&
+        !this.navigationHeld &&
+        !this.lifecycleHeld
+      ) {
+        if (this.inFlight) await this.inFlight;
+        if (
+          this.attachmentMutationPreparingOwner !== owner ||
+          this.attachmentPreparationInterrupted()
+        )
+          break;
+        if (this.hasWork()) {
+          const revisionBeforeFlush = this.localRevision;
+          const versionBeforeFlush = this.persisted?.version ?? null;
+          await this.flush();
+          if (
+            !this.inFlight &&
+            this.hasWork() &&
+            this.localRevision === revisionBeforeFlush &&
+            this.persisted?.version === versionBeforeFlush
+          )
+            break;
+          continue;
+        }
+        if (!this.inFlight && this.persisted) {
+          this.attachmentMutationOwner = owner;
+          this.attachmentMutationPreparingOwner = null;
+          this.attachmentMutationPreparing = false;
+          this.attachmentMutationHeld = true;
+          this.publish();
+          return { ...this.persisted };
+        }
+      }
+      return null;
+    } finally {
+      if (this.attachmentMutationPreparingOwner === owner) {
+        this.attachmentMutationPreparingOwner = null;
+        this.attachmentMutationPreparing = false;
+      }
+      if (
+        !this.attachmentMutationHeld &&
+        this.phase === 'dirty' &&
+        this.hasWork() &&
+        !this.paused
+      ) {
+        this.scheduleSave();
+      }
+      this.publish();
+    }
+  }
+
+  completeAttachmentMutation(note: NoteDetail, owner: AttachmentMutationOwner): boolean {
+    return this.finishAttachmentMutation(note, owner);
+  }
+
+  isAttachmentMutationOwner(owner: AttachmentMutationOwner): boolean {
+    return !this.disposed && this.attachmentMutationHeld && this.attachmentMutationOwner === owner;
+  }
+
+  reconcileAttachmentMutation(note: NoteDetail, owner: AttachmentMutationOwner): boolean {
+    return this.finishAttachmentMutation(note, owner);
+  }
+
+  cancelAttachmentMutation(owner: AttachmentMutationOwner): void {
+    if (this.disposed) return;
+    if (this.attachmentMutationPreparingOwner === owner) {
+      this.attachmentMutationPreparingOwner = null;
+      this.attachmentMutationPreparing = false;
+    }
+    if (this.attachmentMutationOwner !== owner || this.attachmentOutcomeUnknown) return;
+    this.attachmentMutationOwner = null;
+    this.attachmentMutationHeld = false;
+    if (this.phase === 'dirty' && this.hasWork() && !this.paused && !this.navigationHeld) {
+      this.scheduleSave();
+    }
+    this.publish();
+  }
+
+  markAttachmentMutationUnknown(owner: AttachmentMutationOwner): void {
+    if (this.disposed || !this.attachmentMutationHeld || this.attachmentMutationOwner !== owner)
+      return;
+    this.attachmentOutcomeUnknown = true;
+    this.publish();
+  }
+
+  private finishAttachmentMutation(note: NoteDetail, owner: AttachmentMutationOwner): boolean {
+    if (
+      this.disposed ||
+      !this.attachmentMutationHeld ||
+      this.attachmentMutationOwner !== owner ||
+      !this.persisted ||
+      this.persisted.id !== note.id ||
+      note.version < this.persisted.version
+    )
+      return false;
+
+    const baselineMatches = noteDraftMatchesNote(this.baseline, note);
+    this.persisted = { id: note.id, version: note.version };
+    this.knownTags = [...note.tags];
+    this.onServerReconciled?.(note);
+    this.attachmentMutationHeld = false;
+    this.attachmentOutcomeUnknown = false;
+    this.attachmentMutationOwner = null;
+
+    if (!baselineMatches) {
+      this.phase = 'conflict';
+    } else {
+      this.baseline = noteDraft(note);
+      if (noteDraftMatchesNote(this.draft, note)) {
+        this.confirmedRevision = this.localRevision;
+        this.phase = 'saved';
+      } else {
+        this.phase = 'dirty';
+        if (!this.paused && !this.navigationHeld) this.scheduleSave();
+      }
+    }
+    this.publish();
+    return baselineMatches;
   }
 
   async prepareLifecycleMutation(): Promise<{ id: number; version: number } | null> {
@@ -375,6 +582,7 @@ export class NoteSaveCoordinator {
   async retry(): Promise<void> {
     if (this.phase !== 'failed') return;
     this.tagValidationError = null;
+    this.requestIdError = null;
     this.phase = 'dirty';
     this.debounceElapsed = true;
     this.publish();
@@ -525,6 +733,7 @@ export class NoteSaveCoordinator {
         !hasMeaningfulNoteDraft(this.draft) &&
         normalizeNoteDraft(this.draft).tags.length > 0,
       tagValidationError: this.tagValidationError,
+      requestIdError: this.requestIdError,
       knownTags: [...this.knownTags],
       replacementRevision: this.replacementRevision,
       hasUnsavedChanges:
@@ -536,6 +745,8 @@ export class NoteSaveCoordinator {
       outcomeUncertain: this.outcomeUncertain,
       resolvingConflict: this.resolvingConflict,
       lifecycleBusy: this.lifecyclePreparing || this.lifecycleHeld,
+      attachmentMutationBusy: this.attachmentMutationPreparing || this.attachmentMutationHeld,
+      attachmentOutcomeUnknown: this.attachmentOutcomeUnknown,
       ...(this.pendingCreate
         ? {
             frozenCreateRequest: {
@@ -668,9 +879,22 @@ export class NoteSaveCoordinator {
         this.publish();
         return;
       }
+      let key: string;
+      try {
+        key = createNoteRequestId();
+      } catch (error) {
+        this.outcomeUncertain = false;
+        this.requestIdError =
+          error instanceof Error
+            ? error.message
+            : 'Secure random generation is unavailable. Use a supported browser and try again.';
+        this.phase = 'failed';
+        this.publish();
+        return;
+      }
       this.pendingCreate = {
         body: normalizeNoteDraft(this.draft),
-        key: globalThis.crypto.randomUUID(),
+        key,
         revision: this.localRevision,
       };
     }
@@ -680,6 +904,7 @@ export class NoteSaveCoordinator {
       const created = await this.transport.create(request.body, request.key);
       if (this.disposed || this.paused || generation !== this.generation) return;
       this.outcomeUncertain = false;
+      this.requestIdError = null;
       this.pendingCreate = null;
       this.persisted = { id: created.id, version: created.version };
       this.knownTags = [...created.tags];
@@ -812,6 +1037,32 @@ export class NoteSaveCoordinator {
       this.paused ||
       this.phase === 'failed' ||
       this.phase === 'conflict' ||
+      this.outcomeUncertain ||
+      this.attachmentMutationPreparing ||
+      this.attachmentMutationHeld ||
+      this.attachmentOutcomeUnknown
+    );
+  }
+
+  private attachmentPreparationBlocked(): boolean {
+    return (
+      this.disposed || this.attachmentMutationPreparing || this.attachmentPreparationInterrupted()
+    );
+  }
+
+  private attachmentPreparationInterrupted(): boolean {
+    return (
+      this.disposed ||
+      this.attachmentMutationOwner !== null ||
+      this.attachmentMutationHeld ||
+      this.attachmentOutcomeUnknown ||
+      this.lifecyclePreparing ||
+      this.lifecycleHeld ||
+      this.lifecycleDeleted ||
+      this.paused ||
+      this.navigationHeld ||
+      this.phase === 'failed' ||
+      this.phase === 'conflict' ||
       this.outcomeUncertain
     );
   }
@@ -829,6 +1080,7 @@ export class NoteSaveCoordinator {
       !this.paused &&
       !this.navigationHeld &&
       !this.lifecycleHeld &&
+      !this.attachmentMutationHeld &&
       !this.lifecycleDeleted &&
       this.phase !== 'failed' &&
       this.phase !== 'conflict'
@@ -840,6 +1092,8 @@ export class NoteSaveCoordinator {
       this.disposed ||
       this.navigationHeld ||
       this.lifecycleHeld ||
+      this.attachmentMutationPreparing ||
+      this.attachmentMutationHeld ||
       this.lifecycleDeleted ||
       this.paused
     )

@@ -25,9 +25,10 @@ interface RichTextToolbarProps {
   readonly editor: Editor;
   readonly disabled: boolean;
   readonly ariaLabel: string;
+  readonly toolbarEnd?: ReactNode;
 }
 
-export function RichTextToolbar({ editor, disabled, ariaLabel }: RichTextToolbarProps) {
+export function RichTextToolbar({ editor, disabled, ariaLabel, toolbarEnd }: RichTextToolbarProps) {
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [href, setHref] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -197,6 +198,7 @@ export function RichTextToolbar({ editor, disabled, ariaLabel }: RichTextToolbar
         false,
         !editor.isActive('table')
       )}
+      {toolbarEnd && <span className="ml-auto flex shrink-0 items-center">{toolbarEnd}</span>}
       {linkDialogOpen && (
         <dialog open className="rich-text-link-dialog" aria-label="Edit link">
           <label htmlFor="rich-text-link-url" className="text-xs font-medium text-foreground">

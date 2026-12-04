@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router';
+import { Paperclip } from 'lucide-react';
 import type { NoteSummary } from './types';
 import { NotePreview } from './notePreview';
 import { sortNoteTags } from './noteTagDisplay';
@@ -48,6 +49,15 @@ export function NoteCard({ note }: { readonly note: NoteSummary }) {
                 <span className="text-xs text-muted-foreground">+{tags.length - 2}</span>
               )}
             </div>
+            {note.attachmentCount > 0 && (
+              <span
+                aria-label={`${note.attachmentCount} attached files`}
+                className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+              >
+                <Paperclip aria-hidden="true" className="size-3.5" />
+                {note.attachmentCount}
+              </span>
+            )}
             <time
               className="shrink-0 text-xs text-muted-foreground"
               dateTime={note.updatedAt}

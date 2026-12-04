@@ -25,9 +25,10 @@ export const noteApi = {
     signal
       ? apiClient.get<NoteDetail>(`/notes/${id}`, { signal })
       : apiClient.get<NoteDetail>(`/notes/${id}`),
-  create: (body: CreateNoteRequest, idempotencyKey: string) =>
+  create: (body: CreateNoteRequest, idempotencyKey: string, signal?: AbortSignal) =>
     apiClient.post<NoteDetail>('/notes', body, {
       headers: { 'Idempotency-Key': idempotencyKey },
+      ...(signal ? { signal } : {}),
     }),
   update: (id: number, body: UpdateNoteRequest) =>
     apiClient.patch<NoteDetail>(`/notes/${id}`, body),

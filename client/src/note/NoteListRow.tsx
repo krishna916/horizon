@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router';
+import { Paperclip } from 'lucide-react';
 import type { NoteSummary } from './types';
 import { noteListExcerpt } from './notePreview';
 import { sortNoteTags } from './noteTagDisplay';
@@ -27,7 +28,18 @@ export function NoteListRow({ note }: { readonly note: NoteSummary }) {
         className="grid min-h-16 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md px-3 py-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:grid-cols-[minmax(0,1fr)_minmax(0,auto)_auto] sm:px-4"
       >
         <span className="min-w-0">
-          <span className="block truncate text-sm font-medium">{titleFor(note)}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="block truncate text-sm font-medium">{titleFor(note)}</span>
+            {note.attachmentCount > 0 && (
+              <span
+                aria-label={`${note.attachmentCount} attached files`}
+                className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+              >
+                <Paperclip aria-hidden="true" className="size-3.5" />
+                {note.attachmentCount}
+              </span>
+            )}
+          </span>
           {excerpt && (
             <span className="mt-1 block truncate text-sm text-muted-foreground">{excerpt}</span>
           )}

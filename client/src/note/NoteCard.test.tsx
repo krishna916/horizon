@@ -41,6 +41,7 @@ const summary = (overrides: Partial<NoteSummary> = {}): NoteSummary => ({
     content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Train leaves at nine.' }] }],
   },
   tags: [],
+  attachmentCount: 0,
   version: 1,
   inbox: false,
   archivedAt: null,
@@ -50,6 +51,13 @@ const summary = (overrides: Partial<NoteSummary> = {}): NoteSummary => ({
 });
 
 describe('NoteCard', () => {
+  it('shows a file count for attachment-only notes when files are committed', () => {
+    render(<NoteCard note={summary({ title: null, preview: null, attachmentCount: 3 })} />);
+
+    expect(screen.getByLabelText('3 attached files')).toBeInTheDocument();
+    expect(screen.queryByLabelText('0 attached files')).toBeNull();
+  });
+
   it('opens the canonical full-page route as a keyboard-focusable link', () => {
     render(<NoteCard note={summary()} />);
     const link = screen.getByRole('link', { name: /Trip notes/ });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RichTextDocument } from '@/components/rich-text/richTextDocument';
-import type { NoteDetail } from './types';
+import type { CreateNoteRequest, NoteDetail } from './types';
 import { NoteSaveCoordinator } from './NoteSaveCoordinator';
 import { noteDraftMatchesNote } from './noteDraft';
 import type { NoteDraft } from './noteDraft';
@@ -15,11 +15,19 @@ const detail = (id: number, version: number, draft: NoteDraft): NoteDetail => ({
   title: draft.title.trim() || null,
   content: draft.content,
   tags: [],
+  attachmentCount: 0,
   version,
   inbox: false,
   archivedAt: null,
   createdAt: '2026-11-09T10:00:00Z',
   updatedAt: '2026-11-09T10:00:00Z',
+});
+const mutationOwner = (noteId: number, fileId: string) => ({
+  id: `finalize:${noteId}:${fileId}:1`,
+  kind: 'finalize' as const,
+  noteId,
+  fileId,
+  generation: 1,
 });
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -1653,5 +1661,275 @@ describe('NoteSaveCoordinator', () => {
     });
     await expect(untouched.prepareLifecycleMutation()).resolves.toBeNull();
     untouched.dispose();
+  });
+
+  it('reports unavailable secure randomness before sending a new Note request', async () => {
+    const originalCrypto = globalThis.crypto;
+    vi.stubGlobal('crypto', {});
+    const create = vi.fn();
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: { title: 'First note', content: null },
+      initialNote: null,
+      transport: { create, update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    try {
+      await coordinator.flush();
+
+      expect(coordinator.snapshot()).toMatchObject({
+        phase: 'failed',
+        outcomeUncertain: false,
+        requestIdError: expect.stringContaining('Secure random generation is unavailable'),
+      });
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      coordinator.dispose();
+      vi.stubGlobal('crypto', originalCrypto);
+    }
+  });
+
+  it('creates an empty attachment-only Note with staged tags and FILE_FIRST intent', async () => {
+    const pending = deferred<NoteDetail>();
+    let resolveStarted!: (request: { body: CreateNoteRequest; key: string }) => void;
+    const started = new Promise<{ body: CreateNoteRequest; key: string }>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: { title: '', content: null, tags: [{ name: 'Planning' }] },
+      initialNote: null,
+      transport: {
+        create: (body, key) => {
+          resolveStarted({ body, key });
+          return pending.promise;
+        },
+        update: vi.fn(),
+        get: vi.fn(),
+      },
+      onChange: vi.fn(),
+    });
+
+    const ensuring = coordinator.ensurePersistedForFile();
+    const request = await started;
+
+    expect(request.body).toEqual({
+      title: null,
+      content: null,
+      tags: [{ name: 'Planning' }],
+      creationIntent: 'FILE_FIRST',
+    });
+    expect(request.key).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+    expect(coordinator.snapshot().frozenCreateRequest).toMatchObject({
+      body: request.body,
+      key: request.key,
+    });
+
+    pending.resolve({
+      ...detail(41, 1, { title: '', content: null }),
+      tags: [{ id: 9, name: 'Planning' }],
+    });
+    await expect(ensuring).resolves.toEqual({ id: 41, version: 1 });
+    coordinator.dispose();
+  });
+
+  it('retries a lost file-first create with the same frozen body and request key', async () => {
+    const created = { ...detail(42, 1, { title: '', content: null }), tags: [] };
+    const requests: Array<{ body: CreateNoteRequest; key: string }> = [];
+    const create = vi.fn((body: CreateNoteRequest, key: string) => {
+      requests.push({ body, key });
+      return requests.length === 1
+        ? Promise.reject(new Error('response lost'))
+        : Promise.resolve(created);
+    });
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: { title: '', content: null, tags: [] },
+      initialNote: null,
+      transport: { create, update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    await expect(coordinator.ensurePersistedForFile()).resolves.toBeNull();
+    await expect(coordinator.ensurePersistedForFile()).resolves.toEqual({ id: 42, version: 1 });
+
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(requests[1]).toEqual(requests[0]);
+    expect(requests[0]?.body.creationIntent).toBe('FILE_FIRST');
+    coordinator.dispose();
+  });
+
+  it('accepts local edits during attachment finalization and saves them against its returned version', async () => {
+    const initial = { title: 'Before upload', content: null };
+    const update = vi.fn(async (_id: number, request: { expectedVersion: number }) =>
+      detail(43, request.expectedVersion + 1, { title: 'Typed during finalize', content: null })
+    );
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(43, 4, initial),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    const owner = mutationOwner(43, 'file-43');
+    await expect(coordinator.prepareAttachmentMutation(owner)).resolves.toEqual({
+      id: 43,
+      version: 4,
+    });
+    coordinator.edit({ title: 'Typed during finalize', content: null });
+    expect(update).not.toHaveBeenCalled();
+
+    coordinator.completeAttachmentMutation(detail(43, 5, initial), owner);
+    expect(coordinator.snapshot()).toMatchObject({
+      persisted: { id: 43, version: 5 },
+      draft: { title: 'Typed during finalize' },
+      phase: 'dirty',
+      attachmentMutationBusy: false,
+    });
+
+    await coordinator.flush();
+    expect(update).toHaveBeenCalledWith(43, expect.objectContaining({ expectedVersion: 5 }));
+    coordinator.dispose();
+  });
+
+  it('keeps an unresolved attachment mutation held when another file is reconciled', async () => {
+    const initial = { title: 'Existing', content: null };
+    const update = vi.fn();
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(46, 4, initial),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const ownerA = {
+      id: 'finalize:entry-a:1',
+      kind: 'finalize' as const,
+      noteId: 46,
+      fileId: 'file-a',
+      generation: 1,
+    };
+    const ownerB = {
+      id: 'finalize:entry-b:1',
+      kind: 'finalize' as const,
+      noteId: 46,
+      fileId: 'file-b',
+      generation: 1,
+    };
+
+    const isOwner = (owner: typeof ownerA) =>
+      Reflect.get(coordinator, 'isAttachmentMutationOwner')?.call(coordinator, owner) as boolean;
+
+    expect(isOwner(ownerA)).toBe(false);
+    await coordinator.prepareAttachmentMutation(ownerA);
+    expect(isOwner(ownerA)).toBe(true);
+    expect(isOwner(ownerB)).toBe(false);
+    coordinator.markAttachmentMutationUnknown(ownerA);
+    expect(isOwner(ownerA)).toBe(true);
+
+    expect(coordinator.reconcileAttachmentMutation(detail(46, 5, initial), ownerB)).toBe(false);
+    expect(coordinator.snapshot()).toMatchObject({ attachmentOutcomeUnknown: true });
+    await expect(coordinator.prepareAttachmentMutation(ownerB)).resolves.toBeNull();
+    coordinator.edit({ title: 'Local changes stay frozen', content: null });
+    await coordinator.flush();
+    await expect(coordinator.prepareLifecycleMutation()).resolves.toBeNull();
+    expect(update).not.toHaveBeenCalled();
+    expect(coordinator.completeAttachmentMutation(detail(46, 5, initial), ownerB)).toBe(false);
+    expect(coordinator.snapshot()).toMatchObject({
+      persisted: { id: 46, version: 4 },
+      attachmentOutcomeUnknown: true,
+      attachmentMutationBusy: true,
+    });
+
+    expect(coordinator.reconcileAttachmentMutation(detail(46, 5, initial), ownerA)).toBe(true);
+    expect(isOwner(ownerA)).toBe(false);
+    expect(coordinator.snapshot()).toMatchObject({
+      persisted: { id: 46, version: 5 },
+      attachmentOutcomeUnknown: false,
+      attachmentMutationBusy: false,
+    });
+    coordinator.dispose();
+  });
+
+  it('does not let a cancelled attachment preparation acquire the lane after its save finishes', async () => {
+    const initial = { title: 'Before', content: null };
+    const changed = { title: 'After', content: null };
+    const updatePending = deferred<NoteDetail>();
+    const update = vi.fn(async () => updatePending.promise);
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(47, 4, initial),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const ownerA = mutationOwner(47, 'file-a');
+    const ownerB = mutationOwner(47, 'file-b');
+    coordinator.edit(changed);
+    const flush = coordinator.flush();
+    await vi.waitFor(() => expect(update).toHaveBeenCalledOnce());
+    const preparing = coordinator.prepareAttachmentMutation(ownerA);
+
+    coordinator.cancelAttachmentMutation(ownerA);
+    updatePending.resolve(detail(47, 5, changed));
+    await flush;
+
+    await expect(preparing).resolves.toBeNull();
+    expect(coordinator.snapshot()).toMatchObject({ attachmentMutationBusy: false });
+    await expect(coordinator.prepareAttachmentMutation(ownerB)).resolves.toEqual({
+      id: 47,
+      version: 5,
+    });
+    coordinator.cancelAttachmentMutation(ownerB);
+    coordinator.dispose();
+  });
+
+  it('does not adopt remote text after a stale attachment mutation', async () => {
+    const initial = { title: 'My draft', content: null };
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(44, 4, initial),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const owner = mutationOwner(44, 'file-44');
+    await coordinator.prepareAttachmentMutation(owner);
+    coordinator.edit({ title: 'Edited while waiting', content: null });
+
+    expect(
+      coordinator.reconcileAttachmentMutation(
+        detail(44, 5, { title: 'Remote edit', content: null }),
+        owner
+      )
+    ).toBe(false);
+    expect(coordinator.snapshot()).toMatchObject({
+      phase: 'conflict',
+      persisted: { id: 44, version: 5 },
+      draft: { title: 'Edited while waiting' },
+      attachmentMutationBusy: false,
+    });
+    coordinator.dispose();
+  });
+
+  it('blocks lifecycle work during finalize, then flushes local edits at the new version', async () => {
+    const initial = { title: 'Before upload', content: null };
+    const update = vi.fn(async (_id: number, request: { expectedVersion: number }) =>
+      detail(45, request.expectedVersion + 1, { title: 'Typed during finalize', content: null })
+    );
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(45, 4, initial),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    const owner = mutationOwner(45, 'file-45');
+    await coordinator.prepareAttachmentMutation(owner);
+    await expect(coordinator.prepareLifecycleMutation()).resolves.toBeNull();
+    coordinator.edit({ title: 'Typed during finalize', content: null });
+    coordinator.completeAttachmentMutation(detail(45, 5, initial), owner);
+    await expect(coordinator.prepareLifecycleMutation()).resolves.toEqual({ id: 45, version: 6 });
+
+    expect(update).toHaveBeenCalledWith(45, expect.objectContaining({ expectedVersion: 5 }));
+    coordinator.cancelLifecycleMutation();
+    coordinator.dispose();
   });
 });

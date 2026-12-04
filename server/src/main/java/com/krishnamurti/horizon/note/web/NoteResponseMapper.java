@@ -15,15 +15,20 @@ public class NoteResponseMapper {
     private final NotePreviewBuilder previewBuilder = new NotePreviewBuilder();
 
     public NoteDetailResponse toDetail(Note note) {
-        return toDetail(note, List.of());
+        return toDetail(note, List.of(), 0);
     }
 
     public NoteDetailResponse toDetail(Note note, List<TagReference> tags) {
+        return toDetail(note, tags, 0);
+    }
+
+    public NoteDetailResponse toDetail(Note note, List<TagReference> tags, long attachmentCount) {
         return new NoteDetailResponse(
                 note.getId(),
                 note.getTitle(),
                 note.getContent(),
                 note.getVersion(),
+                attachmentCount,
                 note.isInbox(),
                 note.getArchivedAt(),
                 note.getCreatedAt(),
@@ -32,17 +37,25 @@ public class NoteResponseMapper {
     }
 
     public NoteListResponse toList(NotePage page) {
-        return toList(page, Map.of());
+        return toList(page, Map.of(), Map.of());
     }
 
     public NoteListResponse toList(NotePage page, Map<Long, List<TagReference>> tagsByNoteId) {
+        return toList(page, tagsByNoteId, Map.of());
+    }
+
+    public NoteListResponse toList(
+            NotePage page,
+            Map<Long, List<TagReference>> tagsByNoteId,
+            Map<Long, Long> attachmentCounts) {
         List<NoteSummaryResponse> items =
                 page.items().stream()
                         .map(
                                 note ->
                                         toSummary(
                                                 note,
-                                                tagsByNoteId.getOrDefault(note.getId(), List.of())))
+                                                tagsByNoteId.getOrDefault(note.getId(), List.of()),
+                                                attachmentCounts.getOrDefault(note.getId(), 0L)))
                         .toList();
         return new NoteListResponse(
                 items,
@@ -52,12 +65,14 @@ public class NoteResponseMapper {
                 new NoteCountsResponse(page.counts().active(), page.counts().archived()));
     }
 
-    private NoteSummaryResponse toSummary(Note note, List<TagReference> tags) {
+    private NoteSummaryResponse toSummary(
+            Note note, List<TagReference> tags, long attachmentCount) {
         return new NoteSummaryResponse(
                 note.getId(),
                 note.getTitle(),
                 previewBuilder.build(note.getContent()),
                 note.getVersion(),
+                attachmentCount,
                 note.isInbox(),
                 note.getArchivedAt(),
                 note.getCreatedAt(),

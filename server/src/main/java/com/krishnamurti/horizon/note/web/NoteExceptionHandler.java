@@ -1,5 +1,6 @@
 package com.krishnamurti.horizon.note.web;
 
+import com.krishnamurti.horizon.file.api.FileOperationException;
 import com.krishnamurti.horizon.note.application.InvalidNoteTagReferenceException;
 import com.krishnamurti.horizon.note.application.NoteCreationConflictException;
 import com.krishnamurti.horizon.note.application.NoteNotFoundException;
@@ -12,13 +13,14 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /** Note-specific RFC 9457 Problem Details for validation, conflicts, and owner-safe reads. */
-@RestControllerAdvice(assignableTypes = NoteController.class)
+@RestControllerAdvice(assignableTypes = {NoteController.class, NoteAttachmentController.class})
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class NoteExceptionHandler {
 
@@ -42,6 +44,33 @@ public class NoteExceptionHandler {
         detail.setDetail("The Note request conflicts with the current state.");
         detail.setInstance(URI.create(NOTES_PATH));
         return detail;
+    }
+
+    @ExceptionHandler(FileOperationException.class)
+    public ResponseEntity<ProblemDetail> handleFileOperation(FileOperationException exception) {
+        HttpStatus status =
+                switch (exception.reason()) {
+                    case NOT_FOUND_OR_FORBIDDEN, CONTENT_UNAVAILABLE -> HttpStatus.NOT_FOUND;
+                    case CONFLICT -> HttpStatus.CONFLICT;
+                    case INVALID_METADATA, INVALID_CONTENT -> HttpStatus.BAD_REQUEST;
+                    case SIZE_LIMIT_EXCEEDED -> HttpStatus.PAYLOAD_TOO_LARGE;
+                    case UNSUPPORTED_FORMAT -> HttpStatus.UNSUPPORTED_MEDIA_TYPE;
+                    case STORAGE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
+                };
+        ProblemDetail detail = ProblemDetail.forStatus(status);
+        detail.setTitle("Attachment Request Failed");
+        detail.setDetail(
+                switch (status) {
+                    case NOT_FOUND -> "The requested Note attachment was not found.";
+                    case CONFLICT -> "The attachment request conflicts with its current state.";
+                    case BAD_REQUEST ->
+                            "The attachment request contains invalid metadata or content.";
+                    case PAYLOAD_TOO_LARGE -> "The attachment exceeds the maximum allowed size.";
+                    case UNSUPPORTED_MEDIA_TYPE -> "The attachment format is not supported.";
+                    default -> "Attachment storage is temporarily unavailable.";
+                });
+        detail.setInstance(URI.create(NOTES_PATH));
+        return ResponseEntity.status(status).body(detail);
     }
 
     @ExceptionHandler(NoteRequestValidationException.class)

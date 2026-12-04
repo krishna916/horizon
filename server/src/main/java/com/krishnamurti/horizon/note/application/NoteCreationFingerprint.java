@@ -2,6 +2,7 @@ package com.krishnamurti.horizon.note.application;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.krishnamurti.horizon.note.domain.NoteCreationIntent;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -30,6 +31,23 @@ public final class NoteCreationFingerprint {
         request.put("title", normalizedTitle == null ? null : normalizedTitle.strip());
         request.put("content", canonicalize(normalizedContent));
         request.put("tags", canonicalTags(normalizedTagRefs));
+        return hash(request);
+    }
+
+    public static String compute(
+            String normalizedTitle,
+            Map<String, Object> normalizedContent,
+            List<NoteTagSelection> normalizedTagRefs,
+            NoteCreationIntent intent) {
+        if (intent == null) throw new IllegalArgumentException("Note creation intent is required");
+        if (intent == NoteCreationIntent.NORMAL) {
+            return compute(normalizedTitle, normalizedContent, normalizedTagRefs);
+        }
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("title", normalizedTitle == null ? null : normalizedTitle.strip());
+        request.put("content", canonicalize(normalizedContent));
+        request.put("tags", canonicalTags(normalizedTagRefs));
+        request.put("creationIntent", intent.name());
         return hash(request);
     }
 

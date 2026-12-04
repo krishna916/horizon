@@ -9,6 +9,7 @@ const summary: NoteSummary = {
   title: null,
   preview: null,
   tags: [{ id: 42, name: 'Planning' }],
+  attachmentCount: 0,
   version: 1,
   inbox: false,
   archivedAt: null,
@@ -82,6 +83,18 @@ describe('noteApi', () => {
     ).resolves.toMatchObject({
       data: { id: 7, title: null, content: null },
     });
+    expect(postSpy).toHaveBeenCalledWith('/notes', body, {
+      headers: { 'Idempotency-Key': 'f3d8e47a-7775-45eb-a226-4cc01eacb2f1' },
+    });
+  });
+
+  it('allows the explicit FILE_FIRST creation intent without changing text creation payloads', async () => {
+    const detail: NoteDetail = { ...summary, content: null };
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue(response(detail) as never);
+    const body = { title: null, content: null, tags: [], creationIntent: 'FILE_FIRST' as const };
+
+    await noteApi.create(body, 'f3d8e47a-7775-45eb-a226-4cc01eacb2f1');
+
     expect(postSpy).toHaveBeenCalledWith('/notes', body, {
       headers: { 'Idempotency-Key': 'f3d8e47a-7775-45eb-a226-4cc01eacb2f1' },
     });

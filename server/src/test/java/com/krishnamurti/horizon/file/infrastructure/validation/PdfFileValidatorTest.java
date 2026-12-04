@@ -30,8 +30,10 @@ class PdfFileValidatorTest {
     void validPdfIsAccepted() throws Exception {
         try (ValidationTestSupport.StagedFixture fixture =
                 ValidationTestSupport.stage(temporaryDirectory.resolve("valid"), minimalPdf(""))) {
-            assertThat(new PdfFileValidator().validate(fixture.file(), FileFormat.PDF).format())
-                    .isEqualTo(FileFormat.PDF);
+            ValidationResult result =
+                    new PdfFileValidator().validate(fixture.file(), FileFormat.PDF);
+            assertThat(result.format()).isEqualTo(FileFormat.PDF);
+            assertThat(result.mediaType()).isEqualTo("application/pdf");
         }
     }
 

@@ -5,6 +5,7 @@ import com.krishnamurti.horizon.note.application.NoteCollection;
 import com.krishnamurti.horizon.note.application.NotePatch;
 import com.krishnamurti.horizon.note.application.NoteSort;
 import com.krishnamurti.horizon.note.application.NoteTagSelection;
+import com.krishnamurti.horizon.note.domain.NoteCreationIntent;
 import com.krishnamurti.horizon.tag.api.InvalidTagNameException;
 import com.krishnamurti.horizon.tag.api.TagNormalizationApi;
 import java.util.ArrayList;
@@ -23,9 +24,10 @@ public class NoteRequestMapper {
     private static final String TITLE_FIELD = "title";
     private static final String CONTENT_FIELD = "content";
     private static final String TAGS_FIELD = "tags";
+    private static final String CREATION_INTENT_FIELD = "creationIntent";
     private static final String EXPECTED_VERSION_FIELD = "expectedVersion";
-    private static final Set<String> MUTABLE_FIELDS =
-            Set.of(TITLE_FIELD, CONTENT_FIELD, TAGS_FIELD);
+    private static final Set<String> CREATE_FIELDS =
+            Set.of(TITLE_FIELD, CONTENT_FIELD, TAGS_FIELD, CREATION_INTENT_FIELD);
 
     private final TagNormalizationApi tagNormalizationApi;
 
@@ -47,11 +49,23 @@ public class NoteRequestMapper {
 
     public CreateFields toCreate(CreateNoteRequest request) {
         Map<String, JsonNode> fields = request.fields();
-        rejectUnknown(fields, MUTABLE_FIELDS);
+        rejectUnknown(fields, CREATE_FIELDS);
         return new CreateFields(
                 title(fields, TITLE_FIELD),
                 content(fields, CONTENT_FIELD),
-                parseTags(fields.get(TAGS_FIELD), fields.containsKey(TAGS_FIELD)));
+                parseTags(fields.get(TAGS_FIELD), fields.containsKey(TAGS_FIELD)),
+                creationIntent(fields));
+    }
+
+    private NoteCreationIntent creationIntent(Map<String, JsonNode> fields) {
+        JsonNode value = fields.get(CREATION_INTENT_FIELD);
+        if (value == null) return NoteCreationIntent.NORMAL;
+        if (!value.isString()) {
+            fail(CREATION_INTENT_FIELD, "Must be FILE_FIRST when present.");
+        }
+        if ("FILE_FIRST".equals(value.stringValue())) return NoteCreationIntent.FILE_FIRST;
+        fail(CREATION_INTENT_FIELD, "Must be FILE_FIRST when present.");
+        throw new IllegalStateException("unreachable");
     }
 
     private List<NoteTagSelection> parseTags(JsonNode value, boolean present) {
@@ -224,7 +238,10 @@ public class NoteRequestMapper {
     }
 
     public record CreateFields(
-            String title, Map<String, Object> content, List<NoteTagSelection> tags) {
+            String title,
+            Map<String, Object> content,
+            List<NoteTagSelection> tags,
+            NoteCreationIntent intent) {
         public CreateFields {
             content = NoteJsonCopy.immutableMap(content);
             tags = List.copyOf(tags);

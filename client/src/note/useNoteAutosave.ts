@@ -9,8 +9,9 @@ import type { NoteSaveSnapshot } from './NoteSaveCoordinator';
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import type { NoteDraftRecoveryEntry } from './NoteDraftRecoveryProvider';
 import type { NoteDraft } from './noteDraft';
-import { noteQueryKeys } from './queries';
+import { setNoteDetailIfNewer } from './queries';
 import type { NoteDetail } from './types';
+import { useNoteAttachments } from './attachments/useNoteAttachments';
 
 interface UseNoteAutosaveOptions {
   ownerId: number;
@@ -60,10 +61,7 @@ export function useNoteAutosave({
       ) {
         return false;
       }
-      queryClient.setQueryData(
-        noteQueryKeys.detail(ownerIdRef.current, note.id),
-        requestResponse(note)
-      );
+      setNoteDetailIfNewer(queryClient, ownerIdRef.current, requestResponse(note));
       void queryClient.invalidateQueries({
         queryKey: ['notes', ownerIdRef.current, 'list'],
       });
@@ -142,6 +140,15 @@ export function useNoteAutosave({
     });
   });
 
+  const attachmentQueue = useNoteAttachments({ ownerId, saveLane: coordinator });
+  const {
+    dispose: disposeAttachments,
+    discardAll: discardAllAttachments,
+    snapshotNow: attachmentSnapshotNow,
+    holdForNavigation: holdAttachmentsForNavigation,
+    releaseForNavigation: releaseAttachmentsForNavigation,
+  } = attachmentQueue;
+
   const currentSnapshot = snapshotState ?? coordinator.snapshot();
   const isVerifiedOwner = session.phase === 'verified' && session.verifiedUserId === ownerId;
   const retainedOwnerSession =
@@ -202,10 +209,13 @@ export function useNoteAutosave({
       // React Strict Mode replays effect cleanup/setup without unmounting the editor.
       queueMicrotask(() => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        if (lifecycleRef.current === lifecycle) coordinator.dispose();
+        if (lifecycleRef.current === lifecycle) {
+          disposeAttachments();
+          coordinator.dispose();
+        }
       });
     };
-  }, [coordinator]);
+  }, [disposeAttachments, coordinator]);
 
   const edit = useCallback((draft: NoteDraft) => coordinator.edit(draft), [coordinator]);
   const flush = useCallback(() => coordinator.flush(), [coordinator]);
@@ -236,31 +246,47 @@ export function useNoteAutosave({
   );
   const discardDraft = useCallback(() => {
     discardedRef.current = true;
+    discardAllAttachments();
     coordinator.dispose();
     recoveryContext.discard();
-  }, [coordinator, recoveryContext]);
+  }, [discardAllAttachments, coordinator, recoveryContext]);
   const canLeaveNow = useCallback(() => {
     const latest = coordinator.snapshot();
-    return !latest.hasUnsavedChanges && latest.phase !== 'saving';
-  }, [coordinator]);
-  const holdQueuedWritesForNavigation = useCallback(
-    () => coordinator.holdQueuedWritesForNavigation(),
-    [coordinator]
-  );
-  const releaseQueuedWritesForNavigation = useCallback(
-    () => coordinator.releaseQueuedWritesForNavigation(),
-    [coordinator]
-  );
+    return (
+      !latest.hasUnsavedChanges &&
+      latest.phase !== 'saving' &&
+      !latest.attachmentMutationBusy &&
+      !latest.attachmentOutcomeUnknown &&
+      !attachmentSnapshotNow().some((entry) => entry.phase !== 'attached')
+    );
+  }, [attachmentSnapshotNow, coordinator]);
+  const holdQueuedWritesForNavigation = useCallback(() => {
+    coordinator.holdQueuedWritesForNavigation();
+    holdAttachmentsForNavigation();
+  }, [holdAttachmentsForNavigation, coordinator]);
+  const releaseQueuedWritesForNavigation = useCallback(() => {
+    coordinator.releaseQueuedWritesForNavigation();
+    releaseAttachmentsForNavigation();
+  }, [releaseAttachmentsForNavigation, coordinator]);
   const getNavigationSaveStateNow = useCallback(() => {
     const latest = coordinator.snapshot();
+    const attachmentEntries = attachmentSnapshotNow();
     return {
       writeInFlight: latest.writeInFlight,
       outcomeUncertain: latest.outcomeUncertain,
       hasUnsavedChanges: latest.hasUnsavedChanges,
       hasTagOnlyDraft: latest.hasTagOnlyDraft,
       persistedNoteId: latest.persisted?.id ?? null,
+      attachmentMutationBusy: latest.attachmentMutationBusy,
+      attachmentOutcomeUnknown:
+        latest.attachmentOutcomeUnknown ||
+        attachmentEntries.some((entry) => entry.phase === 'outcome-unknown'),
+      hasUnresolvedAttachments:
+        latest.attachmentMutationBusy ||
+        latest.attachmentOutcomeUnknown ||
+        attachmentEntries.some((entry) => entry.phase !== 'attached'),
     };
-  }, [coordinator]);
+  }, [attachmentSnapshotNow, coordinator]);
   const persistedNoteIdNow = useCallback(
     () => coordinator.snapshot().persisted?.id ?? null,
     [coordinator]
@@ -278,11 +304,13 @@ export function useNoteAutosave({
     retry,
     resolveConflict,
     discardDraft,
-    canLeave: !snapshot.hasUnsavedChanges && snapshot.phase !== 'saving',
+    canLeave:
+      !snapshot.hasUnsavedChanges && snapshot.phase !== 'saving' && !attachmentQueue.hasUnresolved,
     canLeaveNow,
     holdQueuedWritesForNavigation,
     releaseQueuedWritesForNavigation,
     getNavigationSaveStateNow,
     persistedNoteIdNow,
+    attachments: attachmentQueue,
   };
 }

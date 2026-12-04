@@ -2,15 +2,22 @@ import { isAxiosError } from 'axios';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { RichTextEditor } from '@/components/rich-text/RichTextEditor';
 import { TagSelector } from '@/tag/TagSelector';
-import { useNoteDetail } from './queries';
+import {
+  useNoteAttachments as useNoteAttachmentList,
+  useNoteDetail,
+  useNoteUploadPolicy,
+} from './queries';
 import { parseNoteId } from './noteNavigation';
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import { NoteEditorNavigationGuard } from './NoteEditorNavigationGuard';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNoteAutosave } from './useNoteAutosave';
 import { useNoteModal } from './useNoteModal';
 import { useNoteLifecycle } from './NoteLifecycleProvider';
 import { NoteLifecycleActions } from './NoteLifecycleActions';
+import { NoteFilesSection } from './attachments/NoteFilesSection';
+import { Paperclip } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import type { NoteLifecycleOperation, NoteLifecycleTarget } from './types';
 import type { NoteDetail } from './types';
 import type { NoteDraft } from './noteDraft';
@@ -218,6 +225,7 @@ function ActiveNoteEditor({
   const [actionPending, setActionPending] = useState(false);
   const [lifecycleRetryError, setLifecycleRetryError] = useState<string | null>(null);
   const [localLifecycleNote, setLocalLifecycleNote] = useState(initialNote);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const {
     snapshot,
     edit,
@@ -234,6 +242,7 @@ function ActiveNoteEditor({
     releaseQueuedWritesForNavigation,
     getNavigationSaveStateNow,
     persistedNoteIdNow,
+    attachments,
   } = useNoteAutosave({
     ownerId,
     initialNote,
@@ -261,6 +270,14 @@ function ActiveNoteEditor({
     null
   );
   const lifecycleBusy = snapshot.lifecycleBusy || actionPending || lifecycleState.recoveryRequired;
+  const attachmentNoteId = persistedNoteIdNow() ?? lifecycleNote?.id ?? null;
+  const attachmentListQuery = useNoteAttachmentList(ownerId, attachmentNoteId);
+  const attachmentPolicyQuery = useNoteUploadPolicy(ownerId);
+  const filePickerDisabled =
+    lifecycleBusy ||
+    attachmentPolicyQuery.isPending ||
+    attachmentPolicyQuery.isError ||
+    !attachmentPolicyQuery.data?.data;
 
   useEffect(() => {
     const noteId = lifecycleNote?.id;
@@ -294,7 +311,13 @@ function ActiveNoteEditor({
     retryTarget?: NoteLifecycleTarget,
     isRetry = false
   ) {
-    if (!snapshot.persisted || lifecycleBusy) return;
+    if (
+      !snapshot.persisted ||
+      lifecycleBusy ||
+      snapshot.attachmentMutationBusy ||
+      snapshot.attachmentOutcomeUnknown
+    )
+      return;
     setLifecycleRetryError(null);
     setActionPending(true);
     let prepared = false;
@@ -364,6 +387,10 @@ function ActiveNoteEditor({
       flush={flush}
       retry={retry}
       discardDraft={discardDraft}
+      attachmentEntries={attachments.entries}
+      waitForAttachments={attachments.waitForIdle}
+      retryAttachments={attachments.retryAll}
+      abandonFailedAttachments={attachments.abandonFailed}
     >
       <article className="mx-auto w-full max-w-[808px] px-5 pb-16 pt-4 sm:px-8 sm:pt-6">
         <div className="sticky top-0 z-10 -mx-5 mb-8 flex min-h-12 items-center justify-between gap-4 border-b border-border/70 bg-background/95 px-5 py-2 backdrop-blur sm:-mx-8 sm:px-8">
@@ -385,6 +412,11 @@ function ActiveNoteEditor({
                 Retry
               </button>
             )}
+            {snapshot.requestIdError && (
+              <span role="alert" className="text-sm text-destructive">
+                {snapshot.requestIdError}
+              </span>
+            )}
             {snapshot.persisted && lifecycleNote && (
               <NoteLifecycleActions
                 target={{
@@ -399,7 +431,9 @@ function ActiveNoteEditor({
                   snapshot.phase === 'saving' ||
                   snapshot.phase === 'failed' ||
                   snapshot.phase === 'conflict' ||
-                  snapshot.outcomeUncertain
+                  snapshot.outcomeUncertain ||
+                  snapshot.attachmentMutationBusy ||
+                  snapshot.attachmentOutcomeUnknown
                 }
                 onExecute={runLifecycleAction}
                 onRetry={(operation, target) => runLifecycleAction(operation, target, true)}
@@ -497,8 +531,42 @@ function ActiveNoteEditor({
             ariaLabel="Note content"
             disabled={lifecycleBusy}
             externalReplacementKey={snapshot.replacementRevision}
+            toolbarEnd={
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Attach file"
+                title="Attach file"
+                disabled={filePickerDisabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip aria-hidden="true" />
+                File
+              </Button>
+            }
           />
         </div>
+
+        <NoteFilesSection
+          noteId={attachmentNoteId}
+          files={attachmentListQuery.data?.data.items ?? []}
+          filesLoading={attachmentNoteId !== null && attachmentListQuery.isPending}
+          filesError={attachmentListQuery.isError}
+          retryFiles={() => void attachmentListQuery.refetch()}
+          policy={attachmentPolicyQuery.data?.data ?? null}
+          policyLoading={attachmentPolicyQuery.isPending}
+          policyError={attachmentPolicyQuery.isError}
+          retryPolicy={() => void attachmentPolicyQuery.refetch()}
+          entries={attachments.entries}
+          inputRef={fileInputRef}
+          onFilesSelected={attachments.addFiles}
+          onRetry={attachments.retry}
+          onAbandon={attachments.abandon}
+          onRemove={attachments.remove}
+          disabled={lifecycleBusy}
+        />
 
         {conflictChoice && (
           <div className="fixed inset-0 z-30 grid place-items-center bg-black/30 p-4">

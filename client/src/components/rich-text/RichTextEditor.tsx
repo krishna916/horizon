@@ -1,5 +1,6 @@
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useEffect, useMemo, useRef } from 'react';
+import type { ReactNode } from 'react';
 import { RichTextToolbar } from './RichTextToolbar';
 import {
   normalizeRichTextDocument,
@@ -15,6 +16,7 @@ interface RichTextEditorProps {
   readonly ariaLabel: string;
   readonly id?: string;
   readonly externalReplacementKey?: number;
+  readonly toolbarEnd?: ReactNode;
 }
 
 export function RichTextEditor({
@@ -24,6 +26,7 @@ export function RichTextEditor({
   ariaLabel,
   id,
   externalReplacementKey,
+  toolbarEnd,
 }: RichTextEditorProps) {
   const onChangeRef = useRef(onChange);
   const lastEmittedDocument = useRef<string | null>(null);
@@ -86,7 +89,12 @@ export function RichTextEditor({
 
   return (
     <div className="rich-text-editor" data-testid="rich-text-editor">
-      <RichTextToolbar editor={editor} disabled={disabled} ariaLabel={ariaLabel} />
+      <RichTextToolbar
+        editor={editor}
+        disabled={disabled}
+        ariaLabel={ariaLabel}
+        toolbarEnd={toolbarEnd}
+      />
       <EditorContent editor={editor} />
     </div>
   );

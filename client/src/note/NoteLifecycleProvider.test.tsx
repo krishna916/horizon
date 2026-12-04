@@ -17,6 +17,7 @@ const summary: NoteSummary = {
   title: 'Planning',
   preview: null,
   tags: [],
+  attachmentCount: 0,
   version: 4,
   inbox: true,
   archivedAt: null,

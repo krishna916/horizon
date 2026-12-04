@@ -3,6 +3,7 @@ package com.krishnamurti.horizon.note.application;
 import com.krishnamurti.horizon.note.api.NoteRecoveryApi;
 import com.krishnamurti.horizon.note.api.NoteRecoverySnapshot;
 import com.krishnamurti.horizon.note.domain.Note;
+import com.krishnamurti.horizon.note.domain.NoteCreationIntent;
 import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -40,13 +41,22 @@ public class NoteCommandService implements NoteRecoveryApi {
 
     @Transactional
     public Note create(String title, Map<String, Object> content) {
-        return doCreate(title, content, List.of());
+        return doCreate(title, content, List.of(), NoteCreationIntent.NORMAL);
     }
 
     @Transactional
     public Note create(
             String title, Map<String, Object> content, java.util.List<NoteTagSelection> tags) {
-        return doCreate(title, content, tags);
+        return doCreate(title, content, tags, NoteCreationIntent.NORMAL);
+    }
+
+    @Transactional
+    public Note create(
+            String title,
+            Map<String, Object> content,
+            List<NoteTagSelection> tags,
+            NoteCreationIntent intent) {
+        return doCreate(title, content, tags, intent);
     }
 
     @Transactional
@@ -143,7 +153,11 @@ public class NoteCommandService implements NoteRecoveryApi {
         RESTORE_DELETED
     }
 
-    private Note doCreate(String title, Map<String, Object> content, List<NoteTagSelection> tags) {
+    private Note doCreate(
+            String title,
+            Map<String, Object> content,
+            List<NoteTagSelection> tags,
+            NoteCreationIntent intent) {
         Long userId =
                 currentUserProvider
                         .getCurrentUserId()
@@ -151,7 +165,7 @@ public class NoteCommandService implements NoteRecoveryApi {
                                 () ->
                                         new InsufficientAuthenticationException(
                                                 "User is not authenticated"));
-        Note note = noteRepository.saveAndFlush(Note.create(userId, title, content));
+        Note note = noteRepository.saveAndFlush(Note.create(userId, title, content, intent));
         if (!tags.isEmpty()) {
             noteTagAssignmentService.replace(userId, note.getId(), tags);
         }

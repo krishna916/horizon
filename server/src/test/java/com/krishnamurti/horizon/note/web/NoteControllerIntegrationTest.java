@@ -495,6 +495,58 @@ class NoteControllerIntegrationTest {
     }
 
     @Test
+    void explicitFileFirstCreateAcceptsEmptyContentStagesTagsAndFreezesTheRequest()
+            throws Exception {
+        String key = UUID.randomUUID().toString();
+        String body = "{\"creationIntent\":\"FILE_FIRST\",\"tags\":[{\"name\":\"Staged\"}]}";
+        MvcResult created =
+                mockMvc.perform(
+                                post("/api/v1/notes")
+                                        .cookie(ownerCookie)
+                                        .header("Idempotency-Key", key)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(body))
+                        .andExpect(status().isCreated())
+                        .andExpect(jsonPath("$.inbox").value(false))
+                        .andExpect(jsonPath("$.tags[0].name").value("Staged"))
+                        .andReturn();
+        Number id = JsonPath.read(created.getResponse().getContentAsString(), "$.id");
+        Note note =
+                noteRepository
+                        .findByIdAndUserIdAndDeletedAtIsNull(id.longValue(), ownerId)
+                        .orElseThrow();
+
+        assertThat(note.getTitle()).isNull();
+        assertThat(note.getContent()).isNull();
+        assertThat(note.isInbox()).isFalse();
+        createWithKey(key, body, 201);
+        createWithKey(
+                key, "{\"creationIntent\":\"FILE_FIRST\",\"tags\":[{\"name\":\"Changed\"}]}", 409);
+        assertThat(
+                        jdbcTemplate.queryForObject(
+                                "SELECT COUNT(*) FROM note WHERE user_id = ?", Long.class, ownerId))
+                .isEqualTo(1L);
+    }
+
+    @Test
+    void createRejectsNullAndUnsupportedCreationIntentValues() throws Exception {
+        mockMvc.perform(
+                        post("/api/v1/notes")
+                                .cookie(ownerCookie)
+                                .header("Idempotency-Key", UUID.randomUUID().toString())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"creationIntent\":null}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(
+                        post("/api/v1/notes")
+                                .cookie(ownerCookie)
+                                .header("Idempotency-Key", UUID.randomUUID().toString())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"creationIntent\":\"TEXT\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void rejectsInvalidCreatePayloadsReplayConflictsAndBrowseParameters() throws Exception {
         String key = UUID.randomUUID().toString();
         mockMvc.perform(

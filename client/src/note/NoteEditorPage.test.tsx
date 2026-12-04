@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
     replacementRevision: 0,
     hasUnsavedChanges: false,
     tagValidationError: null as string | null,
+    requestIdError: null as string | null,
     knownTags: [] as Array<{ id: number; name: string }>,
     persisted: null as { id: number; version: number } | null,
     writeInFlight: false,
@@ -48,6 +49,15 @@ const state = vi.hoisted(() => ({
   flush: vi.fn(),
   discardDraft: vi.fn(),
   canLeaveNow: vi.fn(() => true),
+  getNavigationSaveStateNow: vi.fn(() => ({
+    writeInFlight: false,
+    outcomeUncertain: false,
+    hasUnsavedChanges: false,
+    persistedNoteId: null,
+    attachmentMutationBusy: false,
+    attachmentOutcomeUnknown: false,
+    hasUnresolvedAttachments: false,
+  })),
   persistedNoteIdNow: vi.fn(() => null),
 }));
 
@@ -61,6 +71,18 @@ vi.mock('./queries', () => ({
     data: state.note ? { data: state.note } : undefined,
     refetch: vi.fn(),
   }),
+  useNoteAttachments: () => ({
+    isPending: false,
+    isError: false,
+    data: { data: { items: [] } },
+    refetch: vi.fn(),
+  }),
+  useNoteUploadPolicy: () => ({
+    isPending: false,
+    isError: false,
+    data: { data: { maxFileSizeBytes: 20_971_519, supportedFormats: ['PDF', 'PNG'] } },
+    refetch: vi.fn(),
+  }),
 }));
 vi.mock('./useNoteAutosave', () => ({
   useNoteAutosave: () => ({
@@ -72,10 +94,23 @@ vi.mock('./useNoteAutosave', () => ({
     discardDraft: state.discardDraft,
     canLeave: true,
     canLeaveNow: state.canLeaveNow,
+    holdQueuedWritesForNavigation: vi.fn(),
+    releaseQueuedWritesForNavigation: vi.fn(),
+    getNavigationSaveStateNow: state.getNavigationSaveStateNow,
     persistedNoteIdNow: state.persistedNoteIdNow,
     prepareLifecycleMutation: state.prepareLifecycleMutation,
     completeLifecycleMutation: state.completeLifecycleMutation,
     cancelLifecycleMutation: state.cancelLifecycleMutation,
+    attachments: {
+      entries: [],
+      addFiles: vi.fn(),
+      retry: vi.fn(),
+      abandon: vi.fn(),
+      remove: vi.fn(async () => true),
+      waitForIdle: vi.fn(async () => undefined),
+      retryAll: vi.fn(),
+      abandonFailed: vi.fn(),
+    },
   }),
 }));
 vi.mock('./NoteLifecycleProvider', () => ({
@@ -93,8 +128,18 @@ vi.mock('@tanstack/react-router', () => ({
   useBlocker: () => ({ status: 'idle', proceed: undefined, reset: undefined }),
 }));
 vi.mock('@/components/rich-text/RichTextEditor', () => ({
-  RichTextEditor: ({ ariaLabel, disabled }: { ariaLabel: string; disabled?: boolean }) => (
-    <div aria-label={ariaLabel} aria-disabled={disabled} />
+  RichTextEditor: ({
+    ariaLabel,
+    disabled,
+    toolbarEnd,
+  }: {
+    ariaLabel: string;
+    disabled?: boolean;
+    toolbarEnd?: import('react').ReactNode;
+  }) => (
+    <div aria-label={ariaLabel} aria-disabled={disabled}>
+      {toolbarEnd}
+    </div>
   ),
 }));
 vi.mock('@/tag/TagSelector', () => ({
@@ -132,6 +177,7 @@ const archivedNote: NoteDetail = {
   title: null,
   content,
   tags: [],
+  attachmentCount: 0,
   version: 2,
   inbox: false,
   archivedAt: '2026-11-08T10:00:00Z',
@@ -165,6 +211,7 @@ describe('NoteEditorPage', () => {
       replacementRevision: 0,
       hasUnsavedChanges: false,
       tagValidationError: null,
+      requestIdError: null,
       knownTags: [],
       persisted: null,
       writeInFlight: false,
@@ -192,8 +239,23 @@ describe('NoteEditorPage', () => {
     const title = screen.getByRole('textbox', { name: 'Note title' });
     expect(title).toHaveValue('');
     expect(title).toHaveAttribute('placeholder', 'Untitled note');
+    expect(screen.getByRole('button', { name: 'Attach file' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Files 0' })).toBeInTheDocument();
     expect(screen.getByLabelText('Note content')).toBeInTheDocument();
     expect(screen.getByText('Not saved yet')).toBeInTheDocument();
+  });
+
+  it('explains when secure random generation blocks creation of an idempotency key', () => {
+    state.snapshot = {
+      ...state.snapshot,
+      phase: 'failed',
+      requestIdError:
+        'Secure random generation is unavailable. Use a browser with crypto.getRandomValues support and try again.',
+    };
+
+    renderEditor();
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/secure random generation is unavailable/i);
   });
 
   it('places shared Tags after the title and stages changes in the note draft', () => {
@@ -283,6 +345,7 @@ describe('NoteEditorPage', () => {
       replacementRevision: 0,
       hasUnsavedChanges: true,
       tagValidationError: null,
+      requestIdError: null,
       knownTags: [],
       persisted: { id: 6, version: 2 },
       writeInFlight: false,
@@ -523,6 +586,7 @@ describe('NoteEditorPage', () => {
       replacementRevision: 0,
       hasUnsavedChanges: true,
       tagValidationError: null,
+      requestIdError: null,
       knownTags: [],
       persisted: { id: 6, version: 2 },
       writeInFlight: false,
