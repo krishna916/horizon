@@ -149,6 +149,78 @@ class NoteImageThumbnailServiceTest {
     }
 
     @Test
+    void rejectsUnsupportedFileFormatsBeforeReadingProviderContent() {
+        byte[] bytes = new byte[] {1, 2, 3};
+        FileMetadata pdfMetadata =
+                new FileMetadata(
+                        "source.pdf",
+                        "application/pdf",
+                        FileFormat.PDF,
+                        bytes.length,
+                        "0".repeat(64));
+        TrackingInputStream input = new TrackingInputStream(bytes);
+        FileContent source = new FileContent(pdfMetadata, input);
+
+        NoteImageThumbnailException failure =
+                assertThrows(
+                        NoteImageThumbnailException.class,
+                        () -> service.generate(() -> source, pdfMetadata));
+
+        assertEquals("UNAVAILABLE", failure.reason().name());
+        assertEquals(bytes.length, input.available(), "unsupported content must not be read");
+        assertTrue(input.closed.get());
+    }
+
+    @Test
+    void rejectsMetadataChangesBeforeReadingProviderContent() throws Exception {
+        byte[] bytes = png(8, 4, false);
+        TrackingInputStream input = new TrackingInputStream(bytes);
+        FileContent source = content(FileFormat.PNG, "source.png", bytes.length, input);
+        FileMetadata expected = metadata(FileFormat.PNG, bytes.length + 1L, "source.png");
+
+        NoteImageThumbnailException failure =
+                assertThrows(
+                        NoteImageThumbnailException.class,
+                        () -> service.generate(() -> source, expected));
+
+        assertEquals("UNAVAILABLE", failure.reason().name());
+        assertEquals(
+                bytes.length,
+                input.available(),
+                "changed metadata must be rejected before reading");
+        assertTrue(input.closed.get());
+    }
+
+    @Test
+    void rejectsEmptySourceMetadataBeforeReadingProviderContent() {
+        TrackingInputStream input = new TrackingInputStream(new byte[0]);
+        FileMetadata empty = metadata(FileFormat.PNG, 0, "empty.png");
+        FileContent source = new FileContent(empty, input);
+
+        NoteImageThumbnailException failure =
+                assertThrows(
+                        NoteImageThumbnailException.class,
+                        () -> service.generate(() -> source, empty));
+
+        assertEquals("UNAVAILABLE", failure.reason().name());
+        assertTrue(input.closed.get());
+    }
+
+    @Test
+    void rejectsSourceWhenSpooledByteCountDiffersFromMetadata() throws Exception {
+        byte[] bytes = png(8, 4, false);
+        TrackingInputStream input = new TrackingInputStream(bytes);
+        FileContent source = content(FileFormat.PNG, "short-source.png", bytes.length + 1L, input);
+
+        NoteImageThumbnailException failure =
+                assertThrows(NoteImageThumbnailException.class, () -> service.generate(source));
+
+        assertEquals("UNAVAILABLE", failure.reason().name());
+        assertEquals(0, input.available());
+        assertTrue(input.closed.get());
+    }
+
+    @Test
     void closesSourceStreamsAfterMalformedInputAndOutputLimitFailures() throws Exception {
         TrackingInputStream malformed = new TrackingInputStream(new byte[] {1, 2, 3, 4});
         assertThrows(
