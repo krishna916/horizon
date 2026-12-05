@@ -9,6 +9,7 @@ import com.krishnamurti.horizon.note.domain.NoteImageReferences;
 import com.krishnamurti.horizon.note.infrastructure.NoteFileRepository;
 import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.util.UUID;
@@ -25,6 +26,10 @@ public class NoteImageReadTransactions {
     private final NoteFileRepository noteFileRepository;
     private final EntityManager entityManager;
 
+    @SuppressFBWarnings(
+            value = "EI_EXPOSE_REP2",
+            justification =
+                    "The injected collaborators are private final Spring-managed dependencies.")
     public NoteImageReadTransactions(
             CurrentUserProvider currentUserProvider,
             NoteRepository noteRepository,

@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react';
+import { NoteImageThumbnail } from './images/NoteImageThumbnail';
+import { isSafeRichTextHref, type RichTextDocument } from '@/components/rich-text/richTextDocument';
 import {
-  isSafeRichTextHref,
-  isSupportedRichTextDocument,
-  normalizeRichTextDocument,
-  type RichTextDocument,
-} from '@/components/rich-text/richTextDocument';
+  isSupportedNoteRichTextDocument,
+  normalizeNoteRichTextDocument,
+} from './images/noteImageDocument';
 
 type RichTextNode = Record<string, unknown>;
 
@@ -28,13 +28,19 @@ function stableNodeKey(node: RichTextNode): string {
   return `${String(node.type)}-${(hash >>> 0).toString(36)}`;
 }
 
-function renderChildren(node: RichTextNode, interactiveLinks: boolean): ReactNode[] {
+interface NotePreviewRenderContext {
+  readonly interactiveLinks: boolean;
+  readonly noteId: number | null;
+  readonly imageOccurrence: { value: number };
+}
+
+function renderChildren(node: RichTextNode, context: NotePreviewRenderContext): ReactNode[] {
   const occurrences = new Map<string, number>();
   return nodeChildren(node).map((child) => {
     const baseKey = stableNodeKey(child);
     const occurrence = occurrences.get(baseKey) ?? 0;
     occurrences.set(baseKey, occurrence + 1);
-    return renderNode(child, `${baseKey}-${occurrence}`, interactiveLinks);
+    return renderNode(child, `${baseKey}-${occurrence}`, context);
   });
 }
 
@@ -75,19 +81,44 @@ function renderText(node: RichTextNode, interactiveLinks: boolean): ReactNode {
   return content;
 }
 
-function renderNode(node: RichTextNode, key: string, interactiveLinks: boolean): ReactNode {
-  const children = renderChildren(node, interactiveLinks);
+function renderNode(node: RichTextNode, key: string, context: NotePreviewRenderContext): ReactNode {
+  const children = renderChildren(node, context);
   const attrs = isNode(node.attrs) ? node.attrs : {};
 
   switch (node.type) {
     case 'doc':
       return <div key={key}>{children}</div>;
     case 'text':
-      return <span key={key}>{renderText(node, interactiveLinks)}</span>;
+      return <span key={key}>{renderText(node, context.interactiveLinks)}</span>;
     case 'hardBreak':
       return <br key={key} />;
     case 'horizontalRule':
       return <hr key={key} />;
+    case 'image': {
+      const occurrence = context.imageOccurrence.value++;
+      const fileId = typeof attrs.fileId === 'string' ? attrs.fileId : '';
+      const alt = typeof attrs.alt === 'string' ? attrs.alt : '';
+      if (context.noteId === null || !fileId)
+        return (
+          <span
+            key={key}
+            role="img"
+            aria-label={alt || 'Inline image'}
+            className="my-2 grid min-h-24 place-items-center rounded border border-border bg-muted/30 text-xs text-muted-foreground"
+          >
+            Inline image
+          </span>
+        );
+      return (
+        <NoteImageThumbnail
+          key={key}
+          noteId={context.noteId}
+          fileId={fileId}
+          alt={alt}
+          eligible={occurrence < 2}
+        />
+      );
+    }
     case 'paragraph':
       return <p key={key}>{children}</p>;
     case 'heading': {
@@ -140,28 +171,34 @@ function renderNode(node: RichTextNode, key: string, interactiveLinks: boolean):
 export function NotePreview({
   document,
   interactiveLinks = true,
+  noteImages,
 }: {
   readonly document: RichTextDocument | null;
   readonly interactiveLinks?: boolean;
+  readonly noteImages?: { readonly noteId: number };
 }) {
   if (document === null) return null;
-  if (!isSupportedRichTextDocument(document)) {
+  if (!isSupportedNoteRichTextDocument(document)) {
     return <output aria-live="polite">This preview can’t be displayed.</output>;
   }
 
-  const normalized = normalizeRichTextDocument(document);
+  const normalized = normalizeNoteRichTextDocument(document);
   if (normalized === null) return null;
 
   return (
     <div className="note-preview">
-      {renderNode(normalized, stableNodeKey(normalized), interactiveLinks)}
+      {renderNode(normalized, stableNodeKey(normalized), {
+        interactiveLinks,
+        noteId: noteImages?.noteId ?? null,
+        imageOccurrence: { value: 0 },
+      })}
     </div>
   );
 }
 
 export function noteListExcerpt(document: RichTextDocument | null): string {
-  if (document === null || !isSupportedRichTextDocument(document)) return '';
-  const normalized = normalizeRichTextDocument(document);
+  if (document === null || !isSupportedNoteRichTextDocument(document)) return '';
+  const normalized = normalizeNoteRichTextDocument(document);
   if (normalized === null) return '';
 
   const blocks: string[] = [];

@@ -242,7 +242,7 @@ describe('NoteEditorNavigationGuard', () => {
     expect(discardDraft).not.toHaveBeenCalled();
     expect(blockerState.proceed).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(
-      /save or attachment request is in progress or uncertain/i
+      /save, file, or image request is in progress or uncertain/i
     );
   });
 
@@ -300,7 +300,7 @@ describe('NoteEditorNavigationGuard', () => {
       expect(discardDraft).not.toHaveBeenCalled();
       expect(blockerState.proceed).not.toHaveBeenCalled();
       expect(screen.getByRole('alert')).toHaveTextContent(
-        /save or attachment request is in progress or uncertain/i
+        /save, file, or image request is in progress or uncertain/i
       );
     }
   );

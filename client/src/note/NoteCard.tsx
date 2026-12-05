@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { Paperclip } from 'lucide-react';
+import { Image as ImageIcon, Paperclip } from 'lucide-react';
 import type { NoteSummary } from './types';
 import { NotePreview } from './notePreview';
 import { sortNoteTags } from './noteTagDisplay';
@@ -33,7 +33,11 @@ export function NoteCard({ note }: { readonly note: NoteSummary }) {
             {titleFor(note)}
           </h2>
           <div className="mt-3 max-h-[240px] min-h-0 overflow-hidden [mask-image:linear-gradient(to_bottom,black_82%,transparent)] min-[601px]:max-h-[265px]">
-            <NotePreview document={note.preview} interactiveLinks={false} />
+            <NotePreview
+              document={note.preview}
+              interactiveLinks={false}
+              noteImages={{ noteId: note.id }}
+            />
           </div>
           <div className="mt-4 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5" aria-label="Note Tags">
@@ -56,6 +60,15 @@ export function NoteCard({ note }: { readonly note: NoteSummary }) {
               >
                 <Paperclip aria-hidden="true" className="size-3.5" />
                 {note.attachmentCount}
+              </span>
+            )}
+            {note.imageCount > 0 && (
+              <span
+                aria-label={`${note.imageCount} inline images`}
+                className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+              >
+                <ImageIcon aria-hidden="true" className="size-3.5" />
+                {note.imageCount}
               </span>
             )}
             <time

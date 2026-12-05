@@ -106,6 +106,21 @@ async function installNotesApi(page: Page, initialOwner = 1, archivedCount = 3) 
     });
   });
 
+  await page.route('**/api/v1/notes/files/policy', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ maxFileSizeBytes: 20_971_519, supportedFormats: ['PDF'] }),
+    })
+  );
+  await page.route('**/api/v1/notes/*/files', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ items: [] }),
+    })
+  );
+
   // Match the collection endpoint before the item endpoint. The collection path is exact.
   await page.route(/\/api\/v1\/notes(?:\?.*)?$/, async (route) => {
     if (route.request().method() === 'POST') {

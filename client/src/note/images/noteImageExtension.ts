@@ -1,5 +1,7 @@
 import { Node, mergeAttributes } from '@tiptap/core';
 import { ReactNodeViewRenderer } from '@tiptap/react';
+import type { NodeViewProps } from '@tiptap/react';
+import { createElement } from 'react';
 import { Plugin } from '@tiptap/pm/state';
 import { Slice } from '@tiptap/pm/model';
 import type { EditorState } from '@tiptap/pm/state';
@@ -19,11 +21,23 @@ export interface NoteImageEditorContext {
     position: number,
     adapter: NoteImageEditorAdapter
   ) => void;
+  readonly onEditorReady?: (adapter: NoteImageEditorAdapter) => void;
+}
+
+export interface NoteImageResourceContext {
+  readonly ownerId: number | null;
+  readonly noteId: string | null;
+}
+
+export interface NoteImageResourceContextSource {
+  readonly getSnapshot: () => NoteImageResourceContext;
+  readonly subscribe: (listener: () => void) => () => void;
 }
 
 export interface NoteImageExtensionOptions {
   readonly mechanics: NoteImageMechanics;
   readonly getContext: () => NoteImageEditorContext;
+  readonly resourceContextSource?: NoteImageResourceContextSource;
 }
 
 export const NoteImage = Node.create<NoteImageExtensionOptions>({
@@ -63,8 +77,22 @@ export const NoteImage = Node.create<NoteImageExtensionOptions>({
     ];
   },
 
+  onCreate() {
+    this.options
+      .getContext()
+      .onEditorReady?.(createNoteImageEditorAdapter(this.editor, this.options.mechanics));
+  },
+
   addNodeView() {
-    return ReactNodeViewRenderer(NoteImageNodeView);
+    const getContext = this.options.getContext;
+    const resourceContextSource = this.options.resourceContextSource;
+    return ReactNodeViewRenderer((props: NodeViewProps) =>
+      createElement(NoteImageNodeView, {
+        ...props,
+        resourceContext: getContext(),
+        resourceContextSource,
+      })
+    );
   },
 
   addProseMirrorPlugins() {

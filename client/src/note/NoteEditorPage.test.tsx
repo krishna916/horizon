@@ -111,6 +111,23 @@ vi.mock('./useNoteAutosave', () => ({
       retryAll: vi.fn(),
       abandonFailed: vi.fn(),
     },
+    images: {
+      entries: [],
+      noteImages: {
+        ownerId: 12,
+        noteId: null,
+        onImageFiles: vi.fn(),
+        onConfirmRemoval: vi.fn(async () => undefined),
+        onEditorReady: vi.fn(),
+      },
+      waitForIdle: vi.fn(async () => undefined),
+      retryAll: vi.fn(),
+      abandonFailed: vi.fn(),
+      retry: vi.fn(),
+      cancel: vi.fn(),
+      reselect: vi.fn(),
+      reselectFile: vi.fn(),
+    },
   }),
 }));
 vi.mock('./NoteLifecycleProvider', () => ({

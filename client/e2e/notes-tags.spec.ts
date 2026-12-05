@@ -5,6 +5,23 @@ const timestamps = {
   updatedAt: '2026-11-10T10:00:00Z',
 };
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/v1/notes/files/policy', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ maxFileSizeBytes: 20_971_519, supportedFormats: ['PDF'] }),
+    })
+  );
+  await page.route('**/api/v1/notes/*/files', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ items: [] }),
+    })
+  );
+});
+
 async function installEmptyNotesApi(page: Page) {
   const requests: Array<{ method: string; body: Record<string, unknown> }> = [];
   let created: Record<string, unknown> | null = null;

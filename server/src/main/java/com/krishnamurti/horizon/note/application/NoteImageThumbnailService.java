@@ -9,6 +9,7 @@ import java.awt.RenderingHints;
 import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.DataInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -21,6 +22,7 @@ import java.util.Iterator;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
+import java.util.function.Supplier;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReadParam;
@@ -35,7 +37,7 @@ import org.springframework.stereotype.Component;
 /** Generates bounded, ephemeral PNG previews from authorized Note image content. */
 @Component
 public final class NoteImageThumbnailService {
-    private static final long MAX_SOURCE_BYTES = 100L * 1024 * 1024;
+    static final long MAX_SOURCE_BYTES = 100L * 1024 * 1024;
     private static final long MAX_SOURCE_PIXELS = 16_000_000;
     private static final int MAX_SOURCE_DIMENSION = 8_192;
     private static final int MAX_THUMBNAIL_WIDTH = 480;
@@ -57,32 +59,72 @@ public final class NoteImageThumbnailService {
     }
 
     public byte[] generate(FileContent source) {
-        if (source == null) throw unavailable("Image content is unavailable");
-        FileMetadata metadata = source.metadata();
-        try (source) {
-            if (!isSupported(metadata.validatedFormat())
-                    || metadata.sizeBytes() <= 0
-                    || metadata.sizeBytes() > MAX_SOURCE_BYTES) {
-                throw unavailable("Image content is unavailable");
-            }
-            if (!generationSlots.tryAcquire()) {
-                throw new NoteImageThumbnailException(
-                        NoteImageThumbnailException.Reason.SATURATED,
-                        "Image thumbnail processing is temporarily unavailable");
-            }
-            try {
-                return generateBounded(source.stream(), metadata);
-            } finally {
-                generationSlots.release();
+        return generate(() -> source, null);
+    }
+
+    /** Acquires a bounded generation slot before opening provider content. */
+    public byte[] generate(Supplier<FileContent> sourceSupplier, FileMetadata expectedMetadata) {
+        if (sourceSupplier == null) throw unavailable("Image content is unavailable");
+        if (!generationSlots.tryAcquire()) {
+            throw new NoteImageThumbnailException(
+                    NoteImageThumbnailException.Reason.SATURATED,
+                    "Image thumbnail processing is temporarily unavailable");
+        }
+        try {
+            FileContent source = sourceSupplier.get();
+            if (source == null) throw unavailable("Image content is unavailable");
+            try (source) {
+                FileMetadata metadata = source.metadata();
+                if ((expectedMetadata != null && !expectedMetadata.equals(metadata))
+                        || !isSupported(metadata.validatedFormat())
+                        || metadata.sizeBytes() <= 0
+                        || metadata.sizeBytes() > MAX_SOURCE_BYTES) {
+                    throw unavailable("Image content is unavailable");
+                }
+                return generateBounded(storageReadStream(source.stream()), metadata);
             }
         } catch (NoteImageThumbnailException failure) {
+            throw failure;
+        } catch (com.krishnamurti.horizon.file.api.FileOperationException failure) {
             throw failure;
         } catch (IOException | RuntimeException failure) {
             throw new NoteImageThumbnailException(
                     NoteImageThumbnailException.Reason.UNAVAILABLE,
                     "Image thumbnail is unavailable",
                     failure);
+        } finally {
+            generationSlots.release();
         }
+    }
+
+    private static InputStream storageReadStream(InputStream source) {
+        return new FilterInputStream(source) {
+            @Override
+            public int read() throws IOException {
+                try {
+                    return super.read();
+                } catch (IOException failure) {
+                    throw storageUnavailable(failure);
+                }
+            }
+
+            @Override
+            public int read(byte[] bytes, int offset, int length) throws IOException {
+                try {
+                    return super.read(bytes, offset, length);
+                } catch (IOException failure) {
+                    throw storageUnavailable(failure);
+                }
+            }
+        };
+    }
+
+    private static com.krishnamurti.horizon.file.api.FileOperationException storageUnavailable(
+            IOException cause) {
+        return new com.krishnamurti.horizon.file.api.FileOperationException(
+                com.krishnamurti.horizon.file.api.FileOperationException.Reason.STORAGE_UNAVAILABLE,
+                "Image storage is temporarily unavailable",
+                cause);
     }
 
     private byte[] generateBounded(InputStream input, FileMetadata metadata) throws IOException {

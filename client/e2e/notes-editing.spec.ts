@@ -9,6 +9,23 @@ function document(text: string) {
   return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] };
 }
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/v1/notes/files/policy', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ maxFileSizeBytes: 20_971_519, supportedFormats: ['PDF'] }),
+    })
+  );
+  await page.route('**/api/v1/notes/*/files', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ items: [] }),
+    })
+  );
+});
+
 test('creates a title-only note from the full-page editor and replaces the route in place', async ({
   page,
 }) => {

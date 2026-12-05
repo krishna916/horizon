@@ -3,6 +3,7 @@ package com.krishnamurti.horizon.note.application;
 import com.krishnamurti.horizon.note.domain.NoteContentPolicy;
 import com.krishnamurti.horizon.note.domain.NoteImageReferences;
 import com.krishnamurti.horizon.note.infrastructure.NoteFileRepository;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -15,6 +16,10 @@ public class NoteImageReferencePolicy {
 
     private final NoteFileRepository noteFileRepository;
 
+    @SuppressFBWarnings(
+            value = "EI_EXPOSE_REP2",
+            justification =
+                    "The injected collaborator is a private final Spring-managed dependency.")
     public NoteImageReferencePolicy(NoteFileRepository noteFileRepository) {
         this.noteFileRepository = noteFileRepository;
     }

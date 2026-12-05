@@ -1,5 +1,5 @@
 import { EditorContent, useEditor } from '@tiptap/react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ReactNode } from 'react';
 import { RichTextToolbar } from './RichTextToolbar';
 import {
@@ -16,8 +16,12 @@ import {
   createNoteImageEditorAdapter,
   createNoteImageMechanics,
 } from '@/note/images/noteImageMechanics';
-import type { NoteImageRemovalCandidate, NoteImageMechanics } from '@/note/images/noteImageMechanics';
-import type { NoteImageEditorContext } from '@/note/images/noteImageExtension';
+import type { NoteImageRemovalCandidate } from '@/note/images/noteImageMechanics';
+import type {
+  NoteImageEditorContext,
+  NoteImageResourceContext,
+  NoteImageResourceContextSource,
+} from '@/note/images/noteImageExtension';
 import { NoteImageRemovalDialog } from '@/note/images/NoteImageRemovalDialog';
 
 interface RichTextEditorProps {
@@ -30,8 +34,51 @@ interface RichTextEditorProps {
   readonly toolbarEnd?: ReactNode;
   readonly noteImages?: NoteImageEditorContext & {
     readonly onConfirmRemoval?: (
-      candidate: NoteImageRemovalCandidate
+      candidate: NoteImageRemovalCandidate,
+      adapter: ReturnType<typeof createNoteImageEditorAdapter>
     ) => Promise<RichTextDocument | null | undefined>;
+  };
+}
+
+type NoteImagesContext = RichTextEditorProps['noteImages'];
+
+interface NoteImagesContextBridge extends NoteImageResourceContextSource {
+  get: () => NoteImagesContext;
+  isEnabled: () => boolean;
+  update: (context: NoteImagesContext, enabled: boolean) => void;
+}
+
+function createNoteImagesContextBridge(initial: NoteImagesContext): NoteImagesContextBridge {
+  let context = initial;
+  let enabled = initial !== undefined;
+  let resourceContext: NoteImageResourceContext = {
+    ownerId: initial?.ownerId ?? null,
+    noteId: initial?.noteId ?? null,
+  };
+  const listeners = new Set<() => void>();
+  return {
+    get: () => context,
+    getSnapshot: () => resourceContext,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    isEnabled: () => enabled,
+    update: (nextContext, nextEnabled) => {
+      context = nextContext;
+      enabled = nextEnabled;
+      const nextResourceContext = {
+        ownerId: nextContext?.ownerId ?? null,
+        noteId: nextContext?.noteId ?? null,
+      };
+      if (
+        resourceContext.ownerId !== nextResourceContext.ownerId ||
+        resourceContext.noteId !== nextResourceContext.noteId
+      ) {
+        resourceContext = nextResourceContext;
+        for (const listener of listeners) listener();
+      }
+    },
   };
 }
 
@@ -46,32 +93,34 @@ export function RichTextEditor({
   noteImages,
 }: RichTextEditorProps) {
   const noteImagesEnabled = noteImages !== undefined;
-  const noteImagesRef = useRef(noteImages);
-  noteImagesRef.current = noteImages;
-  const noteImagesEnabledRef = useRef(noteImagesEnabled);
-  noteImagesEnabledRef.current = noteImagesEnabled;
+  const [noteImagesBridge] = useState(() => createNoteImagesContextBridge(noteImages));
   const [removalCandidate, setRemovalCandidate] = useState<NoteImageRemovalCandidate | null>(null);
   const [removalBusy, setRemovalBusy] = useState(false);
   const [removalError, setRemovalError] = useState<string | null>(null);
   const [removalIsStale, setRemovalIsStale] = useState(false);
   const imageInputRef = useRef<HTMLInputElement>(null);
-  const mechanicsRef = useRef<NoteImageMechanics | null>(null);
   const onChangeRef = useRef(onChange);
   const lastEmittedDocument = useRef<string | null>(null);
   const replacementKey = useRef(externalReplacementKey);
-  const extensions = useMemo(() => {
-    if (!noteImagesEnabled) return getRichTextExtensions();
+  useLayoutEffect(() => {
+    noteImagesBridge.update(noteImages, noteImagesEnabled);
+  }, [noteImages, noteImagesBridge, noteImagesEnabled]);
+  const editorConfiguration = useMemo(() => {
+    if (!noteImagesEnabled) return { extensions: getRichTextExtensions(), mechanics: null };
     const mechanics = createNoteImageMechanics({ onRemovalRequested: setRemovalCandidate });
-    mechanicsRef.current = mechanics;
-    return getRichTextExtensions({
-      noteImages: {
-        mechanics,
-        getContext: () => noteImagesRef.current ?? { ownerId: null, noteId: null },
-      },
-    });
-  }, [noteImagesEnabled]);
+    return {
+      extensions: getRichTextExtensions({
+        noteImages: {
+          mechanics,
+          getContext: () => noteImagesBridge.get() ?? { ownerId: null, noteId: null },
+          resourceContextSource: noteImagesBridge,
+        },
+      }),
+      mechanics,
+    };
+  }, [noteImagesBridge, noteImagesEnabled]);
   const editor = useEditor({
-    extensions,
+    extensions: editorConfiguration.extensions,
     content: documentForMode(value, noteImagesEnabled),
     editable: !disabled,
     immediatelyRender: false,
@@ -85,7 +134,7 @@ export function RichTextEditor({
     onUpdate: ({ editor: currentEditor }) => {
       if (!currentEditor.isInitialized) return;
       const document = currentEditor.getJSON() as RichTextDocument;
-      const next = noteImagesEnabledRef.current
+      const next = noteImagesBridge.isEnabled()
         ? normalizeNoteRichTextDocument(document)
         : normalizeRichTextDocument(document);
       lastEmittedDocument.current = JSON.stringify(next);
@@ -126,24 +175,24 @@ export function RichTextEditor({
 
   async function confirmImageRemoval() {
     const candidate = removalCandidate;
-    const callback = noteImagesRef.current?.onConfirmRemoval;
-    if (!candidate || !callback || !mechanicsRef.current) return;
+    const callback = noteImagesBridge.get()?.onConfirmRemoval;
+    const mechanics = editorConfiguration.mechanics;
+    if (!candidate || !callback || !mechanics) return;
     setRemovalBusy(true);
     setRemovalError(null);
     try {
-      const committedDocument = await callback(candidate);
+      const adapter = createNoteImageEditorAdapter(editor!, mechanics);
+      const committedDocument = await callback(candidate, adapter);
       if (committedDocument === undefined) return;
-      const result = mechanicsRef.current.applyConfirmedDocument(
-        editor!,
-        candidate,
-        committedDocument
-      );
+      const result = mechanics.applyConfirmedDocument(editor!, candidate, committedDocument);
       if (result === 'applied') {
         setRemovalCandidate(null);
         setRemovalIsStale(false);
       } else if (result === 'stale') {
         setRemovalIsStale(true);
-        setRemovalError('No image was removed. Review the current note and select the image again.');
+        setRemovalError(
+          'No image was removed. Review the current note and select the image again.'
+        );
       } else {
         setRemovalError('The server response did not match the confirmed image change.');
       }
@@ -155,7 +204,7 @@ export function RichTextEditor({
   }
 
   function cancelImageRemoval() {
-    if (removalCandidate) mechanicsRef.current?.dismissRemovalRequest(removalCandidate.id);
+    if (removalCandidate) editorConfiguration.mechanics?.dismissRemovalRequest(removalCandidate.id);
     setRemovalCandidate(null);
     setRemovalError(null);
     setRemovalIsStale(false);
@@ -169,14 +218,11 @@ export function RichTextEditor({
     const files = Array.from(event.currentTarget.files ?? []).filter((file) =>
       file.type.startsWith('image/')
     );
-    const context = noteImagesRef.current;
+    const context = noteImagesBridge.get();
+    const mechanics = editorConfiguration.mechanics;
     const position = editor?.state.selection.from ?? 0;
-    if (files.length > 0 && editor && mechanicsRef.current) {
-      context?.onImageFiles?.(
-        files,
-        position,
-        createNoteImageEditorAdapter(editor, mechanicsRef.current)
-      );
+    if (files.length > 0 && editor && mechanics) {
+      context?.onImageFiles?.(files, position, createNoteImageEditorAdapter(editor, mechanics));
     }
     event.currentTarget.value = '';
   }
@@ -212,7 +258,7 @@ export function RichTextEditor({
         busy={removalBusy}
         error={removalError}
         stale={removalIsStale}
-        canConfirm={noteImagesRef.current?.onConfirmRemoval !== undefined}
+        canConfirm={noteImages?.onConfirmRemoval !== undefined}
         onConfirm={() => void confirmImageRemoval()}
         onCancel={cancelImageRemoval}
       />

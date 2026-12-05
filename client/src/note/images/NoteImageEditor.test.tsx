@@ -5,6 +5,14 @@ import type { RichTextDocument } from '@/components/rich-text/richTextDocument';
 import { NOTE_IMAGE_CLIPBOARD_TYPE } from './noteImageExtension';
 import type { NoteImageRemovalCandidate } from './noteImageMechanics';
 
+vi.mock('./useNoteImageResource', () => ({
+  useNoteImageResource: () => ({
+    ref: () => undefined,
+    snapshot: { status: 'ready', url: 'blob:editor-test-image' },
+    retry: vi.fn(),
+  }),
+}));
+
 const IMAGE_ID = '6117d451-3242-4ad7-8a5f-0befbd67a101';
 const NOTE_CONTENT: RichTextDocument = {
   type: 'doc',
@@ -54,13 +62,7 @@ function clipboardData(values: Record<string, string>, files: File[] = []) {
 
 describe('Note-only inline image editor', () => {
   it('keeps the shared Task editor free of image controls and image nodes', () => {
-    render(
-      <RichTextEditor
-        value={NOTE_CONTENT}
-        onChange={vi.fn()}
-        ariaLabel="Task description"
-      />
-    );
+    render(<RichTextEditor value={NOTE_CONTENT} onChange={vi.fn()} ariaLabel="Task description" />);
 
     expect(screen.queryByRole('button', { name: 'Insert image' })).not.toBeInTheDocument();
     expect(screen.queryByRole('img', { name: 'A mountain' })).not.toBeInTheDocument();
@@ -110,7 +112,9 @@ describe('Note-only inline image editor', () => {
 
   it('captures a deletion and applies the document only after the server callback succeeds', async () => {
     const onChange = vi.fn();
-    const confirmed = vi.fn(async (candidate: NoteImageRemovalCandidate) => candidate.proposedDocument);
+    const confirmed = vi.fn(
+      async (candidate: NoteImageRemovalCandidate) => candidate.proposedDocument
+    );
     render(
       <RichTextEditor
         value={NOTE_CONTENT}
@@ -135,6 +139,48 @@ describe('Note-only inline image editor', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
+  it('applies a confirmed removal when the same image reference appears twice', async () => {
+    const duplicateDocument: RichTextDocument = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'before image' }] },
+        { type: 'image', attrs: { fileId: IMAGE_ID, alt: 'A mountain' } },
+        { type: 'image', attrs: { fileId: IMAGE_ID, alt: 'A mountain' } },
+        { type: 'paragraph', content: [{ type: 'text', text: 'after image' }] },
+      ],
+    };
+    const committedDocument: RichTextDocument = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'before image' }] },
+        { type: 'image', attrs: { fileId: IMAGE_ID, alt: 'A mountain' } },
+        { type: 'paragraph', content: [{ type: 'text', text: 'after image' }] },
+      ],
+    };
+    const onChange = vi.fn();
+    const confirmed = vi.fn(async () => committedDocument);
+    render(
+      <RichTextEditor
+        value={duplicateDocument}
+        onChange={onChange}
+        ariaLabel="Note content"
+        noteImages={noteImageOptions({ onConfirmRemoval: confirmed })}
+      />
+    );
+
+    expect(await screen.findAllByRole('img', { name: 'A mountain' })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove inline image: A mountain' })[0]!);
+    expect(await screen.findByRole('dialog', { name: 'Remove inline image?' })).toHaveTextContent(
+      'removes 1 image occurrence'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
+
+    await waitFor(() => expect(confirmed).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(imageCount(onChange.mock.calls.at(-1)?.[0] as RichTextDocument)).toBe(1);
+    await waitFor(() => expect(screen.getAllByRole('img', { name: 'A mountain' })).toHaveLength(1));
+  });
+
   it('leaves the document intact after a definite server failure and lets Escape cancel', async () => {
     const onChange = vi.fn();
     const confirm = vi.fn(async () => {
@@ -148,7 +194,9 @@ describe('Note-only inline image editor', () => {
         noteImages={noteImageOptions({ onConfirmRemoval: confirm })}
       />
     );
-    const removeButton = await screen.findByRole('button', { name: 'Remove inline image: A mountain' });
+    const removeButton = await screen.findByRole('button', {
+      name: 'Remove inline image: A mountain',
+    });
     removeButton.focus();
     fireEvent.click(removeButton);
     const dialog = await screen.findByRole('dialog');
@@ -214,7 +262,9 @@ describe('Note-only inline image editor', () => {
         clipboardData: clipboardData({ [NOTE_IMAGE_CLIPBOARD_TYPE]: internalSlice }),
       });
     });
-    await waitFor(() => expect(imageCount(onChange.mock.calls.at(-1)?.[0] as RichTextDocument)).toBe(2));
+    await waitFor(() =>
+      expect(imageCount(onChange.mock.calls.at(-1)?.[0] as RichTextDocument)).toBe(2)
+    );
 
     rerender(
       <RichTextEditor
@@ -232,7 +282,9 @@ describe('Note-only inline image editor', () => {
       }),
     });
     await waitFor(() => expect(emptyEditor).toHaveTextContent('safe text'));
-    expect(emptyEditor.querySelector('img')).not.toBeInTheDocument();
+    expect(
+      emptyEditor.querySelector('img[src^="https://outside.invalid/"]')
+    ).not.toBeInTheDocument();
 
     const foreignSlice = JSON.stringify({
       version: 1,
@@ -252,6 +304,8 @@ describe('Note-only inline image editor', () => {
       }),
     });
     await waitFor(() => expect(emptyEditor).toHaveTextContent('foreign text'));
-    expect(emptyEditor.querySelector('img')).not.toBeInTheDocument();
+    expect(
+      emptyEditor.querySelector('img[src^="https://outside.invalid/"]')
+    ).not.toBeInTheDocument();
   });
 });

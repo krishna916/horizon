@@ -102,8 +102,35 @@ async function installApi(page: Page) {
   await page.route('**/api/v1/notes/**', async (route: Route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
-    const id = Number(path.split('/')[4]);
     const method = route.request().method();
+    if (path === '/api/v1/notes/files/policy' && method === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ maxFileSizeBytes: 20_971_519, supportedFormats: ['PDF'] }),
+      });
+      return;
+    }
+    if (path === '/api/v1/notes/images/policy' && method === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          maxFileSizeBytes: 20_971_519,
+          supportedFormats: ['JPEG', 'PNG', 'WEBP', 'GIF'],
+        }),
+      });
+      return;
+    }
+    if (/^\/api\/v1\/notes\/\d+\/files$/.test(path) && method === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ items: [] }),
+      });
+      return;
+    }
+    const id = Number(path.split('/')[4]);
     const current = notes.get(id);
     if (!current || (current.deletedAt && !path.endsWith('/restore-deleted'))) {
       await route.fulfill({ status: 404, contentType: 'application/problem+json', body: '{}' });

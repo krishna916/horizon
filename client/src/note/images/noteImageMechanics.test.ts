@@ -165,8 +165,9 @@ describe('note image editor mechanics', () => {
       });
       expect(Object.isFrozen(requests[0])).toBe(true);
       expect(Object.isFrozen(requests[0]?.affectedImages)).toBe(true);
-      expect(mechanics.applyConfirmedDocument(editor, requests[0]!, requests[0]!.proposedDocument))
-        .toBe('applied');
+      expect(
+        mechanics.applyConfirmedDocument(editor, requests[0]!, requests[0]!.proposedDocument)
+      ).toBe('applied');
       expect(editor.state.doc.childCount).toBe(2);
       expect(mechanics.placeholdersAt(editor)).toEqual([
         { id: 'before-image', position: 2, order: 0 },
@@ -332,7 +333,9 @@ describe('note image editor mechanics', () => {
     try {
       const second = editor.state.doc.child(1);
       const first = editor.state.doc.child(0);
-      editor.view.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, [second, first]));
+      editor.view.dispatch(
+        editor.state.tr.replaceWith(0, editor.state.doc.content.size, [second, first])
+      );
       expect(editor.state.doc.child(0).attrs.fileId).toBe(SECOND);
       expect(editor.state.doc.child(1).attrs.fileId).toBe(FIRST);
       editor.view.dispatch(editor.state.tr.insert(0, first.copy()));

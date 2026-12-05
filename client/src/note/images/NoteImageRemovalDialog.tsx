@@ -25,13 +25,17 @@ export function NoteImageRemovalDialog({
 
   useEffect(() => {
     if (!candidate) return;
-    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    previousFocus.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     cancelButton.current?.focus();
     return () => previousFocus.current?.focus();
   }, [candidate]);
 
   if (!candidate) return null;
-  const count = candidate.affectedImages.reduce((total, item) => total + item.removedOccurrences, 0);
+  const count = candidate.affectedImages.reduce(
+    (total, item) => total + item.removedOccurrences,
+    0
+  );
 
   return (
     <div className="fixed inset-0 z-40 grid place-items-center bg-black/30 p-4">
@@ -49,7 +53,10 @@ export function NoteImageRemovalDialog({
           if (event.key === 'Tab') {
             event.preventDefault();
             if (event.shiftKey) cancelButton.current?.focus();
-            else event.currentTarget.querySelector<HTMLButtonElement>('[data-confirm-removal]')?.focus();
+            else
+              event.currentTarget
+                .querySelector<HTMLButtonElement>('[data-confirm-removal]')
+                ?.focus();
           }
         }}
         className="m-0 w-full max-w-md rounded-lg border border-border bg-background p-6 text-foreground"
@@ -62,7 +69,11 @@ export function NoteImageRemovalDialog({
             ? 'The note changed before this removal could be saved. Cancel and select the image again.'
             : `This change removes ${count} image ${count === 1 ? 'occurrence' : 'occurrences'} from the saved note.`}
         </p>
-        {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+        {error && (
+          <p role="alert" className="mt-3 text-sm text-destructive">
+            {error}
+          </p>
+        )}
         <div className="mt-5 flex justify-end gap-2">
           <button
             ref={cancelButton}

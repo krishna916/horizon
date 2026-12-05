@@ -13,6 +13,8 @@ import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import type { CreateNoteRequest } from './types';
 import type { NoteDraft } from './noteDraft';
 import type { FrozenNoteUpdate } from './NoteSaveCoordinator';
+import { cloneNoteImageRecoveryState } from './images/noteImageRecovery';
+import type { NoteImageRecoveryState } from './images/noteImageRecovery';
 
 export interface NoteDraftRecoveryEntry {
   ownerId: number;
@@ -21,6 +23,7 @@ export interface NoteDraftRecoveryEntry {
   persistedVersion?: { id: number; version: number };
   frozenCreateRequest?: { body: CreateNoteRequest; key: string };
   frozenUpdateRequest?: FrozenNoteUpdate;
+  imageRecovery?: NoteImageRecoveryState;
 }
 
 interface NoteDraftRecoveryValue {
@@ -30,7 +33,8 @@ interface NoteDraftRecoveryValue {
     draft: NoteDraft,
     persistedVersion?: { id: number; version: number },
     frozenCreateRequest?: { body: CreateNoteRequest; key: string },
-    frozenUpdateRequest?: FrozenNoteUpdate
+    frozenUpdateRequest?: FrozenNoteUpdate,
+    imageRecovery?: NoteImageRecoveryState
   ) => void;
   peekForVerifiedOwner: (ownerId: number) => NoteDraftRecoveryEntry | null;
   consumeForVerifiedOwner: (ownerId: number) => NoteDraftRecoveryEntry | null;
@@ -71,6 +75,9 @@ function copyEntry(entry: NoteDraftRecoveryEntry): NoteDraftRecoveryEntry {
           },
         }
       : {}),
+    ...(entry.imageRecovery
+      ? { imageRecovery: cloneNoteImageRecoveryState(entry.imageRecovery) }
+      : {}),
   };
 }
 
@@ -92,7 +99,8 @@ export function NoteDraftRecoveryProvider({ children }: { readonly children: Rea
       draft: NoteDraft,
       persistedVersion?: { id: number; version: number },
       frozenCreateRequest?: { body: CreateNoteRequest; key: string },
-      frozenUpdateRequest?: FrozenNoteUpdate
+      frozenUpdateRequest?: FrozenNoteUpdate,
+      imageRecovery?: NoteImageRecoveryState
     ) => {
       const next: NoteDraftRecoveryEntry = {
         ownerId,
@@ -125,6 +133,7 @@ export function NoteDraftRecoveryProvider({ children }: { readonly children: Rea
               },
             }
           : {}),
+        ...(imageRecovery ? { imageRecovery: cloneNoteImageRecoveryState(imageRecovery) } : {}),
       };
       entryRef.current = next;
       setEntry(next);

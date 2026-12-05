@@ -13,7 +13,6 @@ import com.krishnamurti.horizon.note.domain.NoteFileRole;
 import com.krishnamurti.horizon.note.web.NoteTransferResponse;
 import com.krishnamurti.horizon.note.web.NoteUploadPolicyResponse;
 import com.krishnamurti.horizon.note.web.NoteUploadSnapshotResponse;
-import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,10 +38,6 @@ public class NoteFileUploadService {
                 }
             };
 
-    @SuppressFBWarnings(
-            value = "EI_EXPOSE_REP2",
-            justification =
-                    "The injected collaborators are private final Spring-managed dependencies.")
     public NoteFileUploadService(
             NoteFileUploadTransactions transactions,
             FileService fileService,

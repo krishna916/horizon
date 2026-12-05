@@ -24,10 +24,15 @@ public class NoteImageReadService {
 
     private final NoteImageReadTransactions transactions;
     private final FileService fileService;
+    private final NoteImageThumbnailService thumbnailService;
 
-    public NoteImageReadService(NoteImageReadTransactions transactions, FileService fileService) {
+    public NoteImageReadService(
+            NoteImageReadTransactions transactions,
+            FileService fileService,
+            NoteImageThumbnailService thumbnailService) {
         this.transactions = transactions;
         this.fileService = fileService;
+        this.thumbnailService = thumbnailService;
     }
 
     /**
@@ -56,6 +61,28 @@ public class NoteImageReadService {
             closeQuietly(content);
             throw exception;
         }
+    }
+
+    /** Generates an ephemeral thumbnail and rechecks Note admission before returning its bytes. */
+    public byte[] generateThumbnail(Long noteId, UUID fileId) {
+        NoteImageReadTransactions.ImageAdmission admitted = transactions.authorize(noteId, fileId);
+        FileSnapshot snapshot = fileService.inspect(new InspectFileQuery(admitted.reference()));
+        FileMetadata inspectedMetadata = readableMetadata(snapshot, fileId);
+        if (inspectedMetadata.sizeBytes() > NoteImageThumbnailService.MAX_SOURCE_BYTES) {
+            throw new NoteImageThumbnailException(
+                    NoteImageThumbnailException.Reason.UNAVAILABLE,
+                    "Image thumbnail is unavailable");
+        }
+
+        byte[] thumbnail =
+                thumbnailService.generate(
+                        () -> fileService.openRead(new ReadFileQuery(admitted.reference())),
+                        inspectedMetadata);
+        NoteImageReadTransactions.ImageAdmission current = transactions.authorize(noteId, fileId);
+        if (!Objects.equals(admitted.attachedAt(), current.attachedAt())) {
+            throw unavailableImage();
+        }
+        return thumbnail;
     }
 
     private static FileMetadata readableMetadata(FileSnapshot snapshot, UUID fileId) {

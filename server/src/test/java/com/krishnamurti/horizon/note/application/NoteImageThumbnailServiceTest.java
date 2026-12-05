@@ -1,6 +1,7 @@
 package com.krishnamurti.horizon.note.application;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -179,6 +180,29 @@ class NoteImageThumbnailServiceTest {
             releaseReaders.countDown();
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void rejectsSaturationBeforeOpeningProviderContent() throws Exception {
+        byte[] png = png(32, 16, false);
+        NoteImageThumbnailService saturated =
+                new NoteImageThumbnailService(1_048_576, new java.util.concurrent.Semaphore(0));
+        java.util.concurrent.atomic.AtomicBoolean opened =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        NoteImageThumbnailException failure =
+                assertThrows(
+                        NoteImageThumbnailException.class,
+                        () ->
+                                saturated.generate(
+                                        () -> {
+                                            opened.set(true);
+                                            return fileContent(FileFormat.PNG, png);
+                                        },
+                                        fileContent(FileFormat.PNG, png).metadata()));
+
+        assertEquals(NoteImageThumbnailException.Reason.SATURATED, failure.reason());
+        assertFalse(opened.get());
     }
 
     @Test

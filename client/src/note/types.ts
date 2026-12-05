@@ -75,6 +75,11 @@ export interface NoteTransferResponse {
   upload: UploadSnapshot;
 }
 
+export interface NoteImageMutationResponse {
+  committedVersion: number;
+  note: NoteDetail;
+}
+
 export interface Attachment {
   fileId: string;
   originalFilename: string;

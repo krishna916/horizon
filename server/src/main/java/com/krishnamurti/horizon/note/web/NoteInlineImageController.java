@@ -110,6 +110,27 @@ public class NoteInlineImageController {
         }
     }
 
+    @GetMapping("/{id}/images/{fileId}/thumbnail")
+    public void readThumbnail(
+            @PathVariable Long id, @PathVariable String fileId, HttpServletResponse response)
+            throws IOException {
+        byte[] content =
+                imageReadService.generateThumbnail(
+                        id, requestMapper.parseCanonicalUuid(fileId, "fileId"));
+        response.setStatus(HttpServletResponse.SC_OK);
+        response.setContentType(MediaType.IMAGE_PNG_VALUE);
+        response.setContentLengthLong(content.length);
+        response.setHeader(
+                HttpHeaders.CONTENT_DISPOSITION,
+                ContentDisposition.inline()
+                        .filename("note-image-thumbnail.png", StandardCharsets.UTF_8)
+                        .build()
+                        .toString());
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "private, no-store");
+        response.getOutputStream().write(content);
+    }
+
     @PostMapping("/{id}/images/{fileId}/finalize")
     public NoteImageMutationResponse finalizeImage(
             @PathVariable Long id,

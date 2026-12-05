@@ -14,6 +14,7 @@ import com.krishnamurti.horizon.file.application.port.ObjectNotFoundException;
 import com.krishnamurti.horizon.file.application.port.StoredObject;
 import com.krishnamurti.horizon.user.application.UserCommandService;
 import jakarta.servlet.http.Cookie;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -24,6 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.imageio.ImageIO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -92,6 +94,43 @@ class NoteImageReadIntegrationTest {
     }
 
     @Test
+    void servesAnEphemeralGeneratedPngThumbnailWithoutChangingTheNoteOrStorage() throws Exception {
+        long noteId = createNote();
+        String fileId = prepareTransferAndFinalize(noteId, "thumbnail.webp");
+        int putCount = storage.putCount();
+        storage.resetReadTracking();
+
+        MvcResult result =
+                mockMvc.perform(imageThumbnail(noteId, fileId, ownerCookie))
+                        .andExpect(status().isOk())
+                        .andReturn();
+
+        byte[] thumbnail = result.getResponse().getContentAsByteArray();
+        assertThat(result.getResponse().getContentType()).isEqualTo("image/png");
+        assertThat(result.getResponse().getHeader("Content-Length"))
+                .isEqualTo(Integer.toString(thumbnail.length));
+        assertThat(result.getResponse().getHeader("Content-Disposition"))
+                .contains("inline", "note-image-thumbnail.png");
+        assertThat(result.getResponse().getHeader("X-Content-Type-Options")).isEqualTo("nosniff");
+        assertThat(result.getResponse().getHeader("Cache-Control")).contains("private", "no-store");
+        assertThat(thumbnail).startsWith((byte) 0x89, (byte) 'P', (byte) 'N', (byte) 'G');
+        BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(thumbnail));
+        assertThat(decoded).isNotNull();
+        assertThat(decoded.getWidth()).isLessThanOrEqualTo(480);
+        assertThat(decoded.getHeight()).isLessThanOrEqualTo(360);
+        assertThat(thumbnail).isNotEqualTo(VALID_WEBP);
+        assertThat(storage.getCount()).isEqualTo(1);
+        assertThat(storage.putCount()).isEqualTo(putCount);
+
+        MvcResult note =
+                mockMvc.perform(get("/api/v1/notes/{id}", noteId).cookie(ownerCookie))
+                        .andExpect(status().isOk())
+                        .andReturn();
+        assertThat(JsonPath.<Integer>read(note.getResponse().getContentAsString(), "$.version"))
+                .isEqualTo(1);
+    }
+
+    @Test
     void deniesPendingForeignWrongRoleDetachedAndTrashedImagesBeforeReturningBytes()
             throws Exception {
         long noteId = createNote();
@@ -99,17 +138,23 @@ class NoteImageReadIntegrationTest {
         storage.resetReadTracking();
         mockMvc.perform(imageContent(noteId, pending, ownerCookie))
                 .andExpect(status().isNotFound());
+        mockMvc.perform(imageThumbnail(noteId, pending, ownerCookie))
+                .andExpect(status().isNotFound());
         assertThat(storage.getCount()).isZero();
 
         String imageId = prepareTransferAndFinalize(noteId, "live.webp");
         String attachmentId = prepareTransferAndFinalizeAttachment(noteId, "ordinary.webp");
         mockMvc.perform(imageContent(noteId, attachmentId, ownerCookie))
                 .andExpect(status().isNotFound());
+        mockMvc.perform(imageThumbnail(noteId, attachmentId, ownerCookie))
+                .andExpect(status().isNotFound());
 
         String foreignEmail = UUID.randomUUID() + "@example.com";
         userCommandService.register(foreignEmail, PASSWORD);
         Cookie foreignCookie = login(foreignEmail);
         mockMvc.perform(imageContent(noteId, imageId, foreignCookie))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(imageThumbnail(noteId, imageId, foreignCookie))
                 .andExpect(status().isNotFound());
 
         mockMvc.perform(removeImages(noteId, 2)).andExpect(status().isOk());
@@ -125,6 +170,8 @@ class NoteImageReadIntegrationTest {
                 .andExpect(status().isOk());
         storage.resetReadTracking();
         mockMvc.perform(imageContent(trashedNoteId, trashedImageId, ownerCookie))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(imageThumbnail(trashedNoteId, trashedImageId, ownerCookie))
                 .andExpect(status().isNotFound());
         assertThat(storage.getCount()).isZero();
     }
@@ -168,6 +215,54 @@ class NoteImageReadIntegrationTest {
             assertThat(denied.getResponse().getStatus()).isEqualTo(404);
             assertThat(denied.getResponse().getHeader("Content-Disposition")).isNull();
             assertThat(denied.getResponse().getContentAsByteArray()).isNotEqualTo(VALID_WEBP);
+        } finally {
+            allowStorageReadToFinish.countDown();
+        }
+        assertThat(storage.closedReadStreamCount()).isEqualTo(1);
+    }
+
+    @Test
+    void rechecksImageAdmissionAfterThumbnailGenerationAndDoesNotReturnDetachedBytes()
+            throws Exception {
+        long noteId = createNote();
+        String fileId = prepareTransferAndFinalize(noteId, "thumbnail-detach-race.webp");
+        CountDownLatch storageReadStarted = new CountDownLatch(1);
+        CountDownLatch allowStorageReadToFinish = new CountDownLatch(1);
+        storage.nextGetObject(
+                () -> {
+                    storageReadStarted.countDown();
+                    try {
+                        if (!allowStorageReadToFinish.await(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("Timed out waiting to finish the read");
+                        }
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(
+                                "Interrupted while waiting to finish the read", exception);
+                    }
+                    return new StoredObject(
+                            new ByteArrayInputStream(VALID_WEBP), VALID_WEBP.length, "image/webp");
+                });
+
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var read =
+                    executor.submit(
+                            () ->
+                                    mockMvc.perform(imageThumbnail(noteId, fileId, ownerCookie))
+                                            .andReturn());
+            try {
+                assertThat(storageReadStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                mockMvc.perform(removeImages(noteId, 1)).andExpect(status().isOk());
+            } finally {
+                allowStorageReadToFinish.countDown();
+            }
+
+            MvcResult denied = read.get(5, TimeUnit.SECONDS);
+            assertThat(denied.getResponse().getStatus()).isEqualTo(404);
+            assertThat(denied.getResponse().getHeader("Content-Disposition")).isNull();
+            assertThat(denied.getResponse().getContentAsByteArray()).isNotEqualTo(VALID_WEBP);
+            assertThat(denied.getResponse().getContentAsString())
+                    .doesNotContain(fileId, "thumbnail-detach-race.webp");
         } finally {
             allowStorageReadToFinish.countDown();
         }
@@ -300,6 +395,11 @@ class NoteImageReadIntegrationTest {
 
     private MockHttpServletRequestBuilder imageContent(long noteId, String fileId, Cookie cookie) {
         return get("/api/v1/notes/{id}/images/{fileId}/content", noteId, fileId).cookie(cookie);
+    }
+
+    private MockHttpServletRequestBuilder imageThumbnail(
+            long noteId, String fileId, Cookie cookie) {
+        return get("/api/v1/notes/{id}/images/{fileId}/thumbnail", noteId, fileId).cookie(cookie);
     }
 
     private MockHttpServletRequestBuilder removeImages(long noteId, long expectedVersion) {

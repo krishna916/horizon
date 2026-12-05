@@ -8,11 +8,13 @@ import type { NoteAttachmentSaveLane, NoteAttachmentEntry } from './NoteAttachme
 import { NoteAttachmentCoordinator } from './NoteAttachmentCoordinator';
 import { noteAttachmentApi } from './attachmentApi';
 import { noteAttachmentQueryKeys, setNoteDetailIfNewer } from '../queries';
+import type { NoteFileUploadQueue } from '../NoteFileUploadQueue';
 import type { NoteDetail } from '../types';
 
 interface UseNoteAttachmentsOptions {
   ownerId: number;
   saveLane: NoteAttachmentSaveLane;
+  uploadQueue?: NoteFileUploadQueue;
 }
 
 function requestResponse(note: NoteDetail): AxiosResponse<NoteDetail> {
@@ -46,7 +48,7 @@ function createRuntime(session: ReturnType<typeof useAuthSession>, ownerId: numb
   };
 }
 
-export function useNoteAttachments({ ownerId, saveLane }: UseNoteAttachmentsOptions) {
+export function useNoteAttachments({ ownerId, saveLane, uploadQueue }: UseNoteAttachmentsOptions) {
   const queryClient = useQueryClient();
   const session = useAuthSession();
   const [runtime] = useState(() => createRuntime(session, ownerId));
@@ -57,6 +59,7 @@ export function useNoteAttachments({ ownerId, saveLane }: UseNoteAttachmentsOpti
     () =>
       new NoteAttachmentCoordinator({
         saveLane,
+        uploadQueue,
         transport: {
           policy: async () => {
             const policyResponse = await queryClient.fetchQuery({

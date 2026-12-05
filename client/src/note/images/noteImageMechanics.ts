@@ -41,6 +41,7 @@ export interface NoteImageMechanicsOptions {
 }
 
 export interface NoteImageEditorAdapter {
+  getDocument: () => RichTextDocument;
   captureAnchor: () => NoteImageSelectionAnchor;
   resolveAnchor: (placeholderId: string) => number | null;
   insertPlaceholder: (placeholderId: string, position: number) => void;
@@ -50,6 +51,14 @@ export interface NoteImageEditorAdapter {
     fileId: string,
     alt?: string | null
   ) => RichTextDocument | null;
+  isCurrentRemovalCandidate: (candidate: NoteImageRemovalCandidate) => boolean;
+  applyCommittedInsertion: (
+    placeholderId: string,
+    expectedRevision: number,
+    originalDocument: RichTextDocument | null,
+    proposedDocument: RichTextDocument | null,
+    committedDocument: RichTextDocument | null
+  ) => 'applied' | 'stale' | 'invalid';
   applyConfirmedDocument: (
     candidate: NoteImageRemovalCandidate,
     committedDocument: RichTextDocument | null
@@ -86,12 +95,22 @@ export interface NoteImageMechanics {
   placeholdersAt: (editor: Editor) => NoteImagePlaceholder[];
   resolveAnchor: (editor: Editor, id: string) => number | null;
   captureAnchor: (editor: Editor) => NoteImageSelectionAnchor;
+  getDocument: (editor: Editor) => RichTextDocument;
   buildInsertionCandidate: (
     editor: Editor,
     placeholderId: string,
     fileId: string,
     alt?: string | null
   ) => RichTextDocument | null;
+  isCurrentRemovalCandidate: (editor: Editor, candidate: NoteImageRemovalCandidate) => boolean;
+  applyCommittedInsertion: (
+    editor: Editor,
+    placeholderId: string,
+    expectedRevision: number,
+    originalDocument: RichTextDocument | null,
+    proposedDocument: RichTextDocument | null,
+    committedDocument: RichTextDocument | null
+  ) => 'applied' | 'stale' | 'invalid';
   invalidatedPlaceholderIds: (editor: Editor) => string[];
   takeInvalidatedPlaceholderIds: (editor: Editor) => string[];
   dismissRemovalRequest: (candidateId: string) => void;
@@ -108,18 +127,36 @@ export function createNoteImageEditorAdapter(
   mechanics: NoteImageMechanics
 ): NoteImageEditorAdapter {
   const adapter: NoteImageEditorAdapter = {
+    getDocument: () => mechanics.getDocument(editor),
     captureAnchor: () => mechanics.captureAnchor(editor),
     resolveAnchor: (placeholderId: string) => mechanics.resolveAnchor(editor, placeholderId),
     insertPlaceholder: (placeholderId: string, position: number) =>
       mechanics.insertPlaceholder(editor, placeholderId, position),
-    removePlaceholder: (placeholderId: string) => mechanics.removePlaceholder(editor, placeholderId),
+    removePlaceholder: (placeholderId: string) =>
+      mechanics.removePlaceholder(editor, placeholderId),
     buildInsertionCandidate: (placeholderId: string, fileId: string, alt?: string | null) =>
       mechanics.buildInsertionCandidate(editor, placeholderId, fileId, alt),
+    isCurrentRemovalCandidate: (candidate: NoteImageRemovalCandidate) =>
+      mechanics.isCurrentRemovalCandidate(editor, candidate),
+    applyCommittedInsertion: (
+      placeholderId: string,
+      expectedRevision: number,
+      originalDocument: RichTextDocument | null,
+      proposedDocument: RichTextDocument | null,
+      committedDocument: RichTextDocument | null
+    ) =>
+      mechanics.applyCommittedInsertion(
+        editor,
+        placeholderId,
+        expectedRevision,
+        originalDocument,
+        proposedDocument,
+        committedDocument
+      ),
     applyConfirmedDocument: (
       candidate: NoteImageRemovalCandidate,
       committedDocument: RichTextDocument | null
-    ) =>
-      mechanics.applyConfirmedDocument(editor, candidate, committedDocument),
+    ) => mechanics.applyConfirmedDocument(editor, candidate, committedDocument),
   };
   return Object.freeze(adapter);
 }
@@ -199,7 +236,8 @@ export function createNoteImageMechanics(
   const transactionGuard = new Plugin({
     key: new PluginKey(`noteImageTransactionGuard-${Math.random()}`),
     filterTransaction(transaction, state) {
-      if (!transaction.docChanged || transaction.getMeta(commitKey) === commitCapability) return true;
+      if (!transaction.docChanged || transaction.getMeta(commitKey) === commitCapability)
+        return true;
       const impacts = getRemovalImpacts(state.doc, transaction.doc);
       if (impacts.length === 0) return true;
 
@@ -247,7 +285,9 @@ export function createNoteImageMechanics(
         .sort((first, second) => first.order - second.order);
     },
     resolveAnchor(editor, id) {
-      return this.placeholdersAt(editor).find((placeholder) => placeholder.id === id)?.position ?? null;
+      return (
+        this.placeholdersAt(editor).find((placeholder) => placeholder.id === id)?.position ?? null
+      );
     },
     captureAnchor(editor) {
       return Object.freeze({
@@ -255,6 +295,14 @@ export function createNoteImageMechanics(
         to: editor.state.selection.to,
         revision: revisionKey.getState(editor.state)?.revision ?? 0,
       });
+    },
+    getDocument(editor) {
+      return (
+        normalizeNoteRichTextDocument(editor.state.doc.toJSON() as RichTextDocument) ?? {
+          type: 'doc',
+          content: [{ type: 'paragraph' }],
+        }
+      );
     },
     buildInsertionCandidate(editor, placeholderId, fileId, alt = null) {
       if (!isCanonicalUuid(fileId)) return null;
@@ -267,6 +315,51 @@ export function createNoteImageMechanics(
         transaction.doc.toJSON() as RichTextDocument
       );
       return normalized;
+    },
+    isCurrentRemovalCandidate(editor, candidate) {
+      const activeRevision = revisionKey.getState(editor.state)?.revision ?? 0;
+      const currentDocument = editor.state.doc.toJSON() as RichTextDocument;
+      return (
+        activeRevision === candidate.revision &&
+        JSON.stringify(currentDocument) === JSON.stringify(candidate.originalDocument)
+      );
+    },
+    applyCommittedInsertion(
+      editor,
+      placeholderId,
+      expectedRevision,
+      originalDocument,
+      proposedDocument,
+      committedDocument
+    ) {
+      const activeRevision = revisionKey.getState(editor.state)?.revision ?? 0;
+      const currentDocument = editor.state.doc.toJSON() as RichTextDocument;
+      if (
+        activeRevision !== expectedRevision ||
+        !noteRichTextDocumentsEqual(currentDocument, originalDocument) ||
+        this.resolveAnchor(editor, placeholderId) === null
+      ) {
+        return 'stale';
+      }
+      if (
+        !isSupportedNoteRichTextDocument(committedDocument) ||
+        !noteRichTextDocumentsEqual(proposedDocument, committedDocument)
+      ) {
+        return 'invalid';
+      }
+      const replacement = editor.schema.nodeFromJSON(toNoteEditorDocument(committedDocument));
+      const oldContent = editor.state.doc.content;
+      const start = oldContent.findDiffStart(replacement.content);
+      const end = oldContent.findDiffEnd(replacement.content);
+      if (start === null || end === null) return 'invalid';
+      const transaction = editor.state.tr
+        .replaceWith(start, end.a, replacement.content.cut(start, end.b))
+        .setMeta(commitKey, commitCapability)
+        .setMeta('addToHistory', false)
+        .setMeta(placeholderKey, { type: 'remove', id: placeholderId });
+      editor.view.dispatch(transaction);
+      resetHistory(editor);
+      return 'applied';
     },
     invalidatedPlaceholderIds(editor) {
       return [...(placeholderKey.getState(editor.state)?.invalidatedIds ?? [])];
@@ -301,9 +394,7 @@ export function createNoteImageMechanics(
         return 'invalid';
       }
 
-      const replacement = editor.schema.nodeFromJSON(
-        toNoteEditorDocument(committedDocument)
-      );
+      const replacement = editor.schema.nodeFromJSON(toNoteEditorDocument(committedDocument));
       const oldContent = editor.state.doc.content;
       const start = oldContent.findDiffStart(replacement.content);
       const end = oldContent.findDiffEnd(replacement.content);
@@ -311,8 +402,14 @@ export function createNoteImageMechanics(
         pendingCandidate = null;
         return 'invalid';
       }
+      // Repeated identical image nodes can make the prefix/suffix diff ranges overlap.
+      const diffRangeIsValid = start <= end.a && start <= end.b;
       const transaction = editor.state.tr
-        .replaceWith(start, end.a, replacement.content.cut(start, end.b))
+        .replaceWith(
+          diffRangeIsValid ? start : 0,
+          diffRangeIsValid ? end.a : oldContent.size,
+          diffRangeIsValid ? replacement.content.cut(start, end.b) : replacement.content
+        )
         .setMeta(commitKey, commitCapability)
         .setMeta('addToHistory', false);
       editor.view.dispatch(transaction);
@@ -403,7 +500,5 @@ function deepFreeze<T>(value: T): T {
 }
 
 function isCanonicalUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-    value
-  );
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
