@@ -1,8 +1,8 @@
 import {
-  normalizeRichTextDocument,
-  richTextDocumentsEqual,
+  normalizeNoteRichTextDocument,
+  noteRichTextDocumentsEqual,
   type RichTextDocument,
-} from '@/components/rich-text/richTextDocument';
+} from './images/noteImageDocument';
 import type { CreateNoteRequest, NoteDetail } from './types';
 import type { Tag, TagSelection } from '@/tag/types';
 
@@ -30,18 +30,6 @@ function normalizeTitle(title: string): string | null {
   return start === end ? null : codePoints.slice(start, end).join('');
 }
 
-function containsMeaningfulText(value: unknown): boolean {
-  if (value === null || typeof value !== 'object') return false;
-  if (Array.isArray(value)) return value.some(containsMeaningfulText);
-
-  const node = value as Record<string, unknown>;
-  if (node.type === 'table' || node.type === 'horizontalRule') return true;
-  if (node.type === 'text' && typeof node.text === 'string') {
-    return Array.from(node.text).some((character) => !isJavaWhitespace(character));
-  }
-  return containsMeaningfulText(node.content);
-}
-
 export function normalizeNoteDraft(draft: NoteDraft): CreateNoteRequest {
   const tags: TagSelection[] = [];
   const seen = new Set<string>();
@@ -63,14 +51,14 @@ export function normalizeNoteDraft(draft: NoteDraft): CreateNoteRequest {
   }
   return {
     title: normalizeTitle(draft.title),
-    content: normalizeRichTextDocument(draft.content),
+    content: normalizeNoteRichTextDocument(draft.content),
     tags,
   };
 }
 
 export function hasMeaningfulNoteDraft(draft: NoteDraft): boolean {
   const normalized = normalizeNoteDraft(draft);
-  return normalized.title !== null || containsMeaningfulText(normalized.content);
+  return normalized.title !== null || normalized.content !== null;
 }
 
 export function noteDraftsEqual(first: NoteDraft, second: NoteDraft): boolean {
@@ -78,7 +66,7 @@ export function noteDraftsEqual(first: NoteDraft, second: NoteDraft): boolean {
   const b = normalizeNoteDraft(second);
   return (
     a.title === b.title &&
-    richTextDocumentsEqual(a.content, b.content) &&
+    noteRichTextDocumentsEqual(a.content, b.content) &&
     tagSelectionSet(a.tags) === tagSelectionSet(b.tags)
   );
 }

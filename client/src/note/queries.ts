@@ -18,6 +18,10 @@ export const noteAttachmentQueryKeys = {
   list: (userId: number, noteId: number) => ['notes', userId, 'attachments', noteId] as const,
 };
 
+export const noteImageQueryKeys = {
+  policy: (userId: number) => ['notes', userId, 'images', 'policy'] as const,
+};
+
 export function setNoteDetailIfNewer(
   queryClient: QueryClient,
   ownerId: number,

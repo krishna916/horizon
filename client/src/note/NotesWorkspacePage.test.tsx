@@ -65,6 +65,7 @@ function summary(id: number, title: string | null = `Note ${id}`): NoteSummary {
     },
     tags: [],
     attachmentCount: 0,
+    imageCount: 0,
     version: 1,
     inbox: false,
     archivedAt: null,

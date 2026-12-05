@@ -13,6 +13,75 @@ class NotePreviewBuilderTest {
 
     private final NotePreviewBuilder builder = new NotePreviewBuilder();
 
+    private static final String IMAGE_ID = "550e8400-e29b-41d4-a716-446655440000";
+
+    @Test
+    void imageOnlyDocumentIsMeaningfulAndRetainsTheAuthorizedReference() {
+        Map<String, Object> source = documentWithBlocks(List.of(image(IMAGE_ID, "Diagram")));
+
+        Map<String, Object> preview = builder.build(source);
+
+        assertThat(preview).isEqualTo(source);
+        assertThat(NoteContentPolicy.validateAndCopy(preview)).isEqualTo(preview);
+        assertThat(preview.toString()).doesNotContain("src", "url", "data:");
+    }
+
+    @Test
+    void preservesMixedDuplicateAndNestedImageOccurrencesInDocumentOrder() {
+        Map<String, Object> first = image(IMAGE_ID, "First");
+        Map<String, Object> duplicate = image(IMAGE_ID, "Second occurrence");
+        Map<String, Object> nested =
+                Map.of(
+                        "type",
+                        "bulletList",
+                        "content",
+                        List.of(
+                                Map.of(
+                                        "type",
+                                        "listItem",
+                                        "content",
+                                        List.of(paragraph("listed"), image(IMAGE_ID, "Nested")))));
+        Map<String, Object> source =
+                documentWithBlocks(
+                        List.of(
+                                paragraph("before"),
+                                first,
+                                paragraph("between"),
+                                nested,
+                                duplicate));
+
+        Map<String, Object> preview = builder.build(source);
+
+        assertThat(preview).isEqualTo(source);
+        assertThat(NoteContentPolicy.validateAndCopy(preview)).isEqualTo(preview);
+        assertThat(imageOccurrences(preview))
+                .containsExactly("First", "Nested", "Second occurrence");
+    }
+
+    @Test
+    void doesNotPromoteImagesBeyondTheTextOrTopLevelBlockPrefix() {
+        Map<String, Object> beyondTextBudget =
+                documentWithBlocks(List.of(paragraph("x".repeat(520)), image(IMAGE_ID, "Late")));
+        Map<String, Object> beyondBlockBudget =
+                documentWithBlocks(
+                        List.of(
+                                paragraph("one"),
+                                paragraph("two"),
+                                paragraph("three"),
+                                paragraph("four"),
+                                paragraph("five"),
+                                paragraph("six"),
+                                image(IMAGE_ID, "Seventh block")));
+
+        Map<String, Object> textPreview = builder.build(beyondTextBudget);
+        Map<String, Object> blockPreview = builder.build(beyondBlockBudget);
+
+        assertThat(imageOccurrences(textPreview)).isEmpty();
+        assertThat(content(blockPreview)).hasSize(6);
+        assertThat(imageOccurrences(blockPreview)).isEmpty();
+        assertThat(text(blockPreview)).isEqualTo("onetwothreefourfivesix");
+    }
+
     @Test
     void keepsDocumentOrderAndAtMostSixTopLevelBlocks() {
         Map<String, Object> document =
@@ -360,6 +429,28 @@ class NotePreviewBuilderTest {
     private static Map<String, Object> paragraph(String text) {
         return Map.of(
                 "type", "paragraph", "content", List.of(Map.of("type", "text", "text", text)));
+    }
+
+    private static Map<String, Object> image(String fileId, String alt) {
+        return Map.of("type", "image", "attrs", Map.of("fileId", fileId, "alt", alt));
+    }
+
+    private static List<String> imageOccurrences(Object node) {
+        List<String> altValues = new ArrayList<>();
+        collectImageOccurrences(node, altValues);
+        return altValues;
+    }
+
+    private static void collectImageOccurrences(Object node, List<String> altValues) {
+        if (node instanceof Map<?, ?> map) {
+            if ("image".equals(map.get("type")) && map.get("attrs") instanceof Map<?, ?> attrs) {
+                altValues.add((String) attrs.get("alt"));
+            }
+            Object children = map.get("content");
+            if (children instanceof List<?> list) {
+                list.forEach(child -> collectImageOccurrences(child, altValues));
+            }
+        }
     }
 
     private static Map<String, Object> documentWithBlocks(List<Map<String, Object>> blocks) {

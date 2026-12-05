@@ -2,6 +2,7 @@ package com.krishnamurti.horizon.note.web;
 
 import com.krishnamurti.horizon.note.application.NotePage;
 import com.krishnamurti.horizon.note.domain.Note;
+import com.krishnamurti.horizon.note.domain.NoteImageReferences;
 import com.krishnamurti.horizon.note.domain.NotePreviewBuilder;
 import com.krishnamurti.horizon.tag.api.TagReference;
 import java.util.List;
@@ -23,12 +24,14 @@ public class NoteResponseMapper {
     }
 
     public NoteDetailResponse toDetail(Note note, List<TagReference> tags, long attachmentCount) {
+        Map<String, Object> content = note.getContent();
         return new NoteDetailResponse(
                 note.getId(),
                 note.getTitle(),
-                note.getContent(),
+                content,
                 note.getVersion(),
                 attachmentCount,
+                NoteImageReferences.total(content),
                 note.isInbox(),
                 note.getArchivedAt(),
                 note.getCreatedAt(),
@@ -67,12 +70,14 @@ public class NoteResponseMapper {
 
     private NoteSummaryResponse toSummary(
             Note note, List<TagReference> tags, long attachmentCount) {
+        Map<String, Object> content = note.getContent();
         return new NoteSummaryResponse(
                 note.getId(),
                 note.getTitle(),
-                previewBuilder.build(note.getContent()),
+                previewBuilder.build(content),
                 note.getVersion(),
                 attachmentCount,
+                NoteImageReferences.total(content),
                 note.isInbox(),
                 note.getArchivedAt(),
                 note.getCreatedAt(),

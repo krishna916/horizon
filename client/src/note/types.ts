@@ -11,6 +11,7 @@ export interface NoteSummary {
   preview: RichTextDocument | null;
   tags: Tag[];
   attachmentCount: number;
+  imageCount: number;
   version: number;
   inbox: boolean;
   archivedAt: string | null;
@@ -72,6 +73,11 @@ export interface UploadSnapshot {
 export interface NoteTransferResponse {
   disposition: TransferDisposition;
   upload: UploadSnapshot;
+}
+
+export interface NoteImageMutationResponse {
+  committedVersion: number;
+  note: NoteDetail;
 }
 
 export interface Attachment {

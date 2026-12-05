@@ -22,6 +22,7 @@ import type { NoteLifecycleOperation, NoteLifecycleTarget } from './types';
 import type { NoteDetail } from './types';
 import type { NoteDraft } from './noteDraft';
 import type { NoteDraftRecoveryEntry } from './NoteDraftRecoveryProvider';
+import { NoteImagesSection } from './images/NoteImagesSection';
 
 const blankDraft: NoteDraft = { title: '', content: null, tags: [] };
 
@@ -243,6 +244,7 @@ function ActiveNoteEditor({
     getNavigationSaveStateNow,
     persistedNoteIdNow,
     attachments,
+    images,
   } = useNoteAutosave({
     ownerId,
     initialNote,
@@ -275,6 +277,8 @@ function ActiveNoteEditor({
   const attachmentPolicyQuery = useNoteUploadPolicy(ownerId);
   const filePickerDisabled =
     lifecycleBusy ||
+    snapshot.attachmentMutationBusy ||
+    snapshot.imageMutationBusy ||
     attachmentPolicyQuery.isPending ||
     attachmentPolicyQuery.isError ||
     !attachmentPolicyQuery.data?.data;
@@ -391,6 +395,10 @@ function ActiveNoteEditor({
       waitForAttachments={attachments.waitForIdle}
       retryAttachments={attachments.retryAll}
       abandonFailedAttachments={attachments.abandonFailed}
+      imageEntries={images.entries}
+      waitForImages={images.waitForIdle}
+      retryImages={images.retryAll}
+      abandonFailedImages={images.abandonFailed}
     >
       <article className="mx-auto w-full max-w-[808px] px-5 pb-16 pt-4 sm:px-8 sm:pt-6">
         <div className="sticky top-0 z-10 -mx-5 mb-8 flex min-h-12 items-center justify-between gap-4 border-b border-border/70 bg-background/95 px-5 py-2 backdrop-blur sm:-mx-8 sm:px-8">
@@ -454,7 +462,7 @@ function ActiveNoteEditor({
             onChange={(event) => updateTitle(event.target.value)}
             placeholder="Untitled note"
             maxLength={255}
-            disabled={lifecycleBusy}
+            disabled={lifecycleBusy || snapshot.imageMutationBusy}
             className="w-full border-0 bg-transparent p-0 text-3xl font-medium leading-tight tracking-tight text-foreground outline-none placeholder:text-muted-foreground/55 focus-visible:ring-0 sm:text-4xl"
           />
           <div
@@ -487,7 +495,7 @@ function ActiveNoteEditor({
               onChange={(tags) => edit({ ...snapshot.draft, tags })}
               userId={ownerId}
               knownTags={snapshot.knownTags}
-              disabled={lifecycleBusy}
+              disabled={lifecycleBusy || snapshot.imageMutationBusy}
               createLabel="add"
             />
             {snapshot.tagValidationError && (
@@ -529,8 +537,9 @@ function ActiveNoteEditor({
             value={snapshot.draft.content}
             onChange={updateContent}
             ariaLabel="Note content"
-            disabled={lifecycleBusy}
+            disabled={lifecycleBusy || snapshot.imageMutationBusy}
             externalReplacementKey={snapshot.replacementRevision}
+            noteImages={images.noteImages}
             toolbarEnd={
               <Button
                 type="button"
@@ -546,6 +555,14 @@ function ActiveNoteEditor({
                 File
               </Button>
             }
+          />
+          <NoteImagesSection
+            entries={images.entries}
+            onRetry={images.retry}
+            onCancel={images.cancel}
+            onReselect={images.reselect}
+            onReselectFile={images.reselectFile}
+            disabled={lifecycleBusy}
           />
         </div>
 

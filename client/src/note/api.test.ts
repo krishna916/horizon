@@ -10,6 +10,7 @@ const summary: NoteSummary = {
   preview: null,
   tags: [{ id: 42, name: 'Planning' }],
   attachmentCount: 0,
+  imageCount: 0,
   version: 1,
   inbox: false,
   archivedAt: null,

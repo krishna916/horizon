@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,6 +35,7 @@ class IdempotentNoteCreationServiceTest {
     @Mock private NoteRepository noteRepository;
     @Mock private NoteCommandService commandService;
     @Mock private NoteTagQueryService noteTagQueryService;
+    @Mock private NoteImageReferencePolicy noteImageReferencePolicy;
 
     private IdempotentNoteCreationService service;
 
@@ -45,7 +47,8 @@ class IdempotentNoteCreationServiceTest {
                         requestRepository,
                         noteRepository,
                         commandService,
-                        noteTagQueryService);
+                        noteTagQueryService,
+                        noteImageReferencePolicy);
         when(currentUserProvider.getCurrentUserId()).thenReturn(Optional.of(12L));
     }
 
@@ -108,6 +111,63 @@ class IdempotentNoteCreationServiceTest {
                 .isInstanceOf(IllegalArgumentException.class);
 
         verify(requestRepository, never()).claim(eq(12L), eq(key), any());
+    }
+
+    @Test
+    void imageCreateIsRejectedBeforeClaimingIdempotencyReceipt() {
+        UUID key = UUID.randomUUID();
+        Map<String, Object> content =
+                Map.of(
+                        "type",
+                        "doc",
+                        "content",
+                        List.of(
+                                Map.of(
+                                        "type",
+                                        "image",
+                                        "attrs",
+                                        Map.of("fileId", "550e8400-e29b-41d4-a716-446655440000"))));
+        doThrow(new NoteImageReferenceConflictException())
+                .when(noteImageReferencePolicy)
+                .validateCreate(content);
+
+        assertThatThrownBy(() -> service.create(key, "Title", content))
+                .isInstanceOf(NoteImageReferenceConflictException.class);
+
+        verify(requestRepository, never()).claim(eq(12L), eq(key), any());
+        verify(commandService, never()).create(any(), any(), anyList());
+    }
+
+    @Test
+    void fileFirstImageCreateIsRejectedBeforeClaimingIdempotencyReceipt() {
+        UUID key = UUID.randomUUID();
+        Map<String, Object> content =
+                Map.of(
+                        "type",
+                        "doc",
+                        "content",
+                        List.of(
+                                Map.of(
+                                        "type",
+                                        "image",
+                                        "attrs",
+                                        Map.of("fileId", "550e8400-e29b-41d4-a716-446655440000"))));
+        doThrow(new NoteImageReferenceConflictException())
+                .when(noteImageReferencePolicy)
+                .validateCreate(content);
+
+        assertThatThrownBy(
+                        () ->
+                                service.createWithTags(
+                                        key,
+                                        null,
+                                        content,
+                                        List.of(),
+                                        NoteCreationIntent.FILE_FIRST))
+                .isInstanceOf(NoteImageReferenceConflictException.class);
+
+        verify(requestRepository, never()).claim(eq(12L), eq(key), any());
+        verify(commandService, never()).create(any(), any(), anyList());
     }
 
     @Test

@@ -12,6 +12,7 @@ const note = (id: number, version = 4, archivedAt: string | null = null): NoteDe
   title: `Planning ${id}`,
   tags: [],
   attachmentCount: 0,
+  imageCount: 0,
   version,
   inbox: false,
   archivedAt,

@@ -33,7 +33,20 @@ describe('Note draft semantics', () => {
     expect(
       hasMeaningfulNoteDraft({
         title: '',
-        content: { type: 'doc', content: [{ type: 'table' }] },
+        content: {
+          type: 'doc',
+          content: [
+            {
+              type: 'table',
+              content: [
+                {
+                  type: 'tableRow',
+                  content: [{ type: 'tableCell', content: [{ type: 'paragraph' }] }],
+                },
+              ],
+            },
+          ],
+        },
         tags: [],
       })
     ).toBe(true);
@@ -44,6 +57,29 @@ describe('Note draft semantics', () => {
         tags: [],
       })
     ).toBe(true);
+  });
+
+  it('treats a valid inline image as meaningful Note content and compares it canonically', () => {
+    const imageOnly: NoteDraft = {
+      title: '',
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'image',
+            attrs: { fileId: '488aee42-c020-43b5-8d04-a7514dd1027c', alt: '' },
+          },
+        ],
+      },
+      tags: [],
+    };
+    const normalized = normalizeNoteDraft(imageOnly);
+    expect(hasMeaningfulNoteDraft(imageOnly)).toBe(true);
+    expect(normalized.content).toEqual({
+      type: 'doc',
+      content: [{ type: 'image', attrs: { fileId: '488aee42-c020-43b5-8d04-a7514dd1027c' } }],
+    });
+    expect(noteDraftsEqual(imageOnly, { ...imageOnly, content: normalized.content })).toBe(true);
   });
 
   it('normalizes whitespace title and empty rich text without adding display fallbacks', () => {

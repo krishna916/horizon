@@ -4,6 +4,7 @@ import type { CreateNoteRequest, NoteDetail } from './types';
 import { NoteSaveCoordinator } from './NoteSaveCoordinator';
 import { noteDraftMatchesNote } from './noteDraft';
 import type { NoteDraft } from './noteDraft';
+import type { ImageMutationOwner } from './attachments/attachmentMutation';
 
 const emptyDraft: NoteDraft = { title: '', content: null };
 const textDocument = (text: string): RichTextDocument => ({
@@ -16,6 +17,7 @@ const detail = (id: number, version: number, draft: NoteDraft): NoteDetail => ({
   content: draft.content,
   tags: [],
   attachmentCount: 0,
+  imageCount: 0,
   version,
   inbox: false,
   archivedAt: null,
@@ -28,6 +30,17 @@ const mutationOwner = (noteId: number, fileId: string) => ({
   noteId,
   fileId,
   generation: 1,
+});
+const imageMutationOwner = (noteId: number, fileId: string): ImageMutationOwner => ({
+  id: `image-finalize:${noteId}:${fileId}:1`,
+  kind: 'image-finalize',
+  noteId,
+  fileId,
+  generation: 1,
+});
+const imageDocument = (fileId: string): RichTextDocument => ({
+  type: 'doc',
+  content: [{ type: 'image', attrs: { fileId, alt: 'diagram' } }],
 });
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -44,6 +57,77 @@ const conflictError = () =>
 afterEach(() => vi.useRealTimers());
 
 describe('NoteSaveCoordinator', () => {
+  it('serializes image mutations with attachments and locks edits only while the image lane is held', async () => {
+    const initial = { title: 'Existing', content: textDocument('Saved') };
+    const update = vi.fn();
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(7, 2, initial),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const fileId = '550e8400-e29b-41d4-a716-446655440000';
+    const imageOwner = imageMutationOwner(7, fileId);
+    const attachmentOwner = mutationOwner(7, 'f2d4d6bf-c09c-4f54-9f07-54fbe0419412');
+
+    expect(await coordinator.prepareImageMutation(imageOwner)).toEqual({ id: 7, version: 2 });
+    expect(coordinator.snapshot()).toMatchObject({
+      imageMutationBusy: true,
+      attachmentMutationBusy: true,
+    });
+    expect(await coordinator.prepareAttachmentMutation(attachmentOwner)).toBeNull();
+
+    coordinator.edit({ title: 'Typing during commit', content: textDocument('Changed') });
+    expect(coordinator.snapshot().draft).toMatchObject(initial);
+    expect(update).not.toHaveBeenCalled();
+
+    coordinator.cancelImageMutation(imageOwner);
+    coordinator.edit({ title: 'Typing after commit lane', content: textDocument('Changed') });
+    expect(coordinator.snapshot()).toMatchObject({
+      imageMutationBusy: false,
+      draft: { title: 'Typing after commit lane', content: textDocument('Changed') },
+    });
+    coordinator.dispose();
+  });
+
+  it('accepts only the exact committed image candidate and retains it when a newer server version conflicts', async () => {
+    const initial = { title: 'Existing', content: textDocument('Saved') };
+    const fileId = '550e8400-e29b-41d4-a716-446655440000';
+    const candidate = imageDocument(fileId);
+    const owner = imageMutationOwner(7, fileId);
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(7, 2, initial),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    expect(await coordinator.prepareImageMutation(owner)).toEqual({ id: 7, version: 2 });
+    const exact = { ...detail(7, 3, { ...initial, content: candidate }), imageCount: 1 };
+    expect(coordinator.completeImageMutation(exact, 3, 2, candidate, owner)).toBe(true);
+    expect(coordinator.snapshot()).toMatchObject({
+      phase: 'saved',
+      persisted: { id: 7, version: 3 },
+      draft: { title: 'Existing', content: candidate },
+      imageMutationBusy: false,
+    });
+
+    const nextOwner = imageMutationOwner(7, fileId);
+    expect(await coordinator.prepareImageMutation(nextOwner)).toEqual({ id: 7, version: 3 });
+    const newer = {
+      ...detail(7, 5, { title: 'Remote edit', content: textDocument('Remote') }),
+      imageCount: 0,
+    };
+    expect(coordinator.completeImageMutation(newer, 4, 3, candidate, nextOwner)).toBe(false);
+    expect(coordinator.snapshot()).toMatchObject({
+      phase: 'conflict',
+      persisted: { id: 7, version: 5 },
+      draft: { title: 'Existing', content: candidate },
+      imageMutationBusy: false,
+    });
+    coordinator.dispose();
+  });
+
   it('reconciles a readable Note after uncertain delete without acknowledging a changed draft', async () => {
     vi.useFakeTimers();
     const initial = { title: 'Existing', content: null };
