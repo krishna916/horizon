@@ -1,6 +1,7 @@
 package com.krishnamurti.horizon.note.infrastructure;
 
 import com.krishnamurti.horizon.note.domain.NoteFile;
+import com.krishnamurti.horizon.note.domain.NoteFileRole;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.persistence.EntityManager;
 import java.util.Collection;
@@ -37,12 +38,12 @@ public class NoteFileRepository {
                     + "AND note_file.removed_at IS NULL AND note_file.role = 'ATTACHMENT' "
                     + "ORDER BY note_file.attached_at, note_file.file_id";
 
-    private static final String PENDING_ATTACHMENT_PRUNE_SQL =
+    private static final String PENDING_UPLOAD_PRUNE_SQL =
             "SELECT note_file.* FROM note_file "
                     + "JOIN note ON note.id = note_file.note_id "
                     + "WHERE note.user_id = :userId AND note.deleted_at IS NULL "
                     + "AND note_file.note_id = :noteId AND note_file.attached_at IS NULL "
-                    + "AND note_file.removed_at IS NULL AND note_file.role = 'ATTACHMENT' "
+                    + "AND note_file.removed_at IS NULL AND note_file.role = :role "
                     + "ORDER BY note_file.prepared_at, note_file.file_id "
                     + "LIMIT :limit OFFSET :offset";
 
@@ -111,12 +112,13 @@ public class NoteFileRepository {
     }
 
     @Transactional(readOnly = true)
-    public List<NoteFile> findPendingAttachmentsForPruning(
-            Long userId, Long noteId, long offset, int limit) {
+    public List<NoteFile> findPendingForPruning(
+            Long userId, Long noteId, NoteFileRole role, long offset, int limit) {
         return entityManager
-                .createNativeQuery(PENDING_ATTACHMENT_PRUNE_SQL, NoteFile.class)
+                .createNativeQuery(PENDING_UPLOAD_PRUNE_SQL, NoteFile.class)
                 .setParameter("userId", userId)
                 .setParameter("noteId", noteId)
+                .setParameter("role", role.name())
                 .setParameter("offset", offset)
                 .setParameter("limit", limit)
                 .getResultList();

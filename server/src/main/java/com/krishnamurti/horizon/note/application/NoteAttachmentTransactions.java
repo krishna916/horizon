@@ -4,13 +4,9 @@ import com.krishnamurti.horizon.file.api.FileOperationException;
 import com.krishnamurti.horizon.file.api.FileService;
 import com.krishnamurti.horizon.file.api.command.ClaimFileCommand;
 import com.krishnamurti.horizon.file.api.command.CleanupFileCommand;
-import com.krishnamurti.horizon.file.api.command.PrepareFileCommand;
 import com.krishnamurti.horizon.file.api.model.ClaimResult;
-import com.krishnamurti.horizon.file.api.model.FileDescriptor;
-import com.krishnamurti.horizon.file.api.model.FileLifecycle;
 import com.krishnamurti.horizon.file.api.model.FileReference;
 import com.krishnamurti.horizon.file.api.model.FileScope;
-import com.krishnamurti.horizon.file.api.model.FileSnapshot;
 import com.krishnamurti.horizon.note.domain.Note;
 import com.krishnamurti.horizon.note.domain.NoteFile;
 import com.krishnamurti.horizon.note.domain.NoteFileRole;
@@ -23,7 +19,6 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
@@ -58,60 +53,6 @@ public class NoteAttachmentTransactions {
     }
 
     @Transactional
-    public PreparedUpload prepare(Long noteId, UUID idempotencyKey, FileDescriptor descriptor) {
-        Long userId = currentUserId();
-        requireOwnedLiveNote(noteId, userId);
-        FileScope scope = NoteFileBinding.scope(userId, noteId, NoteFileRole.ATTACHMENT);
-        FileSnapshot snapshot =
-                fileService.prepare(new PrepareFileCommand(idempotencyKey, scope, descriptor));
-        FileReference reference = new FileReference(snapshot.fileId(), scope);
-        Optional<NoteFile> existing =
-                noteFileRepository.lockOwned(userId, noteId, snapshot.fileId());
-
-        if (snapshot.lifecycle() == FileLifecycle.PREPARED
-                || snapshot.lifecycle() == FileLifecycle.VERIFIED) {
-            if (existing.isEmpty()) {
-                noteFileRepository.insert(
-                        NoteFile.prepare(
-                                snapshot.fileId(),
-                                noteId,
-                                NoteFileRole.ATTACHMENT,
-                                snapshot.createdAt()));
-            } else if (existing.get().getRole() != NoteFileRole.ATTACHMENT
-                    || !existing.get().isPending()) {
-                throw new NoteNotFoundException(noteId);
-            }
-        } else if (snapshot.lifecycle() == FileLifecycle.CLAIMED) {
-            if (existing.isEmpty()
-                    || existing.get().getRole() != NoteFileRole.ATTACHMENT
-                    || !existing.get().isLive()) {
-                throw new NoteNotFoundException(noteId);
-            }
-        } else if (existing.isPresent() && existing.get().getRole() != NoteFileRole.ATTACHMENT) {
-            throw new NoteNotFoundException(noteId);
-        }
-        return new PreparedUpload(reference, snapshot);
-    }
-
-    @Transactional
-    public UploadAdmission authorize(Long noteId, UUID fileId, boolean pendingOnly) {
-        Long userId = currentUserId();
-        requireOwnedLiveNote(noteId, userId);
-        NoteFile association =
-                noteFileRepository
-                        .lockOwned(userId, noteId, fileId)
-                        .filter(row -> row.getRole() == NoteFileRole.ATTACHMENT)
-                        .orElseThrow(() -> new NoteNotFoundException(noteId));
-        if (pendingOnly && !association.isPending()) {
-            throw new NoteNotFoundException(noteId);
-        }
-        return admission(
-                new FileReference(
-                        fileId, NoteFileBinding.scope(userId, noteId, NoteFileRole.ATTACHMENT)),
-                association);
-    }
-
-    @Transactional
     public AttachmentAdmission authorizeLiveAttachment(Long noteId, UUID fileId) {
         Long userId = currentUserId();
         requireOwnedLiveNote(noteId, userId);
@@ -128,18 +69,6 @@ public class NoteAttachmentTransactions {
         Long userId = currentUserId();
         requireOwnedLiveNote(noteId, userId);
         return noteFileRepository.findLive(userId, noteId).stream()
-                .map(row -> attachmentAdmission(userId, noteId, row))
-                .toList();
-    }
-
-    @Transactional
-    public List<AttachmentAdmission> pendingAttachmentsForPruning(
-            Long noteId, long offset, int limit) {
-        Long userId = currentUserId();
-        requireOwnedLiveNote(noteId, userId);
-        return noteFileRepository
-                .findPendingAttachmentsForPruning(userId, noteId, offset, limit)
-                .stream()
                 .map(row -> attachmentAdmission(userId, noteId, row))
                 .toList();
     }
@@ -232,35 +161,6 @@ public class NoteAttachmentTransactions {
         return mutationResult(userId, note);
     }
 
-    @Transactional
-    public UploadAdmission reconcile(Long noteId, UUID fileId, FileLifecycle lifecycle) {
-        Long userId = currentUserId();
-        requireOwnedLiveNote(noteId, userId);
-        Optional<NoteFile> association = noteFileRepository.lockOwned(userId, noteId, fileId);
-        if (association.isPresent() && association.get().getRole() != NoteFileRole.ATTACHMENT) {
-            throw new NoteNotFoundException(noteId);
-        }
-
-        if (isTerminal(lifecycle) && association.isPresent() && association.get().isPending()) {
-            noteFileRepository.deletePending(association.get());
-            association = Optional.empty();
-        }
-
-        if (lifecycle == FileLifecycle.CLAIMED
-                && (association.isEmpty() || !association.get().isLive())) {
-            throw new NoteNotFoundException(noteId);
-        }
-        if (association.isEmpty() && !isTerminal(lifecycle)) {
-            throw new NoteNotFoundException(noteId);
-        }
-        FileReference reference =
-                new FileReference(
-                        fileId, NoteFileBinding.scope(userId, noteId, NoteFileRole.ATTACHMENT));
-        return association
-                .map(row -> admission(reference, row))
-                .orElseGet(() -> new UploadAdmission(reference, null, null, false));
-    }
-
     private void requireOwnedLiveNote(Long noteId, Long userId) {
         if (noteRepository.lockOwnedForTagWrite(noteId, userId).isEmpty()) {
             throw new NoteNotFoundException(noteId);
@@ -272,14 +172,6 @@ public class NoteAttachmentTransactions {
                 .getCurrentUserId()
                 .orElseThrow(
                         () -> new InsufficientAuthenticationException("User is not authenticated"));
-    }
-
-    private static UploadAdmission admission(FileReference reference, NoteFile association) {
-        return new UploadAdmission(
-                reference,
-                association.getAttachedAt(),
-                association.getRemovedAt(),
-                association.isPending());
     }
 
     private static AttachmentAdmission attachmentAdmission(
@@ -303,17 +195,6 @@ public class NoteAttachmentTransactions {
                         .getOrDefault(noteId, 0L);
         return new NoteAttachmentMutationResult(note, tags, attachmentCount);
     }
-
-    private static boolean isTerminal(FileLifecycle lifecycle) {
-        return lifecycle == FileLifecycle.EXPIRED
-                || lifecycle == FileLifecycle.CLEANUP_REQUESTED
-                || lifecycle == FileLifecycle.PURGED;
-    }
-
-    public record PreparedUpload(FileReference reference, FileSnapshot snapshot) {}
-
-    public record UploadAdmission(
-            FileReference reference, Instant attachedAt, Instant removedAt, boolean pending) {}
 
     public record AttachmentAdmission(FileReference reference, Instant attachedAt) {}
 }

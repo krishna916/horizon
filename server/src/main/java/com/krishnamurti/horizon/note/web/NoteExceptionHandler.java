@@ -21,7 +21,12 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /** Note-specific RFC 9457 Problem Details for validation, conflicts, and owner-safe reads. */
-@RestControllerAdvice(assignableTypes = {NoteController.class, NoteAttachmentController.class})
+@RestControllerAdvice(
+        assignableTypes = {
+            NoteController.class,
+            NoteAttachmentController.class,
+            NoteInlineImageController.class
+        })
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class NoteExceptionHandler {
 
