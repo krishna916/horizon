@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -53,6 +54,14 @@ public class NoteFileRepository {
                     + "AND note_file.attached_at IS NOT NULL AND note_file.removed_at IS NULL "
                     + "AND note_file.role = 'ATTACHMENT' "
                     + "GROUP BY note_file.note_id ORDER BY note_file.note_id";
+
+    private static final String LIVE_INLINE_IMAGE_IDS_SQL =
+            "SELECT note_file.file_id FROM note_file "
+                    + "JOIN note ON note.id = note_file.note_id "
+                    + "WHERE note.user_id = :userId AND note.deleted_at IS NULL "
+                    + "AND note_file.note_id = :noteId AND note_file.file_id IN (:fileIds) "
+                    + "AND note_file.attached_at IS NOT NULL AND note_file.removed_at IS NULL "
+                    + "AND note_file.role = 'INLINE_IMAGE'";
 
     private final EntityManager entityManager;
     private final NamedParameterJdbcTemplate namedParameterJdbcTemplate;
@@ -132,6 +141,24 @@ public class NoteFileRepository {
                                         resultSet.getLong("attachment_count")));
         rows.forEach(entry -> counts.put(entry.getKey(), entry.getValue()));
         return Map.copyOf(counts);
+    }
+
+    /** Returns live, owner-scoped inline image references in one batched query. */
+    @Transactional(readOnly = true)
+    public Set<UUID> findLiveInlineImageIds(Long userId, Long noteId, Collection<UUID> fileIds) {
+        if (fileIds.isEmpty()) {
+            return Set.of();
+        }
+
+        List<UUID> ids =
+                namedParameterJdbcTemplate.query(
+                        LIVE_INLINE_IMAGE_IDS_SQL,
+                        new MapSqlParameterSource()
+                                .addValue("userId", userId)
+                                .addValue("noteId", noteId)
+                                .addValue("fileIds", List.copyOf(fileIds)),
+                        (resultSet, rowNumber) -> resultSet.getObject("file_id", UUID.class));
+        return Set.copyOf(ids);
     }
 
     private Optional<NoteFile> queryAssociation(String sql, Long userId, Long noteId, UUID fileId) {

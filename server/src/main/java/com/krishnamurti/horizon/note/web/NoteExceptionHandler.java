@@ -3,6 +3,7 @@ package com.krishnamurti.horizon.note.web;
 import com.krishnamurti.horizon.file.api.FileOperationException;
 import com.krishnamurti.horizon.note.application.InvalidNoteTagReferenceException;
 import com.krishnamurti.horizon.note.application.NoteCreationConflictException;
+import com.krishnamurti.horizon.note.application.NoteImageReferenceConflictException;
 import com.krishnamurti.horizon.note.application.NoteNotFoundException;
 import com.krishnamurti.horizon.note.application.NoteVersionConflictException;
 import com.krishnamurti.horizon.note.domain.InvalidNoteException;
@@ -36,7 +37,11 @@ public class NoteExceptionHandler {
         return detail;
     }
 
-    @ExceptionHandler({NoteCreationConflictException.class, NoteVersionConflictException.class})
+    @ExceptionHandler({
+        NoteCreationConflictException.class,
+        NoteImageReferenceConflictException.class,
+        NoteVersionConflictException.class
+    })
     @ResponseStatus(HttpStatus.CONFLICT)
     public ProblemDetail handleConflict(RuntimeException exception) {
         ProblemDetail detail = ProblemDetail.forStatus(HttpStatus.CONFLICT);

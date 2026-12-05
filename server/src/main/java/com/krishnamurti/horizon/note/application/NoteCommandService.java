@@ -25,6 +25,7 @@ public class NoteCommandService implements NoteRecoveryApi {
     private final NoteRepository noteRepository;
     private final CurrentUserProvider currentUserProvider;
     private final NoteTagAssignmentService noteTagAssignmentService;
+    private final NoteImageReferencePolicy noteImageReferencePolicy;
 
     @SuppressFBWarnings(
             value = "EI_EXPOSE_REP2",
@@ -33,10 +34,12 @@ public class NoteCommandService implements NoteRecoveryApi {
     public NoteCommandService(
             NoteRepository noteRepository,
             CurrentUserProvider currentUserProvider,
-            NoteTagAssignmentService noteTagAssignmentService) {
+            NoteTagAssignmentService noteTagAssignmentService,
+            NoteImageReferencePolicy noteImageReferencePolicy) {
         this.noteRepository = noteRepository;
         this.currentUserProvider = currentUserProvider;
         this.noteTagAssignmentService = noteTagAssignmentService;
+        this.noteImageReferencePolicy = noteImageReferencePolicy;
     }
 
     @Transactional
@@ -165,7 +168,9 @@ public class NoteCommandService implements NoteRecoveryApi {
                                 () ->
                                         new InsufficientAuthenticationException(
                                                 "User is not authenticated"));
-        Note note = noteRepository.saveAndFlush(Note.create(userId, title, content, intent));
+        Note note = Note.create(userId, title, content, intent);
+        noteImageReferencePolicy.validateCreate(note.getContent());
+        note = noteRepository.saveAndFlush(note);
         if (!tags.isEmpty()) {
             noteTagAssignmentService.replace(userId, note.getId(), tags);
         }
@@ -189,8 +194,12 @@ public class NoteCommandService implements NoteRecoveryApi {
             throw new NoteVersionConflictException();
         }
 
-        String originalTitle = note.getTitle();
         Map<String, Object> originalContent = note.getContent();
+        Map<String, Object> candidateContent =
+                patch.content().present() ? patch.content().value() : originalContent;
+        noteImageReferencePolicy.validatePatch(userId, noteId, originalContent, candidateContent);
+
+        String originalTitle = note.getTitle();
         boolean tagsChanged =
                 patch.tags().present()
                         && noteTagAssignmentService.replace(userId, noteId, patch.tags().value());

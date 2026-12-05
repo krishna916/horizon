@@ -136,6 +136,36 @@ class NoteControllerIntegrationTest {
     }
 
     @Test
+    void createRejectsImageReferencesWithoutCreatingNoteOrReceipt() throws Exception {
+        String key = UUID.randomUUID().toString();
+        String fileId = UUID.randomUUID().toString();
+
+        mockMvc.perform(
+                        post("/api/v1/notes")
+                                .cookie(ownerCookie)
+                                .header("Idempotency-Key", key)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"title\":\"Image note\",\"content\":{\"type\":\"doc\","
+                                            + "\"content\":[{\"type\":\"image\",\"attrs\":{\"fileId\":\""
+                                                + fileId
+                                                + "\"}}]}}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.title").value("Note Conflict"));
+
+        assertThat(
+                        jdbcTemplate.queryForObject(
+                                "SELECT COUNT(*) FROM note WHERE user_id = ?", Long.class, ownerId))
+                .isZero();
+        assertThat(
+                        jdbcTemplate.queryForObject(
+                                "SELECT COUNT(*) FROM note_creation_request WHERE user_id = ?",
+                                Long.class,
+                                ownerId))
+                .isZero();
+    }
+
+    @Test
     void tagOnlyAndNullTagCreatesAreRejectedWithoutWrites() throws Exception {
         mockMvc.perform(
                         post("/api/v1/notes")
