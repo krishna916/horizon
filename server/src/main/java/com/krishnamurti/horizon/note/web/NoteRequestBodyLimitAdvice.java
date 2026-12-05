@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.RequestBodyAdviceAdapter;
 
 /** Bounds raw JSON request reads for Note creation and updates before Jackson deserializes them. */
-@ControllerAdvice(assignableTypes = NoteController.class)
+@ControllerAdvice(assignableTypes = {NoteController.class, NoteInlineImageController.class})
 public final class NoteRequestBodyLimitAdvice extends RequestBodyAdviceAdapter {
 
     public static final long MAX_REQUEST_BYTES = 2_097_152;
@@ -24,7 +24,9 @@ public final class NoteRequestBodyLimitAdvice extends RequestBodyAdviceAdapter {
             Type targetType,
             Class<? extends HttpMessageConverter<?>> converterType) {
         Method method = parameter.getMethod();
-        return method != null && java.util.Set.of("create", "update").contains(method.getName());
+        return method != null
+                && java.util.Set.of("create", "update", "finalizeImage", "removeImages")
+                        .contains(method.getName());
     }
 
     @Override

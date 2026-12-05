@@ -30,6 +30,13 @@ public class NoteFileRepository {
     private static final String LOCK_OWNED_ASSOCIATION_SQL =
             OWNED_ASSOCIATION_SQL + " FOR UPDATE OF note_file";
 
+    private static final String LOCK_OWNED_ASSOCIATIONS_IN_ORDER_SQL =
+            "SELECT note_file.* FROM note_file "
+                    + "JOIN note ON note.id = note_file.note_id "
+                    + "WHERE note.user_id = :userId AND note.deleted_at IS NULL "
+                    + "AND note_file.note_id = :noteId AND note_file.file_id IN (:fileIds) "
+                    + "ORDER BY note_file.file_id FOR UPDATE OF note_file";
+
     private static final String LIVE_ASSOCIATIONS_SQL =
             "SELECT note_file.* FROM note_file "
                     + "JOIN note ON note.id = note_file.note_id "
@@ -100,6 +107,19 @@ public class NoteFileRepository {
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<NoteFile> lockOwned(Long userId, Long noteId, UUID fileId) {
         return queryAssociation(LOCK_OWNED_ASSOCIATION_SQL, userId, noteId, fileId);
+    }
+
+    /** Locks image associations in stable File ID order after the owning Note lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<NoteFile> lockOwnedInFileIdOrder(
+            Long userId, Long noteId, Collection<UUID> fileIds) {
+        if (fileIds.isEmpty()) return List.of();
+        return entityManager
+                .createNativeQuery(LOCK_OWNED_ASSOCIATIONS_IN_ORDER_SQL, NoteFile.class)
+                .setParameter("userId", userId)
+                .setParameter("noteId", noteId)
+                .setParameter("fileIds", List.copyOf(fileIds))
+                .getResultList();
     }
 
     @Transactional(readOnly = true)

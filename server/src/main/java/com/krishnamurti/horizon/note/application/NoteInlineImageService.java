@@ -2,8 +2,12 @@ package com.krishnamurti.horizon.note.application;
 
 import com.krishnamurti.horizon.file.api.FileCapabilities;
 import com.krishnamurti.horizon.file.api.FileOperationException;
+import com.krishnamurti.horizon.file.api.FileService;
 import com.krishnamurti.horizon.file.api.model.FileDescriptor;
 import com.krishnamurti.horizon.file.api.model.FileFormat;
+import com.krishnamurti.horizon.file.api.model.FileSnapshot;
+import com.krishnamurti.horizon.file.api.query.InspectFileQuery;
+import com.krishnamurti.horizon.note.domain.NoteContentPolicy;
 import com.krishnamurti.horizon.note.domain.NoteFileRole;
 import com.krishnamurti.horizon.note.web.NoteTransferResponse;
 import com.krishnamurti.horizon.note.web.NoteUploadPolicyResponse;
@@ -14,6 +18,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
@@ -34,15 +40,22 @@ public class NoteInlineImageService {
 
     private final NoteFileUploadService uploads;
     private final FileCapabilities fileCapabilities;
+    private final FileService fileService;
+    private final NoteImageMutationTransactions mutationTransactions;
 
     @SuppressFBWarnings(
             value = "EI_EXPOSE_REP2",
             justification =
                     "The injected collaborators are private final Spring-managed dependencies.")
     public NoteInlineImageService(
-            NoteFileUploadService uploads, FileCapabilities fileCapabilities) {
+            NoteFileUploadService uploads,
+            FileCapabilities fileCapabilities,
+            FileService fileService,
+            NoteImageMutationTransactions mutationTransactions) {
         this.uploads = uploads;
         this.fileCapabilities = fileCapabilities;
+        this.fileService = fileService;
+        this.mutationTransactions = mutationTransactions;
     }
 
     public NoteUploadPolicyResponse policy() {
@@ -72,6 +85,61 @@ public class NoteInlineImageService {
                 uploads.inspect(noteId, fileId, NoteFileRole.INLINE_IMAGE);
         uploads.pruneTerminalPending(noteId, NoteFileRole.INLINE_IMAGE);
         return snapshot;
+    }
+
+    public NoteImageMutationResult finalizeImage(
+            Long noteId,
+            UUID fileId,
+            UUID operationId,
+            long expectedVersion,
+            Map<String, Object> candidate) {
+        Map<String, Object> canonical = NoteContentPolicy.validateAndCopy(candidate);
+        String fingerprint =
+                NoteImageMutationFingerprint.compute(
+                        "FINALIZE", noteId, fileId, expectedVersion, canonical);
+        var admission =
+                mutationTransactions.admitFinalize(noteId, fileId, operationId, fingerprint);
+        if (admission.replay() != null) return admission.replay();
+
+        FileSnapshot inspected = fileService.inspect(new InspectFileQuery(admission.reference()));
+        try {
+            return mutationTransactions.finalizeImage(
+                    noteId,
+                    fileId,
+                    operationId,
+                    expectedVersion,
+                    fingerprint,
+                    canonical,
+                    inspected);
+        } catch (DuplicateKeyException exception) {
+            throw new NoteImageReferenceConflictException();
+        } catch (OptimisticLockingFailureException exception) {
+            NoteImageMutationResult replay =
+                    mutationTransactions.replayAfterRace(
+                            noteId, operationId, "FINALIZE", fingerprint);
+            if (replay != null) return replay;
+            throw new NoteVersionConflictException();
+        }
+    }
+
+    public NoteImageMutationResult removeImages(
+            Long noteId, UUID operationId, long expectedVersion, Map<String, Object> candidate) {
+        Map<String, Object> canonical = NoteContentPolicy.validateAndCopy(candidate);
+        String fingerprint =
+                NoteImageMutationFingerprint.compute(
+                        "REMOVE", noteId, null, expectedVersion, canonical);
+        try {
+            return mutationTransactions.removeImages(
+                    noteId, operationId, expectedVersion, fingerprint, canonical);
+        } catch (DuplicateKeyException exception) {
+            throw new NoteImageReferenceConflictException();
+        } catch (OptimisticLockingFailureException exception) {
+            NoteImageMutationResult replay =
+                    mutationTransactions.replayAfterRace(
+                            noteId, operationId, "REMOVE", fingerprint);
+            if (replay != null) return replay;
+            throw new NoteVersionConflictException();
+        }
     }
 
     private void validateImageDescriptor(FileDescriptor descriptor) {

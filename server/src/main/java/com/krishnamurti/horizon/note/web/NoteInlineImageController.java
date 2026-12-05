@@ -23,15 +23,22 @@ public class NoteInlineImageController {
 
     private final NoteInlineImageService imageService;
     private final NoteAttachmentRequestMapper requestMapper;
+    private final NoteRequestMapper noteRequestMapper;
+    private final NoteResponseMapper responseMapper;
 
     @SuppressFBWarnings(
             value = "EI_EXPOSE_REP2",
             justification =
                     "The injected collaborators are private final Spring-managed dependencies.")
     public NoteInlineImageController(
-            NoteInlineImageService imageService, NoteAttachmentRequestMapper requestMapper) {
+            NoteInlineImageService imageService,
+            NoteAttachmentRequestMapper requestMapper,
+            NoteRequestMapper noteRequestMapper,
+            NoteResponseMapper responseMapper) {
         this.imageService = imageService;
         this.requestMapper = requestMapper;
+        this.noteRequestMapper = noteRequestMapper;
+        this.responseMapper = responseMapper;
     }
 
     @GetMapping("/images/policy")
@@ -69,5 +76,45 @@ public class NoteInlineImageController {
     @GetMapping("/{id}/images/{fileId}/upload")
     public NoteUploadSnapshotResponse inspect(@PathVariable Long id, @PathVariable String fileId) {
         return imageService.inspect(id, requestMapper.parseCanonicalUuid(fileId, "fileId"));
+    }
+
+    @PostMapping("/{id}/images/{fileId}/finalize")
+    public NoteImageMutationResponse finalizeImage(
+            @PathVariable Long id,
+            @PathVariable String fileId,
+            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(name = "X-Expected-Version", required = false) String rawVersion,
+            @RequestBody NoteImageMutationRequest request) {
+        UUID operationId = requestMapper.parseCanonicalUuid(idempotencyKey, "Idempotency-Key");
+        long expectedVersion = noteRequestMapper.parseExpectedVersionHeader(rawVersion);
+        var result =
+                imageService.finalizeImage(
+                        id,
+                        requestMapper.parseCanonicalUuid(fileId, "fileId"),
+                        operationId,
+                        expectedVersion,
+                        noteRequestMapper.toImageMutationContent(request));
+        return new NoteImageMutationResponse(
+                result.committedVersion(),
+                responseMapper.toDetail(result.note(), result.tags(), result.attachmentCount()));
+    }
+
+    @PostMapping("/{id}/images/remove")
+    public NoteImageMutationResponse removeImages(
+            @PathVariable Long id,
+            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(name = "X-Expected-Version", required = false) String rawVersion,
+            @RequestBody NoteImageMutationRequest request) {
+        UUID operationId = requestMapper.parseCanonicalUuid(idempotencyKey, "Idempotency-Key");
+        long expectedVersion = noteRequestMapper.parseExpectedVersionHeader(rawVersion);
+        var result =
+                imageService.removeImages(
+                        id,
+                        operationId,
+                        expectedVersion,
+                        noteRequestMapper.toImageMutationContent(request));
+        return new NoteImageMutationResponse(
+                result.committedVersion(),
+                responseMapper.toDetail(result.note(), result.tags(), result.attachmentCount()));
     }
 }

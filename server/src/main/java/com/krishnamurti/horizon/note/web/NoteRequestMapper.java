@@ -135,6 +135,19 @@ public class NoteRequestMapper {
                         : FieldUpdate.absent());
     }
 
+    public Map<String, Object> toImageMutationContent(NoteImageMutationRequest request) {
+        Map<String, JsonNode> fields = request.fields();
+        if (!fields.keySet().equals(Set.of(CONTENT_FIELD))) {
+            fields.keySet().stream()
+                    .filter(field -> !CONTENT_FIELD.equals(field))
+                    .findFirst()
+                    .ifPresent(field -> fail(field, "Field is not supported."));
+            fail(CONTENT_FIELD, "Must be present.");
+        }
+        return com.krishnamurti.horizon.note.domain.NoteContentPolicy.validateAndCopy(
+                content(fields, CONTENT_FIELD));
+    }
+
     public long parseExpectedVersionHeader(String raw) {
         if (raw == null || raw.isBlank() || !raw.matches("[0-9]+")) {
             throw new NoteRequestValidationException(
