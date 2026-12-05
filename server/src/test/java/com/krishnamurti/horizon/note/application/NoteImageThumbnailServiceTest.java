@@ -105,14 +105,30 @@ class NoteImageThumbnailServiceTest {
     }
 
     @Test
-    void appliesExifOrientationBeforeSizingTheThumbnail() throws Exception {
-        byte[] rotatedJpeg = withExifOrientation(jpeg(2, 3), 6);
+    void appliesAllExifOrientationsBeforeSizingTheThumbnail() throws Exception {
+        byte[] source = jpeg(2, 3);
+        for (int orientation = 2; orientation <= 8; orientation++) {
+            BufferedImage thumbnail =
+                    decode(
+                            service.generate(
+                                    fileContent(
+                                            FileFormat.JPEG,
+                                            withExifOrientation(source, orientation))));
+            boolean swapsDimensions = orientation >= 5;
+            assertEquals(
+                    swapsDimensions ? 3 : 2, thumbnail.getWidth(), "orientation " + orientation);
+            assertEquals(
+                    swapsDimensions ? 2 : 3, thumbnail.getHeight(), "orientation " + orientation);
+        }
 
-        BufferedImage thumbnail =
-                decode(service.generate(fileContent(FileFormat.JPEG, rotatedJpeg)));
-
-        assertEquals(3, thumbnail.getWidth());
-        assertEquals(2, thumbnail.getHeight());
+        BufferedImage bigEndianThumbnail =
+                decode(
+                        service.generate(
+                                fileContent(
+                                        FileFormat.JPEG,
+                                        withExifOrientation(source, 6, ByteOrder.BIG_ENDIAN))));
+        assertEquals(3, bigEndianThumbnail.getWidth());
+        assertEquals(2, bigEndianThumbnail.getHeight());
     }
 
     @Test
@@ -310,6 +326,30 @@ class NoteImageThumbnailServiceTest {
     }
 
     @Test
+    void providerStreamReadFailureMapsToStorageUnavailable() {
+        InputStream brokenStream =
+                new InputStream() {
+                    @Override
+                    public int read() throws IOException {
+                        throw new IOException("provider read failed");
+                    }
+
+                    @Override
+                    public int read(byte[] target, int offset, int length) throws IOException {
+                        throw new IOException("provider read failed");
+                    }
+                };
+        FileContent source = content(FileFormat.PNG, "source.png", 1, brokenStream);
+
+        var failure =
+                assertThrows(
+                        com.krishnamurti.horizon.file.api.FileOperationException.class,
+                        () -> service.generate(source));
+
+        assertEquals("STORAGE_UNAVAILABLE", failure.reason().name());
+    }
+
+    @Test
     void providerStreamCloseFailureOverridesInvalidImageFailure() {
         FileContent source =
                 new FileContent(
@@ -342,6 +382,59 @@ class NoteImageThumbnailServiceTest {
                                         fileContent(FileFormat.PNG, new byte[] {1})));
 
         assertEquals("TEMPORARY_STORAGE", failure.reason().name());
+    }
+
+    @Test
+    void unsupportedPrivateTemporaryStorageMapsToServiceUnavailableBeforeReading()
+            throws Exception {
+        byte[] bytes = png(8, 4, false);
+        TrackingInputStream input = new TrackingInputStream(bytes);
+        FileContent source = content(FileFormat.PNG, "source.png", bytes.length, input);
+        NoteImageThumbnailService unsupportedStorage =
+                new NoteImageThumbnailService(
+                        1_048_576,
+                        new java.util.concurrent.Semaphore(1),
+                        () -> {
+                            throw new UnsupportedOperationException(
+                                    "private permissions unavailable");
+                        });
+
+        NoteImageThumbnailException failure =
+                assertThrows(
+                        NoteImageThumbnailException.class,
+                        () -> unsupportedStorage.generate(source));
+
+        assertEquals("TEMPORARY_STORAGE", failure.reason().name());
+        assertEquals(
+                bytes.length,
+                input.available(),
+                "source bytes are untouched without private storage");
+        assertTrue(input.closed.get());
+    }
+
+    @Test
+    void privateSpoolFileCreationFailureMapsToServiceUnavailable() throws Exception {
+        Path[] spoolDirectory = new Path[1];
+        NoteImageThumbnailService serviceWithMissingSpoolDirectory =
+                new NoteImageThumbnailService(
+                        1_048_576,
+                        new java.util.concurrent.Semaphore(1),
+                        () -> {
+                            spoolDirectory[0] =
+                                    Files.createTempDirectory("horizon-thumbnail-missing-");
+                            Files.delete(spoolDirectory[0]);
+                            return spoolDirectory[0];
+                        });
+
+        NoteImageThumbnailException failure =
+                assertThrows(
+                        NoteImageThumbnailException.class,
+                        () ->
+                                serviceWithMissingSpoolDirectory.generate(
+                                        fileContent(FileFormat.PNG, png(8, 4, false))));
+
+        assertEquals("TEMPORARY_STORAGE", failure.reason().name());
+        assertFalse(Files.exists(spoolDirectory[0]));
     }
 
     @Test
@@ -521,41 +614,23 @@ class NoteImageThumbnailServiceTest {
     }
 
     private static byte[] withExifOrientation(byte[] jpeg, int orientation) {
-        byte[] payload =
-                new byte[] {
-                    'E',
-                    'x',
-                    'i',
-                    'f',
-                    0,
-                    0,
-                    'I',
-                    'I',
-                    42,
-                    0,
-                    8,
-                    0,
-                    0,
-                    0,
-                    1,
-                    0,
-                    0x12,
-                    0x01,
-                    3,
-                    0,
-                    1,
-                    0,
-                    0,
-                    0,
-                    (byte) orientation,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0
-                };
+        return withExifOrientation(jpeg, orientation, ByteOrder.LITTLE_ENDIAN);
+    }
+
+    private static byte[] withExifOrientation(byte[] jpeg, int orientation, ByteOrder order) {
+        ByteBuffer exif = ByteBuffer.allocate(32).order(order);
+        exif.put(new byte[] {'E', 'x', 'i', 'f', 0, 0});
+        exif.put(order == ByteOrder.LITTLE_ENDIAN ? new byte[] {'I', 'I'} : new byte[] {'M', 'M'});
+        exif.putShort((short) 42);
+        exif.putInt(8);
+        exif.putShort((short) 1);
+        exif.putShort((short) 0x0112);
+        exif.putShort((short) 3);
+        exif.putInt(1);
+        exif.putShort((short) orientation);
+        exif.putShort((short) 0);
+        exif.putInt(0);
+        byte[] payload = exif.array();
         int segmentLength = payload.length + 2;
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         output.write(jpeg, 0, 2);

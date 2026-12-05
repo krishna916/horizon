@@ -169,7 +169,7 @@ public final class NoteImageThumbnailService {
         Path spoolDirectory;
         try {
             spoolDirectory = tempSpoolDirectoryFactory.create();
-        } catch (IOException | SecurityException failure) {
+        } catch (IOException | SecurityException | UnsupportedOperationException failure) {
             throw temporaryStorage(failure);
         }
         try (TemporarySpoolFiles spoolFiles = new TemporarySpoolFiles(spoolDirectory)) {
@@ -242,14 +242,9 @@ public final class NoteImageThumbnailService {
     }
 
     private static Path createPrivateTempDirectory() throws IOException {
-        try {
-            return Files.createTempDirectory(
-                    "horizon-note-thumbnail-",
-                    PosixFilePermissions.asFileAttribute(PRIVATE_DIRECTORY_PERMISSIONS));
-        } catch (UnsupportedOperationException unsupported) {
-            // The platform's temp-directory defaults are used where POSIX permissions do not exist.
-            return Files.createTempDirectory("horizon-note-thumbnail-");
-        }
+        return Files.createTempDirectory(
+                "horizon-note-thumbnail-",
+                PosixFilePermissions.asFileAttribute(PRIVATE_DIRECTORY_PERMISSIONS));
     }
 
     private static Path createPrivateTempFile(Path directory) throws IOException {
