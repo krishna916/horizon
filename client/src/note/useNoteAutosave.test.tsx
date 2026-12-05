@@ -40,6 +40,7 @@ const initial: NoteDetail = {
   content: null,
   tags: [],
   attachmentCount: 0,
+  imageCount: 0,
   version: 2,
   inbox: false,
   archivedAt: null,

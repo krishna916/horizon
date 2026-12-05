@@ -178,6 +178,7 @@ const archivedNote: NoteDetail = {
   content,
   tags: [],
   attachmentCount: 0,
+  imageCount: 0,
   version: 2,
   inbox: false,
   archivedAt: '2026-11-08T10:00:00Z',

@@ -22,6 +22,7 @@ function note(version = 2, title = 'Attachment note'): NoteDetail {
     content: null,
     tags: [],
     attachmentCount: version - 1,
+    imageCount: 0,
     version,
     inbox: false,
     archivedAt: null,

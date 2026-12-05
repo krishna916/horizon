@@ -16,6 +16,7 @@ const detail = (id: number, version: number, draft: NoteDraft): NoteDetail => ({
   content: draft.content,
   tags: [],
   attachmentCount: 0,
+  imageCount: 0,
   version,
   inbox: false,
   archivedAt: null,

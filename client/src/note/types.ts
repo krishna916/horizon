@@ -11,6 +11,7 @@ export interface NoteSummary {
   preview: RichTextDocument | null;
   tags: Tag[];
   attachmentCount: number;
+  imageCount: number;
   version: number;
   inbox: boolean;
   archivedAt: string | null;

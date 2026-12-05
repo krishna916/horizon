@@ -18,6 +18,7 @@ const summary: NoteSummary = {
   preview: null,
   tags: [],
   attachmentCount: 0,
+  imageCount: 0,
   version: 4,
   inbox: true,
   archivedAt: null,
