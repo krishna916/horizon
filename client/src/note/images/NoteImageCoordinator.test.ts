@@ -585,4 +585,231 @@ describe('NoteImageCoordinator', () => {
     );
     harness.coordinator.dispose();
   });
+
+  it('restores only note-bound stages with valid placeholder anchors', () => {
+    const recovery: NoteImageRecoveryState = {
+      generation: 4,
+      noteId: 99,
+      stages: [
+        {
+          id: 'recovered-other-note',
+          filename: 'photo.png',
+          sizeBytes: 5,
+          fileId,
+          uploadKey: 'staged-key',
+          descriptor: null,
+          anchor: { from: 1, to: 1, revision: 0 },
+          editorDocument: original,
+        },
+        {
+          id: 'recovered-lost-anchor',
+          filename: 'other.png',
+          sizeBytes: 4,
+          fileId: null,
+          uploadKey: null,
+          descriptor: null,
+          anchor: { from: -1, to: -1, revision: 0 },
+          editorDocument: original,
+        },
+      ],
+    };
+    const harness = createHarness({ recovery });
+    vi.spyOn(harness.adapter, 'resolveAnchor').mockReturnValue(1);
+
+    harness.coordinator.restore(harness.adapter, recovery);
+    harness.coordinator.restore(harness.adapter, recovery);
+
+    expect(harness.entries).toHaveLength(2);
+    expect(harness.entries[0]).toMatchObject({
+      id: 'recovered-other-note',
+      phase: 'needs-file',
+      fileId: null,
+      error: 'Select this image again to stage it for this Note.',
+    });
+    expect(harness.entries[1]).toMatchObject({
+      id: 'recovered-lost-anchor',
+      phase: 'needs-placement',
+      retryable: false,
+    });
+    expect(harness.adapter.insertPlaceholder).toHaveBeenCalledOnce();
+    expect(harness.adapter.removePlaceholder).toHaveBeenCalledWith('recovered-lost-anchor');
+    harness.coordinator.dispose();
+  });
+
+  it('keeps a recovered image outcome unknown when the status request fails', async () => {
+    const recovery: NoteImageRecoveryState = {
+      generation: 0,
+      noteId: 42,
+      stages: [
+        {
+          id: 'recovered-image',
+          filename: 'photo.png',
+          sizeBytes: 5,
+          fileId,
+          uploadKey: 'upload-key',
+          descriptor: null,
+          anchor: { from: 1, to: 1, revision: 0 },
+          editorDocument: original,
+          mutation: {
+            owner: {
+              id: 'operation-key',
+              kind: 'image-finalize',
+              noteId: 42,
+              fileId,
+              generation: 0,
+            },
+            key: 'operation-key',
+            expectedVersion: 3,
+            content: inserted,
+            originalDocument: original,
+            editorRevision: 0,
+          },
+        },
+      ],
+    };
+    const getNote = vi.fn().mockRejectedValue(new Error('private server detail'));
+    const harness = createHarness({ recovery, getNote });
+    harness.coordinator.restore(harness.adapter, recovery);
+    await harness.coordinator.waitForIdle();
+
+    expect(getNote).toHaveBeenCalledOnce();
+    expect(harness.transport.finalize).not.toHaveBeenCalled();
+    expect(harness.entries[0]).toMatchObject({
+      phase: 'outcome-unknown',
+      retryable: true,
+      error: 'The image commit remains unknown. Retry to check the same operation.',
+    });
+    expect(harness.entries[0]?.error).not.toContain('private server detail');
+    harness.coordinator.dispose();
+  });
+
+  it('expires and removes an image reservation that can no longer accept bytes', async () => {
+    const harness = createHarness({
+      prepare: vi.fn().mockResolvedValue(upload('EXPIRED')),
+    });
+    const [id] = harness.coordinator.addFiles(
+      [new File(['image'], 'photo.png')],
+      1,
+      harness.adapter
+    );
+    await harness.coordinator.waitForIdle();
+
+    expect(harness.entries[0]).toMatchObject({ phase: 'expired', requiresFile: true });
+    expect(harness.transport.transfer).not.toHaveBeenCalled();
+
+    harness.coordinator.cancel(id!);
+
+    expect(harness.entries).toHaveLength(0);
+    expect(harness.adapter.removePlaceholder).toHaveBeenCalledWith(id);
+    harness.coordinator.dispose();
+  });
+
+  it('does not accept an unsupported file for a recovered image stage', async () => {
+    const recovery: NoteImageRecoveryState = {
+      generation: 0,
+      noteId: 42,
+      stages: [
+        {
+          id: 'recovered-image',
+          filename: 'photo.png',
+          sizeBytes: 5,
+          fileId: null,
+          uploadKey: null,
+          descriptor: null,
+          anchor: { from: 1, to: 1, revision: 0 },
+          editorDocument: original,
+        },
+      ],
+    };
+    const harness = createHarness({ recovery });
+    harness.coordinator.restore(harness.adapter, recovery);
+
+    await harness.coordinator.reselectFile('recovered-image', new File(['text'], 'notes.txt'));
+
+    expect(harness.entries[0]).toMatchObject({
+      phase: 'needs-file',
+      error: 'Choose a JPEG, PNG, WebP, or GIF image.',
+    });
+    expect(harness.transport.prepare).not.toHaveBeenCalled();
+    harness.coordinator.dispose();
+  });
+
+  it('keeps a failed transfer status check retryable without sending another file copy', async () => {
+    const harness = createHarness({
+      transfer: vi.fn().mockRejectedValue(new Error('connection lost')),
+      inspect: vi.fn().mockRejectedValue(new Error('status unavailable')),
+    });
+
+    harness.coordinator.addFiles([new File(['image'], 'photo.png')], 1, harness.adapter);
+    await harness.coordinator.waitForIdle();
+
+    expect(harness.transport.inspect).toHaveBeenCalledOnce();
+    expect(harness.entries[0]).toMatchObject({
+      phase: 'outcome-unknown',
+      retryable: true,
+      error: 'The transfer result is unknown. Check upload status before retrying.',
+    });
+    harness.coordinator.dispose();
+  });
+
+  it('cancels a rejected image commit when the server returns a definitive client error', async () => {
+    const finalize = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('forbidden'), { response: { status: 403 } }));
+    const harness = createHarness({ finalize });
+
+    harness.coordinator.addFiles([new File(['image'], 'photo.png')], 1, harness.adapter);
+    await harness.coordinator.waitForIdle();
+
+    expect(harness.entries[0]).toMatchObject({ phase: 'failed', retryable: false });
+    expect(harness.saveLane.cancelImageMutation).toHaveBeenCalledOnce();
+    expect(harness.saveLane.markImageMutationUnknown).not.toHaveBeenCalled();
+    harness.coordinator.dispose();
+  });
+
+  it('applies a recovered removal after confirming that it committed', async () => {
+    const candidate: NoteImageRemovalCandidate = {
+      id: 'remove-1',
+      revision: 1,
+      originalDocument: inserted,
+      proposedDocument: original,
+      selection: { anchor: 1, head: 1 },
+      affectedImages: [{ fileId, removedOccurrences: 1 }],
+    };
+    const recovery: NoteImageRecoveryState = {
+      generation: 0,
+      noteId: 42,
+      stages: [],
+      pendingRemoval: {
+        candidate,
+        owner: {
+          id: 'remove-operation',
+          kind: 'image-remove',
+          noteId: 42,
+          generation: 0,
+        },
+        key: 'remove-operation',
+        target: { id: 42, version: 3 },
+      },
+    };
+    const reconcileRecoveredImageMutation = vi.fn().mockReturnValue('committed');
+    const harness = createHarness({
+      getDocument: () => inserted,
+      recovery,
+      getNote: vi.fn().mockResolvedValue(note(original)),
+      reconcileRecoveredImageMutation,
+    });
+
+    harness.coordinator.restore(harness.adapter, recovery);
+    await harness.coordinator.waitForIdle();
+
+    expect(reconcileRecoveredImageMutation).toHaveBeenCalledOnce();
+    expect(harness.adapter.applyConfirmedDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ id: candidate.id, revision: 0 }),
+      original
+    );
+    expect(harness.coordinator.hasPendingRemoval()).toBe(false);
+    expect(harness.transport.remove).not.toHaveBeenCalled();
+    harness.coordinator.dispose();
+  });
 });

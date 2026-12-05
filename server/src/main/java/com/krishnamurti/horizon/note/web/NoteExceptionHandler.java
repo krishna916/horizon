@@ -89,6 +89,8 @@ public class NoteExceptionHandler {
             NoteImageThumbnailException exception) {
         HttpStatus status =
                 exception.reason() == NoteImageThumbnailException.Reason.SATURATED
+                                || exception.reason()
+                                        == NoteImageThumbnailException.Reason.TEMPORARY_STORAGE
                         ? HttpStatus.SERVICE_UNAVAILABLE
                         : HttpStatus.UNPROCESSABLE_ENTITY;
         ProblemDetail detail = ProblemDetail.forStatus(status);

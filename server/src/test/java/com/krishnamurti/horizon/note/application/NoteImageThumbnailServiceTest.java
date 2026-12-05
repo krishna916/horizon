@@ -17,15 +17,21 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 import javax.imageio.ImageIO;
 import javax.imageio.stream.ImageInputStream;
 import org.junit.jupiter.api.Test;
@@ -206,6 +212,76 @@ class NoteImageThumbnailServiceTest {
     }
 
     @Test
+    void usesPrivateTemporaryDirectoryAndCleansItAfterThumbnailGeneration() throws Exception {
+        byte[] source = png(32, 16, false);
+        Path temporaryRoot = Path.of(System.getProperty("java.io.tmpdir"));
+        Set<Path> existingDirectories;
+        try (Stream<Path> children = Files.list(temporaryRoot)) {
+            existingDirectories =
+                    children.filter(Files::isDirectory)
+                            .filter(
+                                    path ->
+                                            path.getFileName()
+                                                    .toString()
+                                                    .startsWith("horizon-note-thumbnail-"))
+                            .collect(java.util.stream.Collectors.toSet());
+        }
+
+        CountDownLatch sourceReadStarted = new CountDownLatch(1);
+        CountDownLatch releaseSource = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<byte[]> generated =
+                    executor.submit(
+                            () ->
+                                    service.generate(
+                                            blockingContent(
+                                                    source, sourceReadStarted, releaseSource)));
+
+            assertTrue(sourceReadStarted.await(5, TimeUnit.SECONDS));
+            Path spoolDirectory;
+            try (Stream<Path> children = Files.list(temporaryRoot)) {
+                spoolDirectory =
+                        children.filter(Files::isDirectory)
+                                .filter(
+                                        path ->
+                                                path.getFileName()
+                                                        .toString()
+                                                        .startsWith("horizon-note-thumbnail-"))
+                                .filter(path -> !existingDirectories.contains(path))
+                                .findFirst()
+                                .orElse(null);
+            }
+
+            assertNotNull(spoolDirectory, "thumbnail source should use a private temp directory");
+            if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+                assertEquals(
+                        Set.of(
+                                PosixFilePermission.OWNER_READ,
+                                PosixFilePermission.OWNER_WRITE,
+                                PosixFilePermission.OWNER_EXECUTE),
+                        Files.getPosixFilePermissions(spoolDirectory));
+            }
+            try (Stream<Path> contents = Files.list(spoolDirectory)) {
+                Path spool = contents.findFirst().orElseThrow();
+                assertTrue(spool.getFileName().toString().endsWith(".source"));
+                if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+                    assertEquals(
+                            Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+                            Files.getPosixFilePermissions(spool));
+                }
+            }
+
+            releaseSource.countDown();
+            assertNotNull(generated.get(5, TimeUnit.SECONDS));
+            assertFalse(Files.exists(spoolDirectory), "private temp directory should be removed");
+        } finally {
+            releaseSource.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void malformedOrUnsupportedImageNeverFallsBackToOriginalBytes() {
         byte[] unsupported = "not an image".getBytes(java.nio.charset.StandardCharsets.UTF_8);
 
@@ -215,6 +291,130 @@ class NoteImageThumbnailServiceTest {
                         () -> service.generate(fileContent(FileFormat.PNG, unsupported)));
 
         assertEquals(NoteImageThumbnailException.Reason.UNAVAILABLE, failure.reason());
+    }
+
+    @Test
+    void providerStreamCloseFailureMapsToStorageUnavailable() throws Exception {
+        byte[] bytes = png(2, 2, true);
+        FileContent source =
+                new FileContent(
+                        metadata(FileFormat.PNG, bytes.length, "source.png"),
+                        streamThatFailsOnClose(bytes));
+
+        var failure =
+                assertThrows(
+                        com.krishnamurti.horizon.file.api.FileOperationException.class,
+                        () -> service.generate(source));
+
+        assertEquals("STORAGE_UNAVAILABLE", failure.reason().name());
+    }
+
+    @Test
+    void providerStreamCloseFailureOverridesInvalidImageFailure() {
+        FileContent source =
+                new FileContent(
+                        metadata(FileFormat.PNG, 1, "invalid.png"),
+                        streamThatFailsOnClose(new byte[] {1}));
+
+        NoteImageThumbnailException failure =
+                assertThrows(NoteImageThumbnailException.class, () -> service.generate(source));
+
+        assertEquals("TEMPORARY_STORAGE", failure.reason().name());
+        assertEquals(
+                "UNAVAILABLE", ((NoteImageThumbnailException) failure.getCause()).reason().name());
+    }
+
+    @Test
+    void temporarySpoolCreationFailureMapsToServiceUnavailable() {
+        NoteImageThumbnailService serviceWithUnavailableTemporaryStorage =
+                new NoteImageThumbnailService(
+                        1_048_576,
+                        new java.util.concurrent.Semaphore(1),
+                        () -> {
+                            throw new java.io.IOException("private filesystem detail");
+                        });
+
+        NoteImageThumbnailException failure =
+                assertThrows(
+                        NoteImageThumbnailException.class,
+                        () ->
+                                serviceWithUnavailableTemporaryStorage.generate(
+                                        fileContent(FileFormat.PNG, new byte[] {1})));
+
+        assertEquals("TEMPORARY_STORAGE", failure.reason().name());
+    }
+
+    @Test
+    void temporarySpoolCleanupFailureOverridesInvalidImageFailure() throws Exception {
+        java.nio.file.Path[] spoolDirectory = new java.nio.file.Path[1];
+        NoteImageThumbnailService serviceWithTemporaryDirectory =
+                new NoteImageThumbnailService(
+                        1_048_576,
+                        new java.util.concurrent.Semaphore(1),
+                        () -> {
+                            spoolDirectory[0] =
+                                    java.nio.file.Files.createTempDirectory(
+                                            "horizon-thumbnail-cleanup-test-");
+                            return spoolDirectory[0];
+                        });
+        java.io.InputStream input =
+                new java.io.InputStream() {
+                    private boolean obstructionCreated;
+                    private boolean byteReturned;
+
+                    @Override
+                    public int read() throws java.io.IOException {
+                        createCleanupObstruction();
+                        if (byteReturned) return -1;
+                        byteReturned = true;
+                        return 1;
+                    }
+
+                    @Override
+                    public int read(byte[] bytes, int offset, int length)
+                            throws java.io.IOException {
+                        if (length == 0) return 0;
+                        createCleanupObstruction();
+                        if (byteReturned) return -1;
+                        bytes[offset] = 1;
+                        byteReturned = true;
+                        return 1;
+                    }
+
+                    private void createCleanupObstruction() throws java.io.IOException {
+                        if (obstructionCreated) return;
+                        java.nio.file.Files.createFile(spoolDirectory[0].resolve("obstruction"));
+                        obstructionCreated = true;
+                    }
+                };
+
+        try {
+            NoteImageThumbnailException failure =
+                    assertThrows(
+                            NoteImageThumbnailException.class,
+                            () ->
+                                    serviceWithTemporaryDirectory.generate(
+                                            new FileContent(
+                                                    metadata(FileFormat.PNG, 1, "invalid.png"),
+                                                    input)));
+
+            assertEquals("TEMPORARY_STORAGE", failure.reason().name());
+            assertEquals(
+                    "UNAVAILABLE",
+                    ((NoteImageThumbnailException) failure.getCause()).reason().name());
+        } finally {
+            java.nio.file.Files.deleteIfExists(spoolDirectory[0].resolve("obstruction"));
+            java.nio.file.Files.deleteIfExists(spoolDirectory[0]);
+        }
+    }
+
+    private static ByteArrayInputStream streamThatFailsOnClose(byte[] bytes) {
+        return new ByteArrayInputStream(bytes) {
+            @Override
+            public void close() throws java.io.IOException {
+                throw new java.io.IOException("provider stream close failed");
+            }
+        };
     }
 
     private static FileContent blockingContent(

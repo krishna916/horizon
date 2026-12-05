@@ -4,7 +4,8 @@ package com.krishnamurti.horizon.note.application;
 public final class NoteImageThumbnailException extends RuntimeException {
     public enum Reason {
         UNAVAILABLE,
-        SATURATED
+        SATURATED,
+        TEMPORARY_STORAGE
     }
 
     private final Reason reason;

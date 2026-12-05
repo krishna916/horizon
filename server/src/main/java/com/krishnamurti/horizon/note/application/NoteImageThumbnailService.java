@@ -17,6 +17,7 @@ import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.Locale;
@@ -44,18 +45,40 @@ public final class NoteImageThumbnailService {
     private static final int MAX_THUMBNAIL_HEIGHT = 360;
     private static final int MAX_OUTPUT_BYTES = 1_048_576;
     private static final int MAX_READ_CHUNK_BYTES = 32 * 1024;
+    private static final Set<PosixFilePermission> PRIVATE_DIRECTORY_PERMISSIONS =
+            Set.of(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE);
+    private static final Set<PosixFilePermission> PRIVATE_FILE_PERMISSIONS =
+            Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
     private final int maximumOutputBytes;
     private final Semaphore generationSlots;
+    private final TempSpoolDirectoryFactory tempSpoolDirectoryFactory;
 
     public NoteImageThumbnailService() {
-        this(MAX_OUTPUT_BYTES, new Semaphore(2));
+        this(
+                MAX_OUTPUT_BYTES,
+                new Semaphore(2),
+                NoteImageThumbnailService::createPrivateTempDirectory);
     }
 
     NoteImageThumbnailService(int maximumOutputBytes, Semaphore generationSlots) {
+        this(
+                maximumOutputBytes,
+                generationSlots,
+                NoteImageThumbnailService::createPrivateTempDirectory);
+    }
+
+    NoteImageThumbnailService(
+            int maximumOutputBytes,
+            Semaphore generationSlots,
+            TempSpoolDirectoryFactory tempSpoolDirectoryFactory) {
         if (maximumOutputBytes <= 0)
             throw new IllegalArgumentException("Output limit must be positive");
         this.maximumOutputBytes = maximumOutputBytes;
         this.generationSlots = generationSlots;
+        this.tempSpoolDirectoryFactory = tempSpoolDirectoryFactory;
     }
 
     public byte[] generate(FileContent source) {
@@ -73,7 +96,7 @@ public final class NoteImageThumbnailService {
         try {
             FileContent source = sourceSupplier.get();
             if (source == null) throw unavailable("Image content is unavailable");
-            try (source) {
+            try (InputStream input = storageReadStream(source.stream())) {
                 FileMetadata metadata = source.metadata();
                 if ((expectedMetadata != null && !expectedMetadata.equals(metadata))
                         || !isSupported(metadata.validatedFormat())
@@ -81,13 +104,19 @@ public final class NoteImageThumbnailService {
                         || metadata.sizeBytes() > MAX_SOURCE_BYTES) {
                     throw unavailable("Image content is unavailable");
                 }
-                return generateBounded(storageReadStream(source.stream()), metadata);
+                return generateBounded(input, metadata);
             }
         } catch (NoteImageThumbnailException failure) {
+            NoteImageThumbnailException cleanupFailure = temporaryStorageFailureFrom(failure);
+            if (cleanupFailure != null) throw cleanupFailure;
             throw failure;
         } catch (com.krishnamurti.horizon.file.api.FileOperationException failure) {
+            NoteImageThumbnailException cleanupFailure = temporaryStorageFailureFrom(failure);
+            if (cleanupFailure != null) throw cleanupFailure;
             throw failure;
         } catch (IOException | RuntimeException failure) {
+            NoteImageThumbnailException cleanupFailure = temporaryStorageFailureFrom(failure);
+            if (cleanupFailure != null) throw cleanupFailure;
             throw new NoteImageThumbnailException(
                     NoteImageThumbnailException.Reason.UNAVAILABLE,
                     "Image thumbnail is unavailable",
@@ -116,6 +145,15 @@ public final class NoteImageThumbnailService {
                     throw storageUnavailable(failure);
                 }
             }
+
+            @Override
+            public void close() throws IOException {
+                try {
+                    super.close();
+                } catch (IOException failure) {
+                    throw storageUnavailable(failure);
+                }
+            }
         };
     }
 
@@ -128,10 +166,26 @@ public final class NoteImageThumbnailService {
     }
 
     private byte[] generateBounded(InputStream input, FileMetadata metadata) throws IOException {
-        Path spool = Files.createTempFile("horizon-note-thumbnail-", ".source");
+        Path spoolDirectory;
         try {
-            restrictFilePermissions(spool);
-            long sourceSize = spool(input, spool);
+            spoolDirectory = tempSpoolDirectoryFactory.create();
+        } catch (IOException | SecurityException failure) {
+            throw temporaryStorage(failure);
+        }
+        try (TemporarySpoolFiles spoolFiles = new TemporarySpoolFiles(spoolDirectory)) {
+            Path spool;
+            try {
+                spool = createPrivateTempFile(spoolDirectory);
+            } catch (IOException | SecurityException failure) {
+                throw temporaryStorage(failure);
+            }
+            spoolFiles.trackSourceFile(spool);
+            long sourceSize;
+            try {
+                sourceSize = spool(input, spool);
+            } catch (IOException | SecurityException failure) {
+                throw temporaryStorage(failure);
+            }
             if (sourceSize != metadata.sizeBytes()) {
                 throw unavailable("Image content is unavailable");
             }
@@ -157,8 +211,57 @@ public final class NoteImageThumbnailService {
                     reader.dispose();
                 }
             }
-        } finally {
-            Files.deleteIfExists(spool);
+        }
+    }
+
+    private static NoteImageThumbnailException temporaryStorage(Throwable cause) {
+        return new NoteImageThumbnailException(
+                NoteImageThumbnailException.Reason.TEMPORARY_STORAGE,
+                "Image thumbnail processing is temporarily unavailable",
+                cause);
+    }
+
+    private static NoteImageThumbnailException temporaryStorageFailureFrom(
+            Throwable primaryFailure) {
+        for (Throwable suppressedFailure : primaryFailure.getSuppressed()) {
+            if (suppressedFailure instanceof NoteImageThumbnailException thumbnailFailure
+                    && thumbnailFailure.reason()
+                            == NoteImageThumbnailException.Reason.TEMPORARY_STORAGE) {
+                return temporaryStorage(primaryFailure);
+            }
+            if (suppressedFailure
+                            instanceof
+                            com.krishnamurti.horizon.file.api.FileOperationException storageFailure
+                    && storageFailure.reason()
+                            == com.krishnamurti.horizon.file.api.FileOperationException.Reason
+                                    .STORAGE_UNAVAILABLE) {
+                return temporaryStorage(primaryFailure);
+            }
+        }
+        return null;
+    }
+
+    private static Path createPrivateTempDirectory() throws IOException {
+        try {
+            return Files.createTempDirectory(
+                    "horizon-note-thumbnail-",
+                    PosixFilePermissions.asFileAttribute(PRIVATE_DIRECTORY_PERMISSIONS));
+        } catch (UnsupportedOperationException unsupported) {
+            // The platform's temp-directory defaults are used where POSIX permissions do not exist.
+            return Files.createTempDirectory("horizon-note-thumbnail-");
+        }
+    }
+
+    private static Path createPrivateTempFile(Path directory) throws IOException {
+        try {
+            return Files.createTempFile(
+                    directory,
+                    "source-",
+                    ".source",
+                    PosixFilePermissions.asFileAttribute(PRIVATE_FILE_PERMISSIONS));
+        } catch (UnsupportedOperationException unsupported) {
+            // The parent is private, and platform temp-file defaults are used without POSIX views.
+            return Files.createTempFile(directory, "source-", ".source");
         }
     }
 
@@ -486,22 +589,52 @@ public final class NoteImageThumbnailService {
                 || format == FileFormat.GIF;
     }
 
-    private static void restrictFilePermissions(Path file) throws IOException {
-        try {
-            Files.setPosixFilePermissions(
-                    file, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
-        } catch (UnsupportedOperationException unsupported) {
-            // The operating system's temporary-file defaults are used where POSIX permissions do
-            // not exist.
-        }
-    }
-
     private static NoteImageThumbnailException unavailable(String message) {
         return new NoteImageThumbnailException(
                 NoteImageThumbnailException.Reason.UNAVAILABLE, message);
     }
 
     private record DecodedImage(BufferedImage image, int width, int height) {}
+
+    private static final class TemporarySpoolFiles implements AutoCloseable {
+        private final Path directory;
+        private Path sourceFile;
+
+        private TemporarySpoolFiles(Path directory) {
+            this.directory = directory;
+        }
+
+        private void trackSourceFile(Path sourceFile) {
+            this.sourceFile = sourceFile;
+        }
+
+        @Override
+        public void close() {
+            Throwable failure = null;
+            if (sourceFile != null) {
+                try {
+                    Files.deleteIfExists(sourceFile);
+                } catch (IOException | SecurityException deleteFailure) {
+                    failure = deleteFailure;
+                }
+            }
+            try {
+                Files.deleteIfExists(directory);
+            } catch (IOException | SecurityException deleteFailure) {
+                if (failure == null) {
+                    failure = deleteFailure;
+                } else {
+                    failure.addSuppressed(deleteFailure);
+                }
+            }
+            if (failure != null) throw temporaryStorage(failure);
+        }
+    }
+
+    @FunctionalInterface
+    interface TempSpoolDirectoryFactory {
+        Path create() throws IOException;
+    }
 
     private static final class OutputLimitExceeded extends IOException {}
 
