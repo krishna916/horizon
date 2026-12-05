@@ -3,8 +3,8 @@
 Spring Boot application targeting **Java 25** and **Spring Boot 4.0.6**.
 
 *Refer to the following references for core backend architecture standards:*
-*   *Testing Rules: [ENG-001 Section 12](file:///D:/projects/my-horizon/docs/ai/ENG-001%20Engineering%20Guidelines%20v1.0.md#L638)*
-*   *Security & Ownership model: [HORIZON_ARCHITECTURE_CONTEXT.md #5](file:///D:/projects/my-horizon/docs/ai/HORIZON_ARCHITECTURE_CONTEXT.md#L129)*
+*   *Testing Rules: [ENG-001 Section 12](../docs/ai/ENG-001%20Engineering%20Guidelines%20v1.0.md#L638)*
+*   *Security & Ownership model: [HORIZON_ARCHITECTURE_CONTEXT.md #5](../docs/ai/HORIZON_ARCHITECTURE_CONTEXT.md#L129)*
 
 ## Core Tech Stack & Libraries
 

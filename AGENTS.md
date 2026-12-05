@@ -8,14 +8,14 @@ Full-stack app: **React 19 + Vite (client/)** and **Spring Boot 4.0.6 + Maven (s
 - **Cross-Module Communication**: Modules must communicate exclusively through `module.api`. Direct access to internal packages (e.g. repositories, domain models, or internal services) of other modules is strictly prohibited.
 - **Ownership = Authorization**: Access is granted solely based on resource ownership. Every primary resource is owned by a specific user.
 - **Decisions & Escalations**:
-  - Consult [HORIZON_DECISION_SUMMARY.md](file:///D:/projects/my-horizon/docs/ai/HORIZON_DECISION_SUMMARY.md) for authoritative product and architectural decisions.
-  - Follow the escalation rules in [ENG-001 Engineering Guidelines Section 15](file:///D:/projects/my-horizon/docs/ai/ENG-001%20Engineering%20Guidelines%20v1.0.md#L964) before modifying public APIs, crossing module boundaries, or changing ownership rules.
+  - Consult [HORIZON_DECISION_SUMMARY.md](./docs/ai/HORIZON_DECISION_SUMMARY.md) for authoritative product and architectural decisions.
+  - Follow the escalation rules in [ENG-001 Engineering Guidelines Section 15](./docs/ai/ENG-001%20Engineering%20Guidelines%20v1.0.md#L964) before modifying public APIs, crossing module boundaries, or changing ownership rules.
 
 ## Client & Server Agent Guides
 
 For detailed tech stack, conventions, and commands:
-- **Client (Frontend)**: Refer to [client/AGENTS.md](file:///D:/projects/my-horizon/client/AGENTS.md)
-- **Server (Backend)**: Refer to [server/AGENTS.md](file:///D:/projects/my-horizon/server/AGENTS.md)
+- **Client (Frontend)**: Refer to [client/AGENTS.md](./client/AGENTS.md)
+- **Server (Backend)**: Refer to [server/AGENTS.md](./server/AGENTS.md)
 
 ## Common Pitfalls & Invariants
 
@@ -44,10 +44,10 @@ PostgreSQL 17 may reject JDBC connections from systems with timezones like `Asia
 When creating or modifying documentation markdown files (e.g. index maps, guides, READMEs) inside the project repository, always use repository-relative links (e.g., `./ARCHITECTURE_OVERVIEW.md#system-architecture`) to avoid breaking links on other machines. Use absolute `file:///` URLs only inside chat responses, implementation plans, walkthroughs, and transient workspace-local artifacts to ensure UI clickability.
 
 ### 6. Pre-Planning Context Alignment (Mandatory)
-- **REQUIRED SKILL**: Before creating any implementation plan, feature specification, or starting code changes (except pure documentation updates), you MUST use `align-context` to consult the documentation index map at [INDEX.md](file:///D:/projects/my-horizon/docs/ai/INDEX.md). Locate and incorporate all relevant architectural, product, and engineering guidelines directly into your proposed plan or code edits.
+- **REQUIRED SKILL**: Before creating any implementation plan, feature specification, or starting code changes (except pure documentation updates), you MUST use `align-context` to consult the documentation index map at [INDEX.md](./docs/ai/INDEX.md). Locate and incorporate all relevant architectural, product, and engineering guidelines directly into your proposed plan or code edits.
 
 ### 7. Documentation Index Map Synchronization
-- **REQUIRED SKILL**: Whenever any markdown documentation files inside the `docs/ai/` directory are added, renamed, or modified, you MUST run the `sync-docs-index` skill (by running `node .agents/skills/sync-docs-index/scripts/sync-index.mjs`) to regenerate the [INDEX.md](file:///D:/projects/my-horizon/docs/ai/INDEX.md) index map. Do not edit `INDEX.md` manually.
+- **REQUIRED SKILL**: Whenever any markdown documentation files inside the `docs/ai/` directory are added, renamed, or modified, you MUST run the `sync-docs-index` skill (by running `node .agents/skills/sync-docs-index/scripts/sync-index.mjs`) to regenerate the [INDEX.md](./docs/ai/INDEX.md) index map. Do not edit `INDEX.md` manually.
 
 ### 8. PowerShell Command Chaining (Windows)
 PowerShell does not support `&&` as a command separator (bash-only). On this Windows machine:
