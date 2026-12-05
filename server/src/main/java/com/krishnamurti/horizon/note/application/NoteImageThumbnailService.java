@@ -1,0 +1,537 @@
+package com.krishnamurti.horizon.note.application;
+
+import com.krishnamurti.horizon.file.api.model.FileContent;
+import com.krishnamurti.horizon.file.api.model.FileFormat;
+import com.krishnamurti.horizon.file.api.model.FileMetadata;
+import java.awt.AlphaComposite;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
+import java.awt.image.BufferedImage;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.Semaphore;
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
+import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.metadata.IIOMetadata;
+import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.ImageOutputStreamImpl;
+import org.springframework.stereotype.Component;
+
+/** Generates bounded, ephemeral PNG previews from authorized Note image content. */
+@Component
+public final class NoteImageThumbnailService {
+    private static final long MAX_SOURCE_BYTES = 100L * 1024 * 1024;
+    private static final long MAX_SOURCE_PIXELS = 16_000_000;
+    private static final int MAX_SOURCE_DIMENSION = 8_192;
+    private static final int MAX_THUMBNAIL_WIDTH = 480;
+    private static final int MAX_THUMBNAIL_HEIGHT = 360;
+    private static final int MAX_OUTPUT_BYTES = 1_048_576;
+    private static final int MAX_READ_CHUNK_BYTES = 32 * 1024;
+    private final int maximumOutputBytes;
+    private final Semaphore generationSlots;
+
+    public NoteImageThumbnailService() {
+        this(MAX_OUTPUT_BYTES, new Semaphore(2));
+    }
+
+    NoteImageThumbnailService(int maximumOutputBytes, Semaphore generationSlots) {
+        if (maximumOutputBytes <= 0)
+            throw new IllegalArgumentException("Output limit must be positive");
+        this.maximumOutputBytes = maximumOutputBytes;
+        this.generationSlots = generationSlots;
+    }
+
+    public byte[] generate(FileContent source) {
+        if (source == null) throw unavailable("Image content is unavailable");
+        FileMetadata metadata = source.metadata();
+        try (source) {
+            if (!isSupported(metadata.validatedFormat())
+                    || metadata.sizeBytes() <= 0
+                    || metadata.sizeBytes() > MAX_SOURCE_BYTES) {
+                throw unavailable("Image content is unavailable");
+            }
+            if (!generationSlots.tryAcquire()) {
+                throw new NoteImageThumbnailException(
+                        NoteImageThumbnailException.Reason.SATURATED,
+                        "Image thumbnail processing is temporarily unavailable");
+            }
+            try {
+                return generateBounded(source.stream(), metadata);
+            } finally {
+                generationSlots.release();
+            }
+        } catch (NoteImageThumbnailException failure) {
+            throw failure;
+        } catch (IOException | RuntimeException failure) {
+            throw new NoteImageThumbnailException(
+                    NoteImageThumbnailException.Reason.UNAVAILABLE,
+                    "Image thumbnail is unavailable",
+                    failure);
+        }
+    }
+
+    private byte[] generateBounded(InputStream input, FileMetadata metadata) throws IOException {
+        Path spool = Files.createTempFile("horizon-note-thumbnail-", ".source");
+        try {
+            restrictFilePermissions(spool);
+            long sourceSize = spool(input, spool);
+            if (sourceSize != metadata.sizeBytes()) {
+                throw unavailable("Image content is unavailable");
+            }
+            try (ImageInputStream imageInput = ImageIO.createImageInputStream(spool.toFile())) {
+                if (imageInput == null) throw unavailable("Image content is unavailable");
+                Iterator<ImageReader> readers = ImageIO.getImageReaders(imageInput);
+                if (!readers.hasNext()) throw unavailable("Image content is unavailable");
+                ImageReader reader = readers.next();
+                try {
+                    reader.setInput(imageInput, false, false);
+                    if (toFormat(reader.getFormatName()) != metadata.validatedFormat()) {
+                        throw unavailable("Image content is unavailable");
+                    }
+                    int orientation =
+                            metadata.validatedFormat() == FileFormat.JPEG
+                                    ? exifOrientation(spool)
+                                    : 1;
+                    DecodedImage decoded = readFirstFrame(reader, metadata.validatedFormat());
+                    checkDimensions(decoded.width(), decoded.height());
+                    BufferedImage oriented = orient(decoded.image(), orientation);
+                    return encodeThumbnail(oriented);
+                } finally {
+                    reader.dispose();
+                }
+            }
+        } finally {
+            Files.deleteIfExists(spool);
+        }
+    }
+
+    private long spool(InputStream input, Path destination) throws IOException {
+        long total = 0;
+        byte[] buffer = new byte[MAX_READ_CHUNK_BYTES];
+        try (var output = Files.newOutputStream(destination)) {
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                total = Math.addExact(total, read);
+                if (total > MAX_SOURCE_BYTES) throw unavailable("Image content is unavailable");
+                output.write(buffer, 0, read);
+            }
+        } catch (ArithmeticException failure) {
+            throw unavailable("Image content is unavailable");
+        }
+        return total;
+    }
+
+    private DecodedImage readFirstFrame(ImageReader reader, FileFormat format) throws IOException {
+        int width;
+        int height;
+        int offsetX = 0;
+        int offsetY = 0;
+        if (format == FileFormat.GIF) {
+            IIOMetadata streamMetadata = reader.getStreamMetadata();
+            org.w3c.dom.Node logicalScreen =
+                    streamMetadata == null
+                            ? null
+                            : findNode(
+                                    streamMetadata.getAsTree("javax_imageio_gif_stream_1.0"),
+                                    "LogicalScreenDescriptor");
+            width = integerAttribute(logicalScreen, "logicalScreenWidth", reader.getWidth(0));
+            height = integerAttribute(logicalScreen, "logicalScreenHeight", reader.getHeight(0));
+            IIOMetadata frameMetadata = reader.getImageMetadata(0);
+            org.w3c.dom.Node descriptor =
+                    frameMetadata == null
+                            ? null
+                            : findNode(
+                                    frameMetadata.getAsTree("javax_imageio_gif_image_1.0"),
+                                    "ImageDescriptor");
+            int frameWidth = integerAttribute(descriptor, "imageWidth", reader.getWidth(0));
+            int frameHeight = integerAttribute(descriptor, "imageHeight", reader.getHeight(0));
+            offsetX = integerAttribute(descriptor, "imageLeftPosition", 0);
+            offsetY = integerAttribute(descriptor, "imageTopPosition", 0);
+            checkDimensions(width, height);
+            checkDimensions(frameWidth, frameHeight);
+            if ((long) offsetX + frameWidth > width || (long) offsetY + frameHeight > height) {
+                throw unavailable("Image content is unavailable");
+            }
+            int sample = samplingFactor(width, height);
+            BufferedImage frame = readSubsampled(reader, sample);
+            int canvasWidth = sampledSize(width, sample);
+            int canvasHeight = sampledSize(height, sample);
+            BufferedImage canvas =
+                    new BufferedImage(canvasWidth, canvasHeight, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D graphics = canvas.createGraphics();
+            try {
+                graphics.setComposite(AlphaComposite.SrcOver);
+                graphics.drawImage(frame, offsetX / sample, offsetY / sample, null);
+            } finally {
+                graphics.dispose();
+                frame.flush();
+            }
+            return new DecodedImage(canvas, canvasWidth, canvasHeight);
+        }
+
+        width = reader.getWidth(0);
+        height = reader.getHeight(0);
+        checkDimensions(width, height);
+        BufferedImage image = readSubsampled(reader, width, height);
+        return new DecodedImage(image, width, height);
+    }
+
+    private static BufferedImage readSubsampled(ImageReader reader, int width, int height)
+            throws IOException {
+        return readSubsampled(reader, samplingFactor(width, height));
+    }
+
+    private static BufferedImage readSubsampled(ImageReader reader, int sample) throws IOException {
+        ImageReadParam parameters = reader.getDefaultReadParam();
+        if (sample > 1) {
+            try {
+                parameters.setSourceSubsampling(sample, sample, 0, 0);
+            } catch (IllegalStateException | UnsupportedOperationException ignored) {
+                parameters = reader.getDefaultReadParam();
+            }
+        }
+        BufferedImage image = reader.read(0, parameters);
+        if (image == null
+                || image.getWidth() <= 0
+                || image.getHeight() <= 0
+                || image.getWidth() > MAX_SOURCE_DIMENSION
+                || image.getHeight() > MAX_SOURCE_DIMENSION
+                || (long) image.getWidth() * image.getHeight() > MAX_SOURCE_PIXELS) {
+            if (image != null) image.flush();
+            throw unavailable("Image content is unavailable");
+        }
+        return image;
+    }
+
+    private byte[] encodeThumbnail(BufferedImage source) throws IOException {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        double ratio =
+                Math.min(
+                        1d,
+                        Math.min(
+                                (double) MAX_THUMBNAIL_WIDTH / width,
+                                (double) MAX_THUMBNAIL_HEIGHT / height));
+        int outputWidth = Math.max(1, (int) Math.round(width * ratio));
+        int outputHeight = Math.max(1, (int) Math.round(height * ratio));
+        int imageType =
+                source.getColorModel().hasAlpha()
+                        ? BufferedImage.TYPE_INT_ARGB
+                        : BufferedImage.TYPE_INT_RGB;
+        BufferedImage thumbnail = new BufferedImage(outputWidth, outputHeight, imageType);
+        Graphics2D graphics = thumbnail.createGraphics();
+        try {
+            graphics.setComposite(AlphaComposite.Src);
+            graphics.setRenderingHint(
+                    RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            graphics.setRenderingHint(
+                    RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            graphics.setRenderingHint(
+                    RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            graphics.drawImage(source, 0, 0, outputWidth, outputHeight, null);
+        } finally {
+            graphics.dispose();
+            source.flush();
+        }
+
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("png");
+        if (!writers.hasNext()) {
+            thumbnail.flush();
+            throw unavailable("Image thumbnail is unavailable");
+        }
+        ImageWriter writer = writers.next();
+        BoundedImageOutputStream output = new BoundedImageOutputStream(maximumOutputBytes);
+        try (output) {
+            writer.setOutput(output);
+            ImageWriteParam parameters = writer.getDefaultWriteParam();
+            writer.write(null, new IIOImage(thumbnail, null, null), parameters);
+            output.flush();
+            return output.bytes();
+        } catch (OutputLimitExceeded failure) {
+            throw unavailable("Image thumbnail exceeds the output limit");
+        } finally {
+            writer.dispose();
+            thumbnail.flush();
+        }
+    }
+
+    private static BufferedImage orient(BufferedImage source, int orientation) {
+        int sourceWidth = source.getWidth();
+        int sourceHeight = source.getHeight();
+        boolean swap = orientation >= 5 && orientation <= 8;
+        int width = swap ? sourceHeight : sourceWidth;
+        int height = swap ? sourceWidth : sourceHeight;
+        BufferedImage target =
+                new BufferedImage(
+                        width,
+                        height,
+                        source.getColorModel().hasAlpha()
+                                ? BufferedImage.TYPE_INT_ARGB
+                                : BufferedImage.TYPE_INT_RGB);
+        AffineTransform transform = new AffineTransform();
+        switch (orientation) {
+            case 2 -> {
+                transform.translate(sourceWidth, 0);
+                transform.scale(-1, 1);
+            }
+            case 3 -> {
+                transform.translate(sourceWidth, sourceHeight);
+                transform.scale(-1, -1);
+            }
+            case 4 -> {
+                transform.translate(0, sourceHeight);
+                transform.scale(1, -1);
+            }
+            case 5 -> transform.setTransform(0, 1, 1, 0, 0, 0);
+            case 6 -> transform.setTransform(0, 1, -1, 0, sourceHeight, 0);
+            case 7 -> transform.setTransform(0, -1, -1, 0, sourceHeight, sourceWidth);
+            case 8 -> transform.setTransform(0, -1, 1, 0, 0, sourceWidth);
+            default -> {}
+        }
+        Graphics2D graphics = target.createGraphics();
+        try {
+            graphics.setComposite(AlphaComposite.Src);
+            graphics.drawImage(source, transform, null);
+        } finally {
+            graphics.dispose();
+            source.flush();
+        }
+        return target;
+    }
+
+    private static int exifOrientation(Path file) throws IOException {
+        try (DataInputStream input = new DataInputStream(Files.newInputStream(file))) {
+            if (input.readUnsignedShort() != 0xffd8) return 1;
+            while (true) {
+                int prefix;
+                do {
+                    prefix = input.readUnsignedByte();
+                } while (prefix != 0xff);
+                int marker;
+                do {
+                    marker = input.readUnsignedByte();
+                } while (marker == 0xff);
+                if (marker == 0xda || marker == 0xd9) return 1;
+                int length = input.readUnsignedShort();
+                if (length < 2) return 1;
+                int payloadLength = length - 2;
+                if (marker == 0xe1 && payloadLength <= 65_533) {
+                    byte[] payload = input.readNBytes(payloadLength);
+                    if (payload.length != payloadLength) return 1;
+                    int orientation = parseExifOrientation(payload);
+                    if (orientation != 1) return orientation;
+                } else {
+                    input.skipNBytes(payloadLength);
+                }
+            }
+        } catch (java.io.EOFException truncated) {
+            return 1;
+        }
+    }
+
+    private static int parseExifOrientation(byte[] payload) {
+        if (payload.length < 14
+                || payload[0] != 'E'
+                || payload[1] != 'x'
+                || payload[2] != 'i'
+                || payload[3] != 'f'
+                || payload[4] != 0
+                || payload[5] != 0) return 1;
+        ByteOrder order;
+        if (payload[6] == 'I' && payload[7] == 'I') {
+            order = ByteOrder.LITTLE_ENDIAN;
+        } else if (payload[6] == 'M' && payload[7] == 'M') {
+            order = ByteOrder.BIG_ENDIAN;
+        } else {
+            return 1;
+        }
+        ByteBuffer tiff = ByteBuffer.wrap(payload).order(order);
+        if (Short.toUnsignedInt(tiff.getShort(8)) != 42) return 1;
+        long directoryOffset = Integer.toUnsignedLong(tiff.getInt(10));
+        if (directoryOffset > payload.length - 8) return 1;
+        int directory = 6 + (int) directoryOffset;
+        if (directory < 14 || directory + 2 > payload.length) return 1;
+        int entries = Short.toUnsignedInt(tiff.getShort(directory));
+        for (int index = 0; index < entries; index++) {
+            int entry = directory + 2 + index * 12;
+            if (entry < 0 || entry + 12 > payload.length) return 1;
+            if (Short.toUnsignedInt(tiff.getShort(entry)) == 0x0112
+                    && Short.toUnsignedInt(tiff.getShort(entry + 2)) == 3
+                    && Integer.toUnsignedLong(tiff.getInt(entry + 4)) == 1) {
+                int orientation = Short.toUnsignedInt(tiff.getShort(entry + 8));
+                return orientation >= 1 && orientation <= 8 ? orientation : 1;
+            }
+        }
+        return 1;
+    }
+
+    private static org.w3c.dom.Node findNode(org.w3c.dom.Node root, String name) {
+        if (root == null) return null;
+        if (name.equals(root.getNodeName())) return root;
+        for (org.w3c.dom.Node child = root.getFirstChild();
+                child != null;
+                child = child.getNextSibling()) {
+            org.w3c.dom.Node found = findNode(child, name);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static int integerAttribute(org.w3c.dom.Node node, String key, int fallback) {
+        if (node == null
+                || node.getAttributes() == null
+                || node.getAttributes().getNamedItem(key) == null) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(node.getAttributes().getNamedItem(key).getNodeValue());
+        } catch (NumberFormatException invalid) {
+            return fallback;
+        }
+    }
+
+    private static int samplingFactor(int width, int height) {
+        double reduction =
+                Math.max(
+                        (double) width / MAX_THUMBNAIL_WIDTH,
+                        (double) height / MAX_THUMBNAIL_HEIGHT);
+        return Math.max(1, (int) Math.ceil(reduction));
+    }
+
+    private static int sampledSize(int size, int sample) {
+        return (size + sample - 1) / sample;
+    }
+
+    private static void checkDimensions(int width, int height) {
+        if (width <= 0
+                || height <= 0
+                || width > MAX_SOURCE_DIMENSION
+                || height > MAX_SOURCE_DIMENSION
+                || (long) width * height > MAX_SOURCE_PIXELS) {
+            throw unavailable("Image dimensions exceed the thumbnail limit");
+        }
+    }
+
+    private static FileFormat toFormat(String name) {
+        return switch (name.toLowerCase(Locale.ROOT)) {
+            case "jpeg", "jpg" -> FileFormat.JPEG;
+            case "png" -> FileFormat.PNG;
+            case "webp" -> FileFormat.WEBP;
+            case "gif" -> FileFormat.GIF;
+            default -> throw unavailable("Image format is unavailable");
+        };
+    }
+
+    private static boolean isSupported(FileFormat format) {
+        return format == FileFormat.JPEG
+                || format == FileFormat.PNG
+                || format == FileFormat.WEBP
+                || format == FileFormat.GIF;
+    }
+
+    private static void restrictFilePermissions(Path file) throws IOException {
+        try {
+            Files.setPosixFilePermissions(
+                    file, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        } catch (UnsupportedOperationException unsupported) {
+            // The operating system's temporary-file defaults are used where POSIX permissions do
+            // not exist.
+        }
+    }
+
+    private static NoteImageThumbnailException unavailable(String message) {
+        return new NoteImageThumbnailException(
+                NoteImageThumbnailException.Reason.UNAVAILABLE, message);
+    }
+
+    private record DecodedImage(BufferedImage image, int width, int height) {}
+
+    private static final class OutputLimitExceeded extends IOException {}
+
+    private static final class BoundedImageOutputStream extends ImageOutputStreamImpl {
+        private final byte[] output;
+        private int outputLength;
+
+        private BoundedImageOutputStream(int maximumBytes) {
+            output = new byte[maximumBytes];
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            checkCapacity(1);
+            output[(int) streamPos++] = (byte) value;
+            outputLength = Math.max(outputLength, (int) streamPos);
+            bitOffset = 0;
+        }
+
+        @Override
+        public int read() throws IOException {
+            checkClosed();
+            bitOffset = 0;
+            if (streamPos >= outputLength) return -1;
+            return output[(int) streamPos++] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            checkClosed();
+            if (offset < 0 || length < 0 || (long) offset + length > bytes.length) {
+                throw new IndexOutOfBoundsException();
+            }
+            if (length == 0) return 0;
+            bitOffset = 0;
+            if (streamPos >= outputLength) return -1;
+            int count = (int) Math.min(length, outputLength - streamPos);
+            System.arraycopy(output, (int) streamPos, bytes, offset, count);
+            streamPos += count;
+            return count;
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            if (offset < 0 || length < 0 || (long) offset + length > bytes.length) {
+                throw new IndexOutOfBoundsException();
+            }
+            checkCapacity(length);
+            System.arraycopy(bytes, offset, output, (int) streamPos, length);
+            streamPos += length;
+            outputLength = Math.max(outputLength, (int) streamPos);
+            bitOffset = 0;
+        }
+
+        byte[] bytes() {
+            return Arrays.copyOf(output, outputLength);
+        }
+
+        private void checkCapacity(int amount) throws OutputLimitExceeded {
+            if (streamPos + amount > output.length) throw new OutputLimitExceeded();
+        }
+
+        @Override
+        public void flushBefore(long position) throws IOException {
+            super.flushBefore(position);
+        }
+
+        @Override
+        public void close() throws IOException {
+            super.close();
+            Arrays.fill(output, (byte) 0);
+            outputLength = 0;
+        }
+    }
+}

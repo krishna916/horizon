@@ -1,0 +1,413 @@
+package com.krishnamurti.horizon.note.application;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.krishnamurti.horizon.file.api.model.FileContent;
+import com.krishnamurti.horizon.file.api.model.FileFormat;
+import com.krishnamurti.horizon.file.api.model.FileMetadata;
+import java.awt.Color;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import javax.imageio.ImageIO;
+import javax.imageio.stream.ImageInputStream;
+import org.junit.jupiter.api.Test;
+
+class NoteImageThumbnailServiceTest {
+    private static final long MAX_SOURCE_BYTES = 100L * 1024 * 1024;
+
+    private final NoteImageThumbnailService service = new NoteImageThumbnailService();
+
+    @Test
+    void generatesPngForAllApprovedFormatsWithinBoundsWithoutUpscaling() throws Exception {
+        Map<FileFormat, byte[]> sources = new LinkedHashMap<>();
+        sources.put(FileFormat.JPEG, jpeg(960, 540));
+        sources.put(FileFormat.PNG, png(40, 20, true));
+        sources.put(FileFormat.WEBP, fixture("/file/fixtures/static.webp"));
+        sources.put(FileFormat.GIF, fixture("/file/fixtures/animated.gif"));
+
+        sources.forEach(
+                (format, bytes) -> {
+                    try {
+                        BufferedImage source = decode(bytes);
+                        byte[] thumbnail = service.generate(fileContent(format, bytes));
+                        BufferedImage result = decode(thumbnail);
+
+                        assertNotNull(result, format + " thumbnail must be a decodable PNG");
+                        assertEquals("png", imageFormat(thumbnail), format + " output format");
+                        assertTrue(result.getWidth() <= 480, format + " width");
+                        assertTrue(result.getHeight() <= 360, format + " height");
+                        assertTrue(
+                                result.getWidth() <= source.getWidth(),
+                                format + " no upscale width");
+                        assertTrue(
+                                result.getHeight() <= source.getHeight(),
+                                format + " no upscale height");
+                        assertTrue(thumbnail.length <= 1_048_576, format + " output byte limit");
+                        assertEquals(
+                                (double) source.getWidth() / source.getHeight(),
+                                (double) result.getWidth() / result.getHeight(),
+                                0.02,
+                                format + " aspect ratio");
+                    } catch (IOException exception) {
+                        throw new AssertionError("Could not exercise " + format, exception);
+                    }
+                });
+    }
+
+    @Test
+    void preservesAlphaAndUsesTheFirstGifFrame() throws Exception {
+        byte[] transparentPng = png(20, 10, true);
+        BufferedImage pngResult =
+                decode(service.generate(fileContent(FileFormat.PNG, transparentPng)));
+        assertTrue(pngResult.getColorModel().hasAlpha());
+        assertEquals(0, pngResult.getRGB(0, 0) >>> 24);
+        assertEquals(255, pngResult.getRGB(1, 0) >>> 24);
+
+        byte[] animatedGif = fixture("/file/fixtures/animated.gif");
+        BufferedImage firstFrame;
+        try (ImageInputStream input =
+                ImageIO.createImageInputStream(new ByteArrayInputStream(animatedGif))) {
+            var reader = ImageIO.getImageReaders(input).next();
+            try {
+                reader.setInput(input, false, false);
+                firstFrame = reader.read(0);
+            } finally {
+                reader.dispose();
+            }
+        }
+        BufferedImage gifResult =
+                decode(service.generate(fileContent(FileFormat.GIF, animatedGif)));
+        assertEquals(firstFrame.getRGB(0, 0), gifResult.getRGB(0, 0));
+    }
+
+    @Test
+    void appliesExifOrientationBeforeSizingTheThumbnail() throws Exception {
+        byte[] rotatedJpeg = withExifOrientation(jpeg(2, 3), 6);
+
+        BufferedImage thumbnail =
+                decode(service.generate(fileContent(FileFormat.JPEG, rotatedJpeg)));
+
+        assertEquals(3, thumbnail.getWidth());
+        assertEquals(2, thumbnail.getHeight());
+    }
+
+    @Test
+    void rejectsOversizedHeadersAndDeclaredSourceBeforeImageDecode() {
+        assertThrows(
+                NoteImageThumbnailException.class,
+                () -> service.generate(fileContent(FileFormat.PNG, pngHeader(8_193, 1))));
+        assertThrows(
+                NoteImageThumbnailException.class,
+                () -> service.generate(fileContent(FileFormat.PNG, pngHeader(8_192, 2_049))));
+
+        FileMetadata oversized = metadata(FileFormat.PNG, MAX_SOURCE_BYTES + 1, "image.png");
+        assertThrows(
+                NoteImageThumbnailException.class,
+                () ->
+                        service.generate(
+                                new FileContent(oversized, new ByteArrayInputStream(new byte[0]))));
+    }
+
+    @Test
+    void closesSourceStreamsAfterMalformedInputAndOutputLimitFailures() throws Exception {
+        TrackingInputStream malformed = new TrackingInputStream(new byte[] {1, 2, 3, 4});
+        assertThrows(
+                NoteImageThumbnailException.class,
+                () -> service.generate(content(FileFormat.PNG, "bad.png", 4, malformed)));
+        assertTrue(malformed.closed.get());
+
+        byte[] noisyPng = noisyPng(1_024, 1_024);
+        TrackingInputStream overLimit = new TrackingInputStream(noisyPng);
+        NoteImageThumbnailService smallOutputLimit =
+                new NoteImageThumbnailService(64, new java.util.concurrent.Semaphore(2));
+        assertThrows(
+                NoteImageThumbnailException.class,
+                () ->
+                        smallOutputLimit.generate(
+                                content(FileFormat.PNG, "noisy.png", noisyPng.length, overLimit)));
+        assertTrue(overLimit.closed.get());
+    }
+
+    @Test
+    void failsFastWhenBothGenerationSlotsAreOccupiedAndReleasesThem() throws Exception {
+        byte[] png = png(32, 16, false);
+        CountDownLatch readersStarted = new CountDownLatch(2);
+        CountDownLatch releaseReaders = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<byte[]> first =
+                    executor.submit(
+                            () ->
+                                    service.generate(
+                                            blockingContent(png, readersStarted, releaseReaders)));
+            Future<byte[]> second =
+                    executor.submit(
+                            () ->
+                                    service.generate(
+                                            blockingContent(png, readersStarted, releaseReaders)));
+
+            assertTrue(readersStarted.await(5, TimeUnit.SECONDS));
+            NoteImageThumbnailException saturated =
+                    assertThrows(
+                            NoteImageThumbnailException.class,
+                            () -> service.generate(fileContent(FileFormat.PNG, png)));
+            assertEquals(NoteImageThumbnailException.Reason.SATURATED, saturated.reason());
+
+            releaseReaders.countDown();
+            assertTrue(decode(first.get(5, TimeUnit.SECONDS)) != null);
+            assertTrue(decode(second.get(5, TimeUnit.SECONDS)) != null);
+
+            assertNotNull(decode(service.generate(fileContent(FileFormat.PNG, png))));
+        } finally {
+            releaseReaders.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void malformedOrUnsupportedImageNeverFallsBackToOriginalBytes() {
+        byte[] unsupported = "not an image".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+        NoteImageThumbnailException failure =
+                assertThrows(
+                        NoteImageThumbnailException.class,
+                        () -> service.generate(fileContent(FileFormat.PNG, unsupported)));
+
+        assertEquals(NoteImageThumbnailException.Reason.UNAVAILABLE, failure.reason());
+    }
+
+    private static FileContent blockingContent(
+            byte[] bytes, CountDownLatch started, CountDownLatch release) {
+        return content(
+                FileFormat.PNG,
+                "blocked.png",
+                bytes.length,
+                new BlockingInputStream(bytes, started, release));
+    }
+
+    private static FileContent fileContent(FileFormat format, byte[] bytes) {
+        return content(
+                format,
+                "source." + extension(format),
+                bytes.length,
+                new ByteArrayInputStream(bytes));
+    }
+
+    private static FileContent content(
+            FileFormat format, String filename, long size, InputStream input) {
+        return new FileContent(metadata(format, size, filename), input);
+    }
+
+    private static FileMetadata metadata(FileFormat format, long size, String filename) {
+        return new FileMetadata(filename, mediaType(format), format, size, "0".repeat(64));
+    }
+
+    private static String extension(FileFormat format) {
+        return switch (format) {
+            case JPEG -> "jpg";
+            case PNG -> "png";
+            case WEBP -> "webp";
+            case GIF -> "gif";
+            default -> throw new IllegalArgumentException("Unsupported test image format");
+        };
+    }
+
+    private static String mediaType(FileFormat format) {
+        return switch (format) {
+            case JPEG -> "image/jpeg";
+            case PNG -> "image/png";
+            case WEBP -> "image/webp";
+            case GIF -> "image/gif";
+            default -> throw new IllegalArgumentException("Unsupported test image format");
+        };
+    }
+
+    private static byte[] fixture(String name) throws IOException {
+        try (InputStream input = NoteImageThumbnailServiceTest.class.getResourceAsStream(name)) {
+            assertNotNull(input, "Missing fixture " + name);
+            return input.readAllBytes();
+        }
+    }
+
+    private static byte[] jpeg(int width, int height) throws IOException {
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                image.setRGB(x, y, new Color(x % 255, y % 255, (x + y) % 255).getRGB());
+            }
+        }
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(image, "jpeg", output));
+        return output.toByteArray();
+    }
+
+    private static byte[] png(int width, int height, boolean transparent) throws IOException {
+        BufferedImage image =
+                new BufferedImage(
+                        width,
+                        height,
+                        transparent ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                image.setRGB(x, y, x == 0 && y == 0 && transparent ? 0 : Color.RED.getRGB());
+            }
+        }
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(image, "png", output));
+        return output.toByteArray();
+    }
+
+    private static byte[] noisyPng(int width, int height) throws IOException {
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        Random random = new Random(79);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                image.setRGB(x, y, random.nextInt(1 << 24));
+            }
+        }
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(image, "png", output));
+        assertTrue(output.size() > 1_048_576, "fixture must exceed the output cap");
+        return output.toByteArray();
+    }
+
+    private static byte[] pngHeader(int width, int height) {
+        ByteBuffer header = ByteBuffer.allocate(24).order(ByteOrder.BIG_ENDIAN);
+        header.put(new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10});
+        header.putInt(13).put(new byte[] {'I', 'H', 'D', 'R'});
+        header.putInt(width).putInt(height);
+        return header.array();
+    }
+
+    private static byte[] withExifOrientation(byte[] jpeg, int orientation) {
+        byte[] payload =
+                new byte[] {
+                    'E',
+                    'x',
+                    'i',
+                    'f',
+                    0,
+                    0,
+                    'I',
+                    'I',
+                    42,
+                    0,
+                    8,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0x12,
+                    0x01,
+                    3,
+                    0,
+                    1,
+                    0,
+                    0,
+                    0,
+                    (byte) orientation,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                };
+        int segmentLength = payload.length + 2;
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        output.write(jpeg, 0, 2);
+        output.write(0xff);
+        output.write(0xe1);
+        output.write((segmentLength >>> 8) & 0xff);
+        output.write(segmentLength & 0xff);
+        output.writeBytes(payload);
+        output.write(jpeg, 2, jpeg.length - 2);
+        return output.toByteArray();
+    }
+
+    private static BufferedImage decode(byte[] bytes) throws IOException {
+        return ImageIO.read(new ByteArrayInputStream(bytes));
+    }
+
+    private static String imageFormat(byte[] bytes) throws IOException {
+        try (ImageInputStream input =
+                ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            var reader = ImageIO.getImageReaders(input).next();
+            try {
+                return reader.getFormatName().toLowerCase(java.util.Locale.ROOT);
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    private static final class TrackingInputStream extends ByteArrayInputStream {
+        private final AtomicBoolean closed = new AtomicBoolean();
+
+        private TrackingInputStream(byte[] bytes) {
+            super(bytes);
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed.set(true);
+            super.close();
+        }
+    }
+
+    private static final class BlockingInputStream extends ByteArrayInputStream {
+        private final CountDownLatch started;
+        private final CountDownLatch release;
+        private final AtomicBoolean blocked = new AtomicBoolean();
+
+        private BlockingInputStream(byte[] bytes, CountDownLatch started, CountDownLatch release) {
+            super(bytes);
+            this.started = started;
+            this.release = release;
+        }
+
+        @Override
+        public synchronized int read(byte[] bytes, int offset, int length) {
+            blockOnce();
+            return super.read(bytes, offset, length);
+        }
+
+        @Override
+        public synchronized int read() {
+            blockOnce();
+            return super.read();
+        }
+
+        private void blockOnce() {
+            if (!blocked.compareAndSet(false, true)) return;
+            started.countDown();
+            try {
+                if (!release.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("test did not release the blocked source");
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("blocked source interrupted", exception);
+            }
+        }
+    }
+}
