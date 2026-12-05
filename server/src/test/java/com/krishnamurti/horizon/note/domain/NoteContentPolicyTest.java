@@ -28,7 +28,83 @@ class NoteContentPolicyTest {
         assertThat(NoteContentPolicy.hasMeaningfulContent(doc(table()))).isTrue();
         assertThat(NoteContentPolicy.hasMeaningfulContent(doc(emptyTable()))).isTrue();
         assertThat(NoteContentPolicy.hasMeaningfulContent(doc(node("horizontalRule")))).isTrue();
+        assertThat(
+                        NoteContentPolicy.hasMeaningfulContent(
+                                doc(image("550e8400-e29b-41d4-a716-446655440000", Map.of()))))
+                .isTrue();
         assertThat(NoteContentPolicy.hasMeaningfulContent(doc(paragraph(text("   "))))).isFalse();
+    }
+
+    @Test
+    void acceptsImageAtLegalBlockPositionsAndNormalizesEmptyAlt() {
+        String fileId = "550e8400-e29b-41d4-a716-446655440000";
+        Map<String, Object> directImage = image(fileId, Map.of("alt", "diagram"));
+        Map<String, Object> listImage =
+                node(
+                        "bulletList",
+                        List.of(listItem(paragraph(text("before")), image(fileId, Map.of()))));
+        Map<String, Object> quoteImage = node("blockquote", List.of(image(fileId, Map.of())));
+        Map<String, Object> tableImage =
+                node(
+                        "table",
+                        List.of(
+                                node(
+                                        "tableRow",
+                                        List.of(
+                                                node(
+                                                        "tableCell",
+                                                        List.of(image(fileId, Map.of())))))));
+
+        assertThat(
+                        NoteContentPolicy.validateAndCopy(
+                                doc(directImage, listImage, quoteImage, tableImage)))
+                .isEqualTo(doc(directImage, listImage, quoteImage, tableImage));
+        assertThat(NoteContentPolicy.validateAndCopy(doc(image(fileId, Map.of("alt", "")))))
+                .isEqualTo(doc(image(fileId, Map.of())));
+    }
+
+    @Test
+    void rejectsImageInInlineOrStructuralPositions() {
+        String fileId = "550e8400-e29b-41d4-a716-446655440000";
+        Map<String, Object> image = image(fileId, Map.of());
+        assertInvalid(doc(paragraph(image)));
+        assertInvalid(doc(node("heading", Map.of("level", 2), List.of(image))));
+        assertInvalid(doc(node("codeBlock", List.of(image))));
+        assertInvalid(doc(node("table", List.of(image))));
+        assertInvalid(doc(node("bulletList", List.of(listItem(image)))));
+    }
+
+    @Test
+    void rejectsMalformedImageAttributesAndNodeProperties() {
+        String fileId = "550e8400-e29b-41d4-a716-446655440000";
+        assertInvalid(doc(node("image")));
+        assertInvalid(doc(image("550E8400-e29b-41d4-a716-446655440000", Map.of())));
+        assertInvalid(doc(image("550e8400-e29b-41d4-a716-44665544000", Map.of())));
+        assertInvalid(doc(image(fileId, Map.of("src", "https://example.com/a.png"))));
+        assertInvalid(
+                doc(
+                        Map.of(
+                                "type",
+                                "image",
+                                "attrs",
+                                Map.of("fileId", fileId),
+                                "content",
+                                List.of())));
+        assertInvalid(
+                doc(
+                        Map.of(
+                                "type",
+                                "image",
+                                "attrs",
+                                Map.of("fileId", fileId),
+                                "marks",
+                                List.of(Map.of("type", "bold")))));
+        assertInvalid(doc(image(fileId, Map.of("alt", "line one\nline two"))));
+        assertInvalid(doc(image(fileId, Map.of("alt", "x".repeat(513)))));
+        assertThat(
+                        NoteContentPolicy.validateAndCopy(
+                                doc(image(fileId, Map.of("alt", "x".repeat(512))))))
+                .isNotNull();
     }
 
     @Test
@@ -64,7 +140,7 @@ class NoteContentPolicyTest {
 
     @Test
     void rejectsUnknownNodesRawHtmlAndUnsafeLinks() {
-        assertInvalid(doc(node("image")));
+        assertInvalid(doc(node("video")));
         assertInvalid(doc(node("paragraph", Map.of("html", "<script>bad</script>"), List.of())));
         assertInvalid(doc(paragraph(text("unsafe", link("javascript:alert(1)")))));
         assertInvalid(
@@ -444,6 +520,13 @@ class NoteContentPolicyTest {
 
     private static Map<String, Object> node(String type) {
         return Map.of("type", type);
+    }
+
+    private static Map<String, Object> image(String fileId, Map<String, Object> otherAttrs) {
+        Map<String, Object> attrs = new java.util.LinkedHashMap<>();
+        attrs.put("fileId", fileId);
+        attrs.putAll(otherAttrs);
+        return Map.of("type", "image", "attrs", attrs);
     }
 
     private static Map<String, Object> node(String type, List<Map<String, Object>> content) {
