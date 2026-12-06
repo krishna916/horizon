@@ -71,15 +71,24 @@ export function imageReferenceCounts(
   while (pending.length > 0) {
     const node = pending.pop();
     if (node === undefined) continue;
-    if (node.type === 'image' && typeof node.attrs === 'object' && node.attrs !== null) {
-      const fileId = (node.attrs as Record<string, unknown>).fileId;
-      if (typeof fileId === 'string') counts.set(fileId, (counts.get(fileId) ?? 0) + 1);
-    }
-    if (Array.isArray(node.content)) {
-      for (let index = node.content.length - 1; index >= 0; index--) {
-        pending.push(node.content[index] as Record<string, unknown>);
-      }
-    }
+    countImageReference(node, counts);
+    appendChildrenForReferenceCount(node, pending);
   }
   return counts;
+}
+
+function countImageReference(node: Record<string, unknown>, counts: Map<string, number>): void {
+  if (node.type !== 'image' || typeof node.attrs !== 'object' || node.attrs === null) return;
+  const fileId = (node.attrs as Record<string, unknown>).fileId;
+  if (typeof fileId === 'string') counts.set(fileId, (counts.get(fileId) ?? 0) + 1);
+}
+
+function appendChildrenForReferenceCount(
+  node: Record<string, unknown>,
+  pending: Record<string, unknown>[]
+): void {
+  if (!Array.isArray(node.content)) return;
+  for (let index = node.content.length - 1; index >= 0; index--) {
+    pending.push(node.content[index] as Record<string, unknown>);
+  }
 }

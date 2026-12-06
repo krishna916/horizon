@@ -26,6 +26,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/notes")
 public class NoteInlineImageController {
+    private static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+    private static final String FILE_ID_PATH_VARIABLE = "fileId";
 
     private final NoteInlineImageService imageService;
     private final NoteImageReadService imageReadService;
@@ -58,9 +60,9 @@ public class NoteInlineImageController {
     @PostMapping("/{id}/images/prepare")
     public NoteUploadSnapshotResponse prepare(
             @PathVariable Long id,
-            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(name = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestBody PrepareNoteFileRequest request) {
-        UUID key = requestMapper.parseCanonicalUuid(idempotencyKey, "Idempotency-Key");
+        UUID key = requestMapper.parseCanonicalUuid(idempotencyKey, IDEMPOTENCY_KEY_HEADER);
         return imageService.prepare(id, key, requestMapper.toDescriptor(request));
     }
 
@@ -68,7 +70,7 @@ public class NoteInlineImageController {
     public NoteTransferResponse transfer(
             @PathVariable Long id, @PathVariable String fileId, HttpServletRequest request)
             throws IOException {
-        UUID canonicalFileId = requestMapper.parseCanonicalUuid(fileId, "fileId");
+        UUID canonicalFileId = requestMapper.parseCanonicalUuid(fileId, FILE_ID_PATH_VARIABLE);
         if (!MediaType.APPLICATION_OCTET_STREAM_VALUE.equals(request.getContentType())) {
             throw new FileOperationException(
                     FileOperationException.Reason.UNSUPPORTED_FORMAT,
@@ -84,7 +86,8 @@ public class NoteInlineImageController {
 
     @GetMapping("/{id}/images/{fileId}/upload")
     public NoteUploadSnapshotResponse inspect(@PathVariable Long id, @PathVariable String fileId) {
-        return imageService.inspect(id, requestMapper.parseCanonicalUuid(fileId, "fileId"));
+        return imageService.inspect(
+                id, requestMapper.parseCanonicalUuid(fileId, FILE_ID_PATH_VARIABLE));
     }
 
     @GetMapping("/{id}/images/{fileId}/content")
@@ -93,7 +96,7 @@ public class NoteInlineImageController {
             throws IOException {
         try (var content =
                 imageReadService.openOriginal(
-                        id, requestMapper.parseCanonicalUuid(fileId, "fileId"))) {
+                        id, requestMapper.parseCanonicalUuid(fileId, FILE_ID_PATH_VARIABLE))) {
             var metadata = content.metadata();
             response.setStatus(HttpServletResponse.SC_OK);
             response.setContentType(contentType(metadata.validatedFormat()));
@@ -116,7 +119,7 @@ public class NoteInlineImageController {
             throws IOException {
         byte[] content =
                 imageReadService.generateThumbnail(
-                        id, requestMapper.parseCanonicalUuid(fileId, "fileId"));
+                        id, requestMapper.parseCanonicalUuid(fileId, FILE_ID_PATH_VARIABLE));
         response.setStatus(HttpServletResponse.SC_OK);
         response.setContentType(MediaType.IMAGE_PNG_VALUE);
         response.setContentLengthLong(content.length);
@@ -135,15 +138,15 @@ public class NoteInlineImageController {
     public NoteImageMutationResponse finalizeImage(
             @PathVariable Long id,
             @PathVariable String fileId,
-            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(name = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestHeader(name = "X-Expected-Version", required = false) String rawVersion,
             @RequestBody NoteImageMutationRequest request) {
-        UUID operationId = requestMapper.parseCanonicalUuid(idempotencyKey, "Idempotency-Key");
+        UUID operationId = requestMapper.parseCanonicalUuid(idempotencyKey, IDEMPOTENCY_KEY_HEADER);
         long expectedVersion = noteRequestMapper.parseExpectedVersionHeader(rawVersion);
         var result =
                 imageService.finalizeImage(
                         id,
-                        requestMapper.parseCanonicalUuid(fileId, "fileId"),
+                        requestMapper.parseCanonicalUuid(fileId, FILE_ID_PATH_VARIABLE),
                         operationId,
                         expectedVersion,
                         noteRequestMapper.toImageMutationContent(request));
@@ -155,10 +158,10 @@ public class NoteInlineImageController {
     @PostMapping("/{id}/images/remove")
     public NoteImageMutationResponse removeImages(
             @PathVariable Long id,
-            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(name = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @RequestHeader(name = "X-Expected-Version", required = false) String rawVersion,
             @RequestBody NoteImageMutationRequest request) {
-        UUID operationId = requestMapper.parseCanonicalUuid(idempotencyKey, "Idempotency-Key");
+        UUID operationId = requestMapper.parseCanonicalUuid(idempotencyKey, IDEMPOTENCY_KEY_HEADER);
         long expectedVersion = noteRequestMapper.parseExpectedVersionHeader(rawVersion);
         var result =
                 imageService.removeImages(

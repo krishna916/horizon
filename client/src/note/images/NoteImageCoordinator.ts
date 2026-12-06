@@ -388,114 +388,164 @@ export class NoteImageCoordinator {
     const currentNoteId = this.saveLane.snapshot().persisted?.id ?? null;
     const currentDocument = adapter.getDocument();
     for (const stage of safeRecovery.stages) {
-      const noteBindingMatches = stage.fileId === null || safeRecovery.noteId === currentNoteId;
-      const fileId = noteBindingMatches ? stage.fileId : null;
-      const uploadKey = noteBindingMatches ? stage.uploadKey : null;
-      const descriptor = noteBindingMatches ? stage.descriptor : null;
-      const expectedDocument = stage.mutation?.originalDocument ?? stage.editorDocument;
-      let anchorValid =
-        !stage.placementMissing &&
-        noteRichTextDocumentsEqual(currentDocument, expectedDocument) &&
-        Number.isInteger(stage.anchor.from) &&
-        Number.isInteger(stage.anchor.to) &&
-        stage.anchor.from >= 0 &&
-        stage.anchor.to >= stage.anchor.from;
-      const mutation = stage.mutation
-        ? {
-            ...stage.mutation,
-            owner:
-              recoveredMutationOwner?.id === stage.mutation.owner.id
-                ? recoveredMutationOwner
-                : { ...stage.mutation.owner, generation: this.generation },
-          }
-        : null;
-      if (anchorValid) {
-        try {
-          adapter.insertPlaceholder(stage.id, stage.anchor.from);
-          anchorValid = adapter.resolveAnchor(stage.id) !== null;
-        } catch {
-          anchorValid = false;
-        }
-      }
-      if (!anchorValid) adapter.removePlaceholder(stage.id);
-      const restoredAnchor = anchorValid
-        ? { ...stage.anchor, revision: adapter.captureAnchor().revision }
-        : stage.anchor;
-      const entry: InternalEntry = {
-        id: stage.id,
-        filename: stage.filename,
-        sizeBytes: stage.sizeBytes,
-        phase: mutation
-          ? 'outcome-unknown'
-          : !anchorValid
-            ? 'needs-placement'
-            : fileId
-              ? 'queued'
-              : 'needs-file',
-        progress: 0,
-        fileId,
-        error: mutation
-          ? 'Checking the original image commit before retrying.'
-          : !anchorValid
-            ? 'Choose a new position in the note before continuing this image.'
-            : fileId
-              ? null
-              : 'Select the image again to continue this upload.',
-        retryable: Boolean(mutation || (anchorValid && fileId)),
-        requiresFile: !mutation && fileId === null,
-        file: null,
-        uploadKey,
-        descriptor,
-        controller: new AbortController(),
-        generation: this.generation,
-        active: false,
-        validated: mutation !== null || fileId !== null,
+      this.restoreStageEntry(
+        stage,
         adapter,
-        anchor: restoredAnchor,
-        requiresPlacement: !anchorValid,
-        placeholderVisible: anchorValid,
-        mutation: mutation ? { ...mutation, editorRevision: restoredAnchor.revision } : null,
-        reconciling: false,
-        finalizationSlot: this.createFinalizationSlot(),
-      };
-      if (!noteBindingMatches && !mutation) {
-        entry.phase = anchorValid ? 'needs-file' : 'needs-placement';
-        entry.error = 'Select this image again to stage it for this Note.';
-      }
-      if (!anchorValid && !mutation) {
-        entry.phase = 'needs-placement';
-        entry.retryable = false;
-      }
-      if (!mutation && (!anchorValid || entry.requiresFile)) this.releaseFinalizationSlot(entry);
-      this.entries.set(entry.id, entry);
-      this.order.push(entry.id);
-      if (mutation) void this.reconcileRecoveredFinalize(entry);
+        currentNoteId,
+        currentDocument,
+        safeRecovery.noteId,
+        recoveredMutationOwner
+      );
     }
 
-    const removal = safeRecovery.pendingRemoval;
-    if (removal) {
-      const candidate: NoteImageRemovalCandidate = {
-        ...removal.candidate,
-        revision: adapter.captureAnchor().revision,
-      };
-      this.pendingRemoval = {
-        candidate,
-        adapter,
-        owner:
-          recoveredMutationOwner?.id === removal.owner.id
-            ? recoveredMutationOwner
-            : { ...removal.owner, generation: this.generation },
-        key: removal.key,
-        target: { ...removal.target },
-        controller: new AbortController(),
-        recovered: true,
-        reconciling: false,
-        inFlight: false,
-        running: null,
-      };
-      void this.reconcileRecoveredRemoval(this.pendingRemoval);
-    }
+    this.restorePendingRemoval(safeRecovery.pendingRemoval, adapter, recoveredMutationOwner);
     this.publish();
+  }
+
+  private restoreStageEntry(
+    stage: NoteImageRecoveryStage,
+    adapter: NoteImageEditorAdapter,
+    currentNoteId: number | null,
+    currentDocument: RichTextDocument,
+    recoveryNoteId: number | null,
+    recoveredMutationOwner: ImageMutationOwner | null
+  ): void {
+    const noteBindingMatches = stage.fileId === null || recoveryNoteId === currentNoteId;
+    const fileId = noteBindingMatches ? stage.fileId : null;
+    const mutation = this.restoreMutation(stage.mutation, recoveredMutationOwner);
+    const expectedDocument = mutation?.originalDocument ?? stage.editorDocument;
+    const restoredAnchor = this.restoreStageAnchor(
+      stage,
+      adapter,
+      currentDocument,
+      expectedDocument
+    );
+    const anchorValid = restoredAnchor !== null;
+    const entry: InternalEntry = {
+      id: stage.id,
+      filename: stage.filename,
+      sizeBytes: stage.sizeBytes,
+      phase: this.recoveredStagePhase(mutation, anchorValid, fileId),
+      progress: 0,
+      fileId,
+      error: this.recoveredStageError(mutation, anchorValid, fileId),
+      retryable: Boolean(mutation || (anchorValid && fileId)),
+      requiresFile: !mutation && fileId === null,
+      file: null,
+      uploadKey: noteBindingMatches ? stage.uploadKey : null,
+      descriptor: noteBindingMatches ? stage.descriptor : null,
+      controller: new AbortController(),
+      generation: this.generation,
+      active: false,
+      validated: mutation !== null || fileId !== null,
+      adapter,
+      anchor: restoredAnchor ?? stage.anchor,
+      requiresPlacement: !anchorValid,
+      placeholderVisible: anchorValid,
+      mutation: mutation
+        ? { ...mutation, editorRevision: restoredAnchor?.revision ?? stage.anchor.revision }
+        : null,
+      reconciling: false,
+      finalizationSlot: this.createFinalizationSlot(),
+    };
+    if (restoredAnchor === null) adapter.removePlaceholder(stage.id);
+    if (!noteBindingMatches && !mutation) {
+      entry.phase = anchorValid ? 'needs-file' : 'needs-placement';
+      entry.error = 'Select this image again to stage it for this Note.';
+    }
+    if (!anchorValid && !mutation) {
+      entry.phase = 'needs-placement';
+      entry.retryable = false;
+    }
+    if (!mutation && (!anchorValid || entry.requiresFile)) this.releaseFinalizationSlot(entry);
+    this.entries.set(entry.id, entry);
+    this.order.push(entry.id);
+    if (mutation) void this.reconcileRecoveredFinalize(entry);
+  }
+
+  private restoreMutation(
+    mutation: NoteImageRecoveryStage['mutation'],
+    recoveredMutationOwner: ImageMutationOwner | null
+  ): FrozenImageMutation | null {
+    if (!mutation) return null;
+    return {
+      ...mutation,
+      owner:
+        recoveredMutationOwner?.id === mutation.owner.id
+          ? recoveredMutationOwner
+          : { ...mutation.owner, generation: this.generation },
+    };
+  }
+
+  private restoreStageAnchor(
+    stage: NoteImageRecoveryStage,
+    adapter: NoteImageEditorAdapter,
+    currentDocument: RichTextDocument,
+    expectedDocument: RichTextDocument
+  ): NoteImageSelectionAnchor | null {
+    const valid =
+      !stage.placementMissing &&
+      noteRichTextDocumentsEqual(currentDocument, expectedDocument) &&
+      Number.isInteger(stage.anchor.from) &&
+      Number.isInteger(stage.anchor.to) &&
+      stage.anchor.from >= 0 &&
+      stage.anchor.to >= stage.anchor.from;
+    if (!valid) return null;
+    try {
+      adapter.insertPlaceholder(stage.id, stage.anchor.from);
+      if (adapter.resolveAnchor(stage.id) === null) return null;
+      return { ...stage.anchor, revision: adapter.captureAnchor().revision };
+    } catch {
+      return null;
+    }
+  }
+
+  private recoveredStagePhase(
+    mutation: FrozenImageMutation | null,
+    anchorValid: boolean,
+    fileId: string | null
+  ): NoteImageEntry['phase'] {
+    if (mutation) return 'outcome-unknown';
+    if (!anchorValid) return 'needs-placement';
+    return fileId ? 'queued' : 'needs-file';
+  }
+
+  private recoveredStageError(
+    mutation: FrozenImageMutation | null,
+    anchorValid: boolean,
+    fileId: string | null
+  ): string | null {
+    if (mutation) return 'Checking the original image commit before retrying.';
+    if (!anchorValid) return 'Choose a new position in the note before continuing this image.';
+    return fileId ? null : 'Select the image again to continue this upload.';
+  }
+
+  private restorePendingRemoval(
+    removal: NoteImageRecoveryState['pendingRemoval'],
+    adapter: NoteImageEditorAdapter,
+    recoveredMutationOwner: ImageMutationOwner | null
+  ): void {
+    if (!removal) return;
+    const candidate: NoteImageRemovalCandidate = {
+      ...removal.candidate,
+      revision: adapter.captureAnchor().revision,
+    };
+    this.pendingRemoval = {
+      candidate,
+      adapter,
+      owner:
+        recoveredMutationOwner?.id === removal.owner.id
+          ? recoveredMutationOwner
+          : { ...removal.owner, generation: this.generation },
+      key: removal.key,
+      target: { ...removal.target },
+      controller: new AbortController(),
+      recovered: true,
+      reconciling: false,
+      inFlight: false,
+      running: null,
+    };
+    void this.reconcileRecoveredRemoval(this.pendingRemoval);
   }
 
   async reselectFile(id: string, selectedFile: File): Promise<void> {
@@ -836,37 +886,20 @@ export class NoteImageCoordinator {
       await this.retryFrozenMutation(entry);
       return;
     }
+    if (entry.fileId) {
+      await this.inspectExistingUpload(entry, entry.fileId);
+      return;
+    }
+    await this.stageNewUpload(entry);
+  }
+
+  private async stageNewUpload(entry: InternalEntry): Promise<void> {
     if (!entry.fileId) {
       if (!entry.file || !entry.uploadKey) {
         this.fail(entry, 'Select the image again to start a new upload.', false);
         return;
       }
-      if (!entry.descriptor) {
-        entry.phase = 'hashing';
-        this.publish();
-        try {
-          const sha256 = await this.uploadQueue.hash(
-            entry.file,
-            entry.controller.signal,
-            this.hashFile
-          );
-          if (!this.isCurrentEntry(entry)) return;
-          const format = getFormatForFilename(entry.file.name);
-          if (!sha256 || !format || !IMAGE_FORMATS.has(format)) {
-            this.fail(entry, 'Choose a JPEG, PNG, WebP, or GIF image.', false);
-            return;
-          }
-          entry.descriptor = {
-            originalFilename: entry.file.name,
-            declaredContentType: getDeclaredContentType(entry.file.name),
-            expectedSize: entry.file.size,
-            expectedSha256: sha256,
-          };
-        } catch (error) {
-          if (this.isCurrentEntry(entry)) this.fail(entry, errorMessage(error), true);
-          return;
-        }
-      }
+      if (!entry.descriptor && !(await this.ensureUploadDescriptor(entry))) return;
       const target = await this.saveLane.ensurePersistedForFile();
       if (!target || !this.isCurrentEntry(entry)) {
         this.fail(
@@ -876,42 +909,75 @@ export class NoteImageCoordinator {
         );
         return;
       }
-      entry.phase = 'preparing';
-      this.publish();
-      try {
-        const prepared = await this.transport.prepare(
-          target.id,
-          entry.uploadKey,
-          entry.descriptor,
-          entry.controller.signal
-        );
-        if (!this.isCurrentEntry(entry)) return;
-        entry.fileId = prepared.fileId;
-        await this.handleUploadSnapshot(entry, prepared, target.id);
-      } catch (error) {
-        if (!this.isCurrentEntry(entry)) return;
-        if (responseStatus(error) === null || (responseStatus(error) ?? 0) >= 500) {
-          try {
-            const replay = await this.transport.prepare(
-              target.id,
-              entry.uploadKey,
-              entry.descriptor,
-              entry.controller.signal
-            );
-            if (!this.isCurrentEntry(entry)) return;
-            entry.fileId = replay.fileId;
-            await this.handleUploadSnapshot(entry, replay, target.id);
-            return;
-          } catch (retryError) {
-            this.fail(entry, errorMessage(retryError), true);
-            return;
-          }
-        }
-        this.fail(entry, errorMessage(error), false);
-      }
-      return;
+      await this.prepareUploadReservation(entry, target.id);
     }
+  }
 
+  private async ensureUploadDescriptor(entry: InternalEntry): Promise<boolean> {
+    entry.phase = 'hashing';
+    this.publish();
+    try {
+      const sha256 = await this.uploadQueue.hash(
+        entry.file!,
+        entry.controller.signal,
+        this.hashFile
+      );
+      if (!this.isCurrentEntry(entry)) return false;
+      const format = getFormatForFilename(entry.file!.name);
+      if (!sha256 || !format || !IMAGE_FORMATS.has(format)) {
+        this.fail(entry, 'Choose a JPEG, PNG, WebP, or GIF image.', false);
+        return false;
+      }
+      entry.descriptor = {
+        originalFilename: entry.file!.name,
+        declaredContentType: getDeclaredContentType(entry.file!.name),
+        expectedSize: entry.file!.size,
+        expectedSha256: sha256,
+      };
+      return true;
+    } catch (error) {
+      if (this.isCurrentEntry(entry)) this.fail(entry, errorMessage(error), true);
+      return false;
+    }
+  }
+
+  private async prepareUploadReservation(entry: InternalEntry, noteId: number): Promise<void> {
+    entry.phase = 'preparing';
+    this.publish();
+    try {
+      const prepared = await this.transport.prepare(
+        noteId,
+        entry.uploadKey!,
+        entry.descriptor!,
+        entry.controller.signal
+      );
+      if (!this.isCurrentEntry(entry)) return;
+      entry.fileId = prepared.fileId;
+      await this.handleUploadSnapshot(entry, prepared, noteId);
+    } catch (error) {
+      if (!this.isCurrentEntry(entry)) return;
+      if (responseStatus(error) === null || (responseStatus(error) ?? 0) >= 500) {
+        try {
+          const replay = await this.transport.prepare(
+            noteId,
+            entry.uploadKey!,
+            entry.descriptor!,
+            entry.controller.signal
+          );
+          if (!this.isCurrentEntry(entry)) return;
+          entry.fileId = replay.fileId;
+          await this.handleUploadSnapshot(entry, replay, noteId);
+          return;
+        } catch (retryError) {
+          this.fail(entry, errorMessage(retryError), true);
+          return;
+        }
+      }
+      this.fail(entry, errorMessage(error), false);
+    }
+  }
+
+  private async inspectExistingUpload(entry: InternalEntry, fileId: string): Promise<void> {
     const noteId = this.saveLane.snapshot().persisted?.id;
     if (!noteId) {
       this.fail(entry, 'The Note is no longer available for this image.', false);
@@ -920,7 +986,7 @@ export class NoteImageCoordinator {
     entry.phase = 'verifying';
     this.publish();
     try {
-      const upload = await this.transport.inspect(noteId, entry.fileId, entry.controller.signal);
+      const upload = await this.transport.inspect(noteId, fileId, entry.controller.signal);
       if (this.isCurrentEntry(entry)) await this.handleUploadSnapshot(entry, upload, noteId);
     } catch (error) {
       if (!this.isCurrentEntry(entry)) return;

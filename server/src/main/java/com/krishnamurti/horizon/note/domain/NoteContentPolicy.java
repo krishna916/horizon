@@ -493,7 +493,7 @@ public final class NoteContentPolicy {
         if (value instanceof Map<?, ?> map) {
             Map<String, Object> copy = new LinkedHashMap<>();
             map.forEach((key, nested) -> copy.put((String) key, copyValue(nested)));
-            if ("image".equals(copy.get(TYPE)) && copy.get(ATTRS) instanceof Map<?, ?> attrs) {
+            if (IMAGE.equals(copy.get(TYPE)) && copy.get(ATTRS) instanceof Map<?, ?> attrs) {
                 Object alt = attrs.get("alt");
                 if (alt == null || "".equals(alt)) ((Map<?, ?>) attrs).remove("alt");
             }

@@ -553,7 +553,7 @@ class NoteImageThumbnailServiceTest {
                     }
                 };
 
-        try {
+        try (input) {
             NoteImageThumbnailException failure =
                     assertThrows(
                             NoteImageThumbnailException.class,

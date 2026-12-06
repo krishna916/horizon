@@ -38,6 +38,7 @@ import org.springframework.stereotype.Component;
 /** Generates bounded, ephemeral PNG previews from authorized Note image content. */
 @Component
 public final class NoteImageThumbnailService {
+    private static final String IMAGE_CONTENT_UNAVAILABLE = "Image content is unavailable";
     static final long MAX_SOURCE_BYTES = 100L * 1024 * 1024;
     private static final long MAX_SOURCE_PIXELS = 16_000_000;
     private static final int MAX_SOURCE_DIMENSION = 8_192;
@@ -87,7 +88,7 @@ public final class NoteImageThumbnailService {
 
     /** Acquires a bounded generation slot before opening provider content. */
     public byte[] generate(Supplier<FileContent> sourceSupplier, FileMetadata expectedMetadata) {
-        if (sourceSupplier == null) throw unavailable("Image content is unavailable");
+        if (sourceSupplier == null) throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
         if (!generationSlots.tryAcquire()) {
             throw new NoteImageThumbnailException(
                     NoteImageThumbnailException.Reason.SATURATED,
@@ -95,14 +96,14 @@ public final class NoteImageThumbnailService {
         }
         try {
             FileContent source = sourceSupplier.get();
-            if (source == null) throw unavailable("Image content is unavailable");
+            if (source == null) throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
             try (InputStream input = storageReadStream(source.stream())) {
                 FileMetadata metadata = source.metadata();
                 if ((expectedMetadata != null && !expectedMetadata.equals(metadata))
                         || !isSupported(metadata.validatedFormat())
                         || metadata.sizeBytes() <= 0
                         || metadata.sizeBytes() > MAX_SOURCE_BYTES) {
-                    throw unavailable("Image content is unavailable");
+                    throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
                 }
                 return generateBounded(input, metadata);
             }
@@ -187,17 +188,17 @@ public final class NoteImageThumbnailService {
                 throw temporaryStorage(failure);
             }
             if (sourceSize != metadata.sizeBytes()) {
-                throw unavailable("Image content is unavailable");
+                throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
             }
             try (ImageInputStream imageInput = ImageIO.createImageInputStream(spool.toFile())) {
-                if (imageInput == null) throw unavailable("Image content is unavailable");
+                if (imageInput == null) throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
                 Iterator<ImageReader> readers = ImageIO.getImageReaders(imageInput);
-                if (!readers.hasNext()) throw unavailable("Image content is unavailable");
+                if (!readers.hasNext()) throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
                 ImageReader reader = readers.next();
                 try {
                     reader.setInput(imageInput, false, false);
                     if (toFormat(reader.getFormatName()) != metadata.validatedFormat()) {
-                        throw unavailable("Image content is unavailable");
+                        throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
                     }
                     int orientation =
                             metadata.validatedFormat() == FileFormat.JPEG
@@ -267,11 +268,11 @@ public final class NoteImageThumbnailService {
             int read;
             while ((read = input.read(buffer)) != -1) {
                 total = Math.addExact(total, read);
-                if (total > MAX_SOURCE_BYTES) throw unavailable("Image content is unavailable");
+                if (total > MAX_SOURCE_BYTES) throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
                 output.write(buffer, 0, read);
             }
         } catch (ArithmeticException failure) {
-            throw unavailable("Image content is unavailable");
+            throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
         }
         return total;
     }
@@ -305,7 +306,7 @@ public final class NoteImageThumbnailService {
             checkDimensions(width, height);
             checkDimensions(frameWidth, frameHeight);
             if ((long) offsetX + frameWidth > width || (long) offsetY + frameHeight > height) {
-                throw unavailable("Image content is unavailable");
+                throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
             }
             int sample = samplingFactor(width, height);
             BufferedImage frame = readSubsampled(reader, sample);
@@ -353,7 +354,7 @@ public final class NoteImageThumbnailService {
                 || image.getHeight() > MAX_SOURCE_DIMENSION
                 || (long) image.getWidth() * image.getHeight() > MAX_SOURCE_PIXELS) {
             if (image != null) image.flush();
-            throw unavailable("Image content is unavailable");
+            throw unavailable(IMAGE_CONTENT_UNAVAILABLE);
         }
         return image;
     }
@@ -456,60 +457,84 @@ public final class NoteImageThumbnailService {
 
     private static int exifOrientation(Path file) throws IOException {
         try (DataInputStream input = new DataInputStream(Files.newInputStream(file))) {
-            if (input.readUnsignedShort() != 0xffd8) return 1;
-            while (true) {
-                int prefix;
-                do {
-                    prefix = input.readUnsignedByte();
-                } while (prefix != 0xff);
-                int marker;
-                do {
-                    marker = input.readUnsignedByte();
-                } while (marker == 0xff);
-                if (marker == 0xda || marker == 0xd9) return 1;
-                int length = input.readUnsignedShort();
-                if (length < 2) return 1;
-                int payloadLength = length - 2;
-                if (marker == 0xe1 && payloadLength <= 65_533) {
-                    byte[] payload = input.readNBytes(payloadLength);
-                    if (payload.length != payloadLength) return 1;
-                    int orientation = parseExifOrientation(payload);
-                    if (orientation != 1) return orientation;
-                } else {
-                    input.skipNBytes(payloadLength);
-                }
-            }
+            return readJpegExifOrientation(input);
         } catch (java.io.EOFException truncated) {
             return 1;
         }
     }
 
-    private static int parseExifOrientation(byte[] payload) {
-        if (payload.length < 14
-                || payload[0] != 'E'
-                || payload[1] != 'x'
-                || payload[2] != 'i'
-                || payload[3] != 'f'
-                || payload[4] != 0
-                || payload[5] != 0) return 1;
-        ByteOrder order;
-        if (payload[6] == 'I' && payload[7] == 'I') {
-            order = ByteOrder.LITTLE_ENDIAN;
-        } else if (payload[6] == 'M' && payload[7] == 'M') {
-            order = ByteOrder.BIG_ENDIAN;
-        } else {
-            return 1;
+    private static int readJpegExifOrientation(DataInputStream input) throws IOException {
+        if (input.readUnsignedShort() != 0xffd8) return 1;
+        while (true) {
+            int marker = readJpegMarker(input);
+            if (marker == 0xda || marker == 0xd9) return 1;
+            int length = input.readUnsignedShort();
+            if (length < 2) return 1;
+            int payloadLength = length - 2;
+            if (marker == 0xe1 && payloadLength <= 65_533) {
+                byte[] payload = input.readNBytes(payloadLength);
+                if (payload.length != payloadLength) return 1;
+                int orientation = parseExifOrientation(payload);
+                if (orientation != 1) return orientation;
+            } else {
+                input.skipNBytes(payloadLength);
+            }
         }
+    }
+
+    private static int readJpegMarker(DataInputStream input) throws IOException {
+        int prefix;
+        do {
+            prefix = input.readUnsignedByte();
+        } while (prefix != 0xff);
+        int marker;
+        do {
+            marker = input.readUnsignedByte();
+        } while (marker == 0xff);
+        return marker;
+    }
+
+    private static int parseExifOrientation(byte[] payload) {
+        if (!hasExifHeader(payload)) return 1;
+        ByteOrder order = exifByteOrder(payload);
+        if (order == null) return 1;
         ByteBuffer tiff = ByteBuffer.wrap(payload).order(order);
-        if (Short.toUnsignedInt(tiff.getShort(8)) != 42) return 1;
+        int directory = exifDirectory(tiff, payload.length);
+        if (directory < 0) return 1;
+        return orientationInExifDirectory(tiff, directory, payload.length);
+    }
+
+    private static boolean hasExifHeader(byte[] payload) {
+        return payload.length >= 14
+                && payload[0] == 'E'
+                && payload[1] == 'x'
+                && payload[2] == 'i'
+                && payload[3] == 'f'
+                && payload[4] == 0
+                && payload[5] == 0;
+    }
+
+    private static ByteOrder exifByteOrder(byte[] payload) {
+        if (payload[6] == 'I' && payload[7] == 'I') return ByteOrder.LITTLE_ENDIAN;
+        if (payload[6] == 'M' && payload[7] == 'M') return ByteOrder.BIG_ENDIAN;
+        return null;
+    }
+
+    private static int exifDirectory(ByteBuffer tiff, int payloadLength) {
+        if (Short.toUnsignedInt(tiff.getShort(8)) != 42) return -1;
         long directoryOffset = Integer.toUnsignedLong(tiff.getInt(10));
-        if (directoryOffset > payload.length - 8) return 1;
+        if (directoryOffset > payloadLength - 8) return -1;
         int directory = 6 + (int) directoryOffset;
-        if (directory < 14 || directory + 2 > payload.length) return 1;
+        if (directory < 14 || directory + 2 > payloadLength) return -1;
+        return directory;
+    }
+
+    private static int orientationInExifDirectory(
+            ByteBuffer tiff, int directory, int payloadLength) {
         int entries = Short.toUnsignedInt(tiff.getShort(directory));
         for (int index = 0; index < entries; index++) {
             int entry = directory + 2 + index * 12;
-            if (entry < 0 || entry + 12 > payload.length) return 1;
+            if (entry < 0 || entry + 12 > payloadLength) return 1;
             if (Short.toUnsignedInt(tiff.getShort(entry)) == 0x0112
                     && Short.toUnsignedInt(tiff.getShort(entry + 2)) == 3
                     && Integer.toUnsignedLong(tiff.getInt(entry + 4)) == 1) {

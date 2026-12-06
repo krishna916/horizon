@@ -1,5 +1,6 @@
 import type { Editor } from '@tiptap/core';
 import { history } from '@tiptap/pm/history';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import {
@@ -80,6 +81,12 @@ interface PlaceholderState {
   readonly nextOrder: number;
   readonly invalidatedIds: readonly string[];
   readonly presentations: ReadonlyMap<string, NoteImagePlaceholderPresentation>;
+}
+
+interface PlaceholderActionResult {
+  readonly decorations: DecorationSet;
+  readonly nextOrder: number;
+  readonly relocatedIds: ReadonlySet<string>;
 }
 
 export interface NoteImagePlaceholderPresentation {
@@ -235,100 +242,33 @@ export function createNoteImageMechanics(
       }),
       apply(transaction, previous) {
         const removedIds: string[] = [];
-        let decorations = previous.decorations.map(transaction.mapping, transaction.doc, {
+        const mappedDecorations = previous.decorations.map(transaction.mapping, transaction.doc, {
           onRemove: (spec) => {
             if (typeof spec.id === 'string') removedIds.push(spec.id);
           },
         });
-        let nextOrder = previous.nextOrder;
         const presentations = new Map(previous.presentations);
-        const relocatedIds = new Set<string>();
         const action = transaction.getMeta(placeholderKey) as PlaceholderAction | undefined;
-        if (action?.type === 'add') {
-          if (
-            Number.isInteger(action.position) &&
-            action.position >= 0 &&
-            action.position <= transaction.doc.content.size
-          ) {
-            const presentation: NoteImagePlaceholderPresentation = {
-              filename: 'Image',
-              phase: 'Waiting to upload',
-              progress: 0,
-              error: null,
-              retryable: false,
-              cancelable: false,
-            };
-            presentations.set(action.id, presentation);
-            const decoration = placeholderDecoration(
-              action.position,
-              action.id,
-              nextOrder++,
-              presentation
-            );
-            decorations = decorations.add(transaction.doc, [decoration]);
-          }
-        } else if (action?.type === 'remove') {
-          decorations = decorations.remove(
-            decorations.find().filter((decoration) => decoration.spec.id === action.id)
-          );
-          presentations.delete(action.id);
-        } else if (action?.type === 'commit') {
-          decorations = decorations.remove(
-            decorations
-              .find()
-              .filter(
-                (decoration) =>
-                  decoration.spec.id === action.id ||
-                  action.relocations.some((relocation) => relocation.id === decoration.spec.id)
-              )
-          );
-          presentations.delete(action.id);
-          for (const relocation of action.relocations) {
-            const presentation = presentations.get(relocation.id);
-            if (
-              !presentation ||
-              !Number.isInteger(relocation.position) ||
-              relocation.position < 0 ||
-              relocation.position > transaction.doc.content.size
-            )
-              continue;
-            decorations = decorations.add(transaction.doc, [
-              placeholderDecoration(
-                relocation.position,
-                relocation.id,
-                relocation.order,
-                presentation
-              ),
-            ]);
-            relocatedIds.add(relocation.id);
-          }
-        } else if (action?.type === 'update') {
-          presentations.set(action.id, action.presentation);
-          const current = decorations.find().find((decoration) => decoration.spec.id === action.id);
-          if (current) {
-            decorations = decorations
-              .remove([current])
-              .add(transaction.doc, [
-                placeholderDecoration(
-                  current.from,
-                  action.id,
-                  Number(current.spec.order),
-                  action.presentation
-                ),
-              ]);
-          }
-        }
+        const result = applyPlaceholderAction(
+          action,
+          mappedDecorations,
+          presentations,
+          previous.nextOrder,
+          transaction.doc
+        );
         for (const removedId of removedIds) {
-          if (!relocatedIds.has(removedId)) presentations.delete(removedId);
+          if (!result.relocatedIds.has(removedId)) presentations.delete(removedId);
         }
 
         return {
-          decorations,
-          nextOrder,
-          invalidatedIds:
-            action?.type === 'clear-invalidated'
-              ? []
-              : [...previous.invalidatedIds, ...removedIds].filter((id) => !relocatedIds.has(id)),
+          decorations: result.decorations,
+          nextOrder: result.nextOrder,
+          invalidatedIds: nextInvalidatedPlaceholderIds(
+            action,
+            previous.invalidatedIds,
+            removedIds,
+            result.relocatedIds
+          ),
           presentations,
         };
       },
@@ -572,67 +512,212 @@ export function createNoteImageMechanics(
       return 'applied';
     },
     applyAuthoritativeDocument(editor, authoritativeDocument, expectedCurrentDocument) {
-      if (!isSupportedNoteRichTextDocument(authoritativeDocument)) return 'invalid';
-      const currentDocument = editor.state.doc.toJSON() as RichTextDocument;
-      const expectedDocuments = Array.isArray(expectedCurrentDocument)
-        ? expectedCurrentDocument
-        : expectedCurrentDocument === undefined
-          ? null
-          : [expectedCurrentDocument];
-      if (
-        expectedDocuments &&
-        !expectedDocuments.some((expected) => noteRichTextDocumentsEqual(currentDocument, expected))
-      )
-        return 'stale';
-
+      if (authoritativeDocument === null || !isSupportedNoteRichTextDocument(authoritativeDocument))
+        return 'invalid';
+      if (!matchesExpectedCurrentDocument(editor, expectedCurrentDocument)) return 'stale';
       const replacement = editor.schema.nodeFromJSON(toNoteEditorDocument(authoritativeDocument));
-      const oldContent = editor.state.doc.content;
-      const start = oldContent.findDiffStart(replacement.content);
-      const end = oldContent.findDiffEnd(replacement.content);
-      if (start !== null && end !== null) {
-        // Repeated identical image nodes can make the prefix/suffix diff ranges overlap.
-        const diffRangeIsValid = start <= end.a && start <= end.b;
-        const transaction = editor.state.tr
-          .replaceWith(
-            diffRangeIsValid ? start : 0,
-            diffRangeIsValid ? end.a : oldContent.size,
-            diffRangeIsValid ? replacement.content.cut(start, end.b) : replacement.content
-          )
-          .setMeta(commitKey, commitCapability)
-          .setMeta('preventUpdate', true)
-          .setMeta('addToHistory', false);
-        editor.view.dispatch(transaction);
-      }
-      if (
-        !noteImageEditorDocumentMatches(
-          editor.state.doc.toJSON() as RichTextDocument,
-          authoritativeDocument
-        )
-      ) {
-        const fullReplacement = editor.state.tr
-          .replaceWith(0, editor.state.doc.content.size, replacement.content)
-          .setMeta(commitKey, commitCapability)
-          .setMeta('preventUpdate', true)
-          .setMeta('addToHistory', false);
-        editor.view.dispatch(fullReplacement);
-        if (
-          !noteImageEditorDocumentMatches(
-            editor.state.doc.toJSON() as RichTextDocument,
-            authoritativeDocument
-          )
-        )
-          return 'invalid';
-      }
+      if (!replaceAuthoritativeDocument(editor, replacement, authoritativeDocument))
+        return 'invalid';
       resetHistory(editor);
       return 'applied';
     },
     resetHistory,
   };
 
+  function matchesExpectedCurrentDocument(
+    editor: Editor,
+    expectedCurrentDocument?: RichTextDocument | null | readonly (RichTextDocument | null)[]
+  ): boolean {
+    if (expectedCurrentDocument === undefined) return true;
+    const expectedDocuments = Array.isArray(expectedCurrentDocument)
+      ? expectedCurrentDocument
+      : [expectedCurrentDocument];
+    const currentDocument = editor.state.doc.toJSON() as RichTextDocument;
+    return expectedDocuments.some((expected) =>
+      noteRichTextDocumentsEqual(currentDocument, expected)
+    );
+  }
+
+  function replaceAuthoritativeDocument(
+    editor: Editor,
+    replacement: ProseMirrorNode,
+    authoritativeDocument: RichTextDocument
+  ): boolean {
+    const oldContent = editor.state.doc.content;
+    const start = oldContent.findDiffStart(replacement.content);
+    const end = oldContent.findDiffEnd(replacement.content);
+    if (start !== null && end !== null) {
+      // Repeated identical image nodes can make the prefix/suffix diff ranges overlap.
+      const diffRangeIsValid = start <= end.a && start <= end.b;
+      const transaction = editor.state.tr
+        .replaceWith(
+          diffRangeIsValid ? start : 0,
+          diffRangeIsValid ? end.a : oldContent.size,
+          diffRangeIsValid ? replacement.content.cut(start, end.b) : replacement.content
+        )
+        .setMeta(commitKey, commitCapability)
+        .setMeta('preventUpdate', true)
+        .setMeta('addToHistory', false);
+      editor.view.dispatch(transaction);
+    }
+    if (
+      !noteImageEditorDocumentMatches(
+        editor.state.doc.toJSON() as RichTextDocument,
+        authoritativeDocument
+      )
+    ) {
+      const fullReplacement = editor.state.tr
+        .replaceWith(0, editor.state.doc.content.size, replacement.content)
+        .setMeta(commitKey, commitCapability)
+        .setMeta('preventUpdate', true)
+        .setMeta('addToHistory', false);
+      editor.view.dispatch(fullReplacement);
+      if (
+        !noteImageEditorDocumentMatches(
+          editor.state.doc.toJSON() as RichTextDocument,
+          authoritativeDocument
+        )
+      )
+        return false;
+    }
+    return true;
+  }
+
   function resetHistory(editor: Editor) {
     editor.unregisterPlugin('history');
     editor.registerPlugin(history());
   }
+}
+
+function applyPlaceholderAction(
+  action: PlaceholderAction | undefined,
+  decorations: DecorationSet,
+  presentations: Map<string, NoteImagePlaceholderPresentation>,
+  nextOrder: number,
+  document: ProseMirrorNode
+): PlaceholderActionResult {
+  if (!action || action.type === 'clear-invalidated')
+    return { decorations, nextOrder, relocatedIds: new Set() };
+  if (action.type === 'add')
+    return addPlaceholderAction(action, decorations, presentations, nextOrder, document);
+  if (action.type === 'remove')
+    return removePlaceholderAction(action, decorations, presentations, nextOrder);
+  if (action.type === 'commit')
+    return commitPlaceholderAction(action, decorations, presentations, nextOrder, document);
+  return updatePlaceholderAction(action, decorations, presentations, nextOrder, document);
+}
+
+function addPlaceholderAction(
+  action: Extract<PlaceholderAction, { type: 'add' }>,
+  decorations: DecorationSet,
+  presentations: Map<string, NoteImagePlaceholderPresentation>,
+  nextOrder: number,
+  document: ProseMirrorNode
+): PlaceholderActionResult {
+  if (
+    !Number.isInteger(action.position) ||
+    action.position < 0 ||
+    action.position > document.content.size
+  )
+    return { decorations, nextOrder, relocatedIds: new Set() };
+  const presentation: NoteImagePlaceholderPresentation = {
+    filename: 'Image',
+    phase: 'Waiting to upload',
+    progress: 0,
+    error: null,
+    retryable: false,
+    cancelable: false,
+  };
+  presentations.set(action.id, presentation);
+  const decoration = placeholderDecoration(action.position, action.id, nextOrder, presentation);
+  return {
+    decorations: decorations.add(document, [decoration]),
+    nextOrder: nextOrder + 1,
+    relocatedIds: new Set(),
+  };
+}
+
+function removePlaceholderAction(
+  action: Extract<PlaceholderAction, { type: 'remove' }>,
+  decorations: DecorationSet,
+  presentations: Map<string, NoteImagePlaceholderPresentation>,
+  nextOrder: number
+): PlaceholderActionResult {
+  const removed = decorations.remove(
+    decorations.find().filter((decoration) => decoration.spec.id === action.id)
+  );
+  presentations.delete(action.id);
+  return { decorations: removed, nextOrder, relocatedIds: new Set() };
+}
+
+function commitPlaceholderAction(
+  action: Extract<PlaceholderAction, { type: 'commit' }>,
+  decorations: DecorationSet,
+  presentations: Map<string, NoteImagePlaceholderPresentation>,
+  nextOrder: number,
+  document: ProseMirrorNode
+): PlaceholderActionResult {
+  decorations = decorations.remove(
+    decorations
+      .find()
+      .filter(
+        (decoration) =>
+          decoration.spec.id === action.id ||
+          action.relocations.some((relocation) => relocation.id === decoration.spec.id)
+      )
+  );
+  presentations.delete(action.id);
+  const relocatedIds = new Set<string>();
+  for (const relocation of action.relocations) {
+    const presentation = presentations.get(relocation.id);
+    if (
+      !presentation ||
+      !Number.isInteger(relocation.position) ||
+      relocation.position < 0 ||
+      relocation.position > document.content.size
+    )
+      continue;
+    const decoration = placeholderDecoration(
+      relocation.position,
+      relocation.id,
+      relocation.order,
+      presentation
+    );
+    decorations = decorations.add(document, [decoration]);
+    relocatedIds.add(relocation.id);
+  }
+  return { decorations, nextOrder, relocatedIds };
+}
+
+function updatePlaceholderAction(
+  action: Extract<PlaceholderAction, { type: 'update' }>,
+  decorations: DecorationSet,
+  presentations: Map<string, NoteImagePlaceholderPresentation>,
+  nextOrder: number,
+  document: ProseMirrorNode
+): PlaceholderActionResult {
+  presentations.set(action.id, action.presentation);
+  const current = decorations.find().find((decoration) => decoration.spec.id === action.id);
+  if (current) {
+    const replacement = placeholderDecoration(
+      current.from,
+      action.id,
+      Number(current.spec.order),
+      action.presentation
+    );
+    decorations = decorations.remove([current]).add(document, [replacement]);
+  }
+  return { decorations, nextOrder, relocatedIds: new Set() };
+}
+
+function nextInvalidatedPlaceholderIds(
+  action: PlaceholderAction | undefined,
+  previousInvalidatedIds: readonly string[],
+  removedIds: readonly string[],
+  relocatedIds: ReadonlySet<string>
+): readonly string[] {
+  if (action?.type === 'clear-invalidated') return [];
+  return [...previousInvalidatedIds, ...removedIds].filter((id) => !relocatedIds.has(id));
 }
 
 function placeholderDecoration(

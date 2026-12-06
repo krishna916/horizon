@@ -191,6 +191,27 @@ export function RichTextEditor({
     editor?.setEditable(!disabled, false);
   }, [disabled, editor]);
 
+  const applyEditorDocument = useCallback(
+    (replacement: RichTextDocument, resetTaskHistory: boolean): boolean => {
+      if (!editor) return false;
+      if (noteImagesEnabled && editorConfiguration.mechanics) {
+        const adapter = createNoteImageEditorAdapter(editor, editorConfiguration.mechanics);
+        if (adapter.applyAuthoritativeDocument(replacement, adapter.getDocument()) !== 'applied')
+          return false;
+        noteImagesBridge.get()?.onEditorDocumentChanged?.();
+        return true;
+      }
+
+      editor.commands.setContent(replacement, { emitUpdate: false });
+      if (resetTaskHistory) {
+        editor.unregisterPlugin('history');
+        editor.registerPlugin(history());
+      }
+      return true;
+    },
+    [editor, editorConfiguration.mechanics, noteImagesBridge, noteImagesEnabled]
+  );
+
   useEffect(() => {
     if (!editor) return;
     if (externalReplacementKey !== undefined) {
@@ -198,16 +219,7 @@ export function RichTextEditor({
       const replacement = documentForMode(value, noteImagesEnabled);
       if (JSON.stringify(editor.getJSON()) !== JSON.stringify(replacement)) {
         lastEmittedDocument.current = null;
-        if (noteImagesEnabled && editorConfiguration.mechanics) {
-          const adapter = createNoteImageEditorAdapter(editor, editorConfiguration.mechanics);
-          if (adapter.applyAuthoritativeDocument(replacement, adapter.getDocument()) !== 'applied')
-            return;
-          noteImagesBridge.get()?.onEditorDocumentChanged?.();
-        } else {
-          editor.commands.setContent(replacement, { emitUpdate: false });
-          editor.unregisterPlugin('history');
-          editor.registerPlugin(history());
-        }
+        if (!applyEditorDocument(replacement, true)) return;
       }
       replacementKey.current = externalReplacementKey;
       return;
@@ -219,23 +231,9 @@ export function RichTextEditor({
       return;
     }
     if (JSON.stringify(editor.getJSON()) !== serialized) {
-      if (noteImagesEnabled && editorConfiguration.mechanics) {
-        const adapter = createNoteImageEditorAdapter(editor, editorConfiguration.mechanics);
-        if (adapter.applyAuthoritativeDocument(nextDocument, adapter.getDocument()) !== 'applied')
-          return;
-        noteImagesBridge.get()?.onEditorDocumentChanged?.();
-      } else {
-        editor.commands.setContent(nextDocument, { emitUpdate: false });
-      }
+      if (!applyEditorDocument(nextDocument, false)) return;
     }
-  }, [
-    editor,
-    editorConfiguration.mechanics,
-    externalReplacementKey,
-    noteImagesBridge,
-    noteImagesEnabled,
-    value,
-  ]);
+  }, [applyEditorDocument, editor, externalReplacementKey, noteImagesEnabled, value]);
 
   async function confirmImageRemoval() {
     const candidate = removalCandidate;
