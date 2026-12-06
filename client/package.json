@@ -16,6 +16,7 @@
     "verify": "npm run lint && npm run format:check && npm run test:coverage && node scripts/assert-coverage.test.mjs && npm run build && node scripts/assert-coverage.mjs",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "test:e2e:real": "playwright test -c playwright.real.config.ts",
     "test:e2e:install": "playwright install --with-deps chromium"
   },
   "dependencies": {
