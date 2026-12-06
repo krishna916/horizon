@@ -245,7 +245,9 @@ describe('Note-only inline image editor', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('result is unknown');
     expect(dialog).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Retry image removal' })).toHaveFocus();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Retry image removal' })).toHaveFocus()
+    );
     expect(onChange).not.toHaveBeenCalled();
   });
 
@@ -292,7 +294,7 @@ describe('Note-only inline image editor', () => {
     );
     const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
     const confirm = within(dialog).getByRole('button', { name: 'Confirm removal' });
-    expect(cancel).toHaveFocus();
+    await waitFor(() => expect(cancel).toHaveFocus());
     fireEvent.keyDown(dialog, { key: 'Tab' });
     expect(confirm).toHaveFocus();
     fireEvent.keyDown(dialog, { key: 'Tab' });
