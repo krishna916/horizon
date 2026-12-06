@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react';
+import { fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RichTextDocument } from '@/components/rich-text/richTextDocument';
 import { NotePreview } from '../notePreview';
@@ -66,5 +66,25 @@ describe('NotePreview inline images', () => {
     expect(resource.useResource).not.toHaveBeenCalled();
     expect(container.querySelector('[data-note-image-thumbnail]')).not.toBeInTheDocument();
     expect(container.querySelector('button, a')).not.toBeInTheDocument();
+  });
+
+  it('reports a browser thumbnail decode failure to the shared resource lease', () => {
+    const reportDecodeFailure = vi.fn();
+    resource.useResource.mockReturnValue({
+      ref: () => undefined,
+      snapshot: { status: 'ready', url: 'blob:thumbnail' },
+      retry: vi.fn(),
+      reportDecodeFailure,
+    });
+    const document: RichTextDocument = {
+      type: 'doc',
+      content: [image('550e8400-e29b-41d4-a716-446655440001', 'Broken thumbnail')],
+    };
+
+    const { container } = render(<NotePreview document={document} noteImages={{ noteId: 42 }} />);
+    fireEvent.error(container.querySelector('img')!);
+
+    expect(reportDecodeFailure).toHaveBeenCalledOnce();
+    expect(reportDecodeFailure).toHaveBeenCalledWith('blob:thumbnail');
   });
 });

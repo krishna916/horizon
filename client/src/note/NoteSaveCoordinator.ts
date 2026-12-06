@@ -492,9 +492,21 @@ export class NoteSaveCoordinator {
     return exactCommit;
   }
 
-  conflictImageMutation(owner: ImageMutationOwner, latest?: NoteDetail): void {
-    if (this.disposed || !this.attachmentMutationHeld || this.attachmentMutationOwner !== owner)
-      return;
+  conflictImageMutation(owner: ImageMutationOwner, latest?: NoteDetail): boolean {
+    if (
+      this.disposed ||
+      !this.isImageMutationOwner(owner) ||
+      !this.attachmentMutationHeld ||
+      this.attachmentMutationOwner !== owner ||
+      this.persisted?.id !== owner.noteId ||
+      this.lifecyclePreparing ||
+      this.lifecycleHeld ||
+      this.lifecycleDeleted ||
+      (latest !== undefined &&
+        (latest.id !== owner.noteId || latest.version < this.persisted.version)) ||
+      (this.canDispatch !== undefined && !this.canDispatch())
+    )
+      return false;
 
     this.imageMutationConflictNeedsServer = latest === undefined;
     if (latest && this.persisted?.id === latest.id && latest.version >= this.persisted.version) {
@@ -512,6 +524,7 @@ export class NoteSaveCoordinator {
     this.attachmentMutationOwner = null;
     this.phase = 'conflict';
     this.publish();
+    return true;
   }
 
   isImageMutationOwner(owner: NoteVersionedMutationOwner | null): owner is ImageMutationOwner {
@@ -534,9 +547,33 @@ export class NoteSaveCoordinator {
     this.cancelVersionedMutation(owner);
   }
 
-  cancelImageMutation(owner: ImageMutationOwner): void {
+  cancelImageMutation(owner: ImageMutationOwner): boolean {
+    if (
+      this.disposed ||
+      !this.isImageMutationOwner(owner) ||
+      this.persisted?.id !== owner.noteId ||
+      this.lifecyclePreparing ||
+      this.lifecycleHeld ||
+      this.lifecycleDeleted ||
+      (this.canDispatch !== undefined && !this.canDispatch())
+    )
+      return false;
+    if (this.attachmentMutationOwner === owner) {
+      if (this.attachmentOutcomeUnknown) return false;
+      this.attachmentMutationOwner = null;
+      this.attachmentMutationHeld = false;
+    } else if (this.attachmentMutationPreparingOwner === owner) {
+      this.attachmentMutationPreparingOwner = null;
+      this.attachmentMutationPreparing = false;
+    } else {
+      return false;
+    }
     this.imageMutationConflictNeedsServer = false;
-    this.cancelVersionedMutation(owner);
+    if (this.phase === 'dirty' && this.hasWork() && !this.paused && !this.navigationHeld) {
+      this.scheduleSave();
+    }
+    this.publish();
+    return true;
   }
 
   private cancelVersionedMutation(owner: NoteVersionedMutationOwner): void {

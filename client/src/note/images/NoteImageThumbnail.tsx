@@ -11,7 +11,11 @@ export function NoteImageThumbnail({
   readonly alt: string;
   readonly eligible: boolean;
 }) {
-  const { ref: setImageElement, snapshot } = useNoteImageResource({
+  const {
+    ref: setImageElement,
+    snapshot,
+    reportDecodeFailure,
+  } = useNoteImageResource({
     noteId,
     fileId,
     variant: 'thumbnail',
@@ -29,7 +33,15 @@ export function NoteImageThumbnail({
       {!eligible ? (
         <span className="text-xs text-muted-foreground">Inline image</span>
       ) : snapshot.status === 'ready' && snapshot.url ? (
-        <img src={snapshot.url} alt={alt} className="max-h-32 max-w-full object-contain" />
+        <img
+          key={snapshot.url}
+          src={snapshot.url}
+          alt={alt}
+          className="max-h-32 max-w-full object-contain"
+          onError={() => {
+            if (snapshot.url) reportDecodeFailure(snapshot.url);
+          }}
+        />
       ) : snapshot.status === 'unavailable' ? (
         <span className="p-2 text-xs text-muted-foreground">Image preview unavailable</span>
       ) : (

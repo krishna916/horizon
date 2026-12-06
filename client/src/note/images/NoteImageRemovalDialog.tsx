@@ -1,4 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
+import { Button } from '@/components/ui/button';
+import { useNoteModal } from '../useNoteModal';
 import type { NoteImageRemovalCandidate } from './noteImageMechanics';
 
 interface NoteImageRemovalDialogProps {
@@ -24,24 +26,15 @@ export function NoteImageRemovalDialog({
   onConfirm,
   onCancel,
 }: NoteImageRemovalDialogProps) {
-  const cancelButton = useRef<HTMLButtonElement>(null);
   const description = useRef<HTMLParagraphElement>(null);
-  const previousFocus = useRef<HTMLElement | null>(null);
+  const cancel = useCallback(() => {
+    if (!busy && canCancel) onCancel();
+  }, [busy, canCancel, onCancel]);
+  const dialogRef = useNoteModal(Boolean(candidate), cancel, onDismissFocus);
 
   useEffect(() => {
     if (!candidate) return;
-    previousFocus.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    cancelButton.current?.focus();
-    return () => {
-      if (previousFocus.current?.isConnected) previousFocus.current.focus();
-      else onDismissFocus?.();
-    };
-  }, [candidate, onDismissFocus]);
-
-  useEffect(() => {
-    if (!candidate) return;
-    if (busy || (!canCancel && !canConfirm)) description.current?.focus();
+    if (busy || !canCancel || !canConfirm) description.current?.focus();
   }, [busy, canCancel, canConfirm, candidate, stale]);
 
   if (!candidate) return null;
@@ -60,94 +53,66 @@ export function NoteImageRemovalDialog({
     textContent(candidate.originalDocument) !== textContent(candidate.proposedDocument);
 
   return (
-    <div className="fixed inset-0 z-40 grid place-items-center bg-black/30 p-4">
-      <dialog
-        open
-        aria-modal="true"
-        aria-labelledby="note-image-removal-title"
-        aria-describedby="note-image-removal-description"
-        onKeyDown={(event) => {
-          if (event.key === 'Escape' && !busy && canCancel) {
-            event.preventDefault();
-            onCancel();
-            return;
-          }
-          if (event.key === 'Tab') {
-            event.preventDefault();
-            const controls = Array.from(
-              event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
-            );
-            if (controls.length === 0) {
-              description.current?.focus();
-              return;
-            }
-            const activeIndex = controls.indexOf(document.activeElement as HTMLButtonElement);
-            const nextIndex =
-              activeIndex < 0
-                ? event.shiftKey
-                  ? controls.length - 1
-                  : 0
-                : event.shiftKey
-                  ? (activeIndex - 1 + controls.length) % controls.length
-                  : (activeIndex + 1) % controls.length;
-            controls[nextIndex]?.focus();
-          }
-        }}
-        className="m-0 w-full max-w-md rounded-lg border border-border bg-background p-6 text-foreground"
-      >
-        <h2 id="note-image-removal-title" className="text-lg font-medium">
-          Remove inline image{count === 1 ? '' : 's'}?
-        </h2>
-        <p
-          ref={description}
-          id="note-image-removal-description"
-          tabIndex={-1}
-          role={busy ? 'status' : undefined}
-          className="mt-2 text-sm text-muted-foreground"
-        >
-          {stale
-            ? 'The note changed before this removal could be saved. Cancel and select the image again.'
-            : `This change removes ${count} image ${count === 1 ? 'occurrence' : 'occurrences'} from the saved note.`}
-          {busy ? ' Saving image removal…' : ''}
-        </p>
-        {removesLastOccurrence && (
-          <p className="mt-2 text-sm">
-            Removing the last occurrence schedules the image file for cleanup.
-          </p>
-        )}
-        {retainsOccurrence && (
-          <p className="mt-2 text-sm">
-            The image stays attached to this Note because another occurrence remains.
-          </p>
-        )}
-        {removesSelectedText && <p className="mt-2 text-sm">Selected text will also be removed.</p>}
+    <dialog
+      ref={dialogRef}
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="note-image-removal-title"
+      aria-describedby="note-image-removal-description"
+      className="m-auto w-[min(100%-2rem,28rem)] rounded-xl border border-border bg-card p-0 text-card-foreground shadow-xl backdrop:bg-black/50"
+    >
+      <div className="space-y-4 p-5 sm:p-6">
+        <div>
+          <h2 id="note-image-removal-title" className="text-lg font-semibold">
+            Remove inline image{count === 1 ? '' : 's'}?
+          </h2>
+          <div
+            id="note-image-removal-description"
+            className="mt-2 space-y-2 text-sm leading-6 text-muted-foreground"
+          >
+            <p
+              ref={description}
+              tabIndex={-1}
+              role={busy || stale || !canCancel || !canConfirm ? 'status' : undefined}
+              data-note-modal-initial-focus={
+                busy || stale || !canCancel || !canConfirm ? '' : undefined
+              }
+            >
+              {stale
+                ? 'The note changed before this removal could be saved. Cancel and select the image again.'
+                : `This change removes ${count} image ${count === 1 ? 'occurrence' : 'occurrences'} from the saved note.`}
+              {busy ? ' Saving image removal…' : ''}
+            </p>
+            {removesLastOccurrence && (
+              <p>Removing the last occurrence schedules the image file for cleanup.</p>
+            )}
+            {retainsOccurrence && (
+              <p>The image stays attached to this Note because another occurrence remains.</p>
+            )}
+            {removesSelectedText && <p>Selected text will also be removed.</p>}
+          </div>
+        </div>
         {error && (
-          <p role="alert" className="mt-3 text-sm text-destructive">
+          <p role="alert" className="text-sm text-destructive">
             {error}
           </p>
         )}
-        <div className="mt-5 flex justify-end gap-2">
-          <button
-            ref={cancelButton}
-            type="button"
-            disabled={busy || !canCancel}
-            onClick={onCancel}
-            className="rounded-md border border-border px-3 py-2 text-sm"
-          >
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="outline" disabled={busy || !canCancel} onClick={cancel}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="destructive"
             data-confirm-removal
             disabled={busy || !canConfirm || stale}
             onClick={onConfirm}
-            className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background disabled:opacity-50"
           >
             {busy ? 'Saving…' : 'Confirm removal'}
-          </button>
+          </Button>
         </div>
-      </dialog>
-    </div>
+      </div>
+    </dialog>
   );
 }
 

@@ -71,6 +71,13 @@ function countImages(value: unknown): number {
   return imageNodes(value).length;
 }
 
+function textContent(value: unknown): string {
+  if (Array.isArray(value)) return value.map(textContent).join('');
+  if (!value || typeof value !== 'object') return '';
+  const node = value as RichNode;
+  return `${node.type === 'text' ? (node.text ?? '') : ''}${textContent(node.content)}`;
+}
+
 async function pasteImageReference(
   page: Page,
   reference: { ownerId: number; noteId: string; fileId: string; alt: string }
@@ -216,7 +223,8 @@ async function dropImageBytes(
 async function createNoteWithImage(
   page: Page,
   imageBytes: Buffer,
-  filename = 'browser-proof.webp'
+  filename = 'browser-proof.webp',
+  initialText = 'Browser recovery note'
 ) {
   const api = await installImageApi(page, imageBytes);
   const host = nonLoopbackIPv4();
@@ -224,8 +232,10 @@ async function createNoteWithImage(
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`http://${host}:${e2ePort}/notes/new`);
   const editor = page.getByLabel('Note content editor');
-  await editor.click();
-  await page.keyboard.type('Browser recovery note');
+  if (initialText) {
+    await editor.click();
+    await page.keyboard.type(initialText);
+  }
   await page.getByRole('button', { name: 'Insert image' }).click();
   await page.getByLabel('Choose inline images').setInputFiles({
     name: filename,
@@ -248,6 +258,18 @@ async function createSavedTextNote(page: Page, imageBytes: Buffer) {
   await page.getByRole('textbox', { name: 'Note title' }).fill('Image resource proof');
   await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
   return api;
+}
+
+async function readImageContent(page: Page, currentNoteId: number, currentFileId: string) {
+  return page.evaluate(
+    async ({ noteId: id, fileId }) => {
+      const response = await fetch(`/api/v1/notes/${id}/images/${fileId}/content`, {
+        cache: 'no-store',
+      });
+      return { status: response.status, bytes: (await response.arrayBuffer()).byteLength };
+    },
+    { noteId: currentNoteId, fileId: currentFileId }
+  );
 }
 
 async function expireSessionDuringImageCommit(
@@ -321,6 +343,7 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
   let sessionExpired = false;
   let expireNextFinalize = false;
   let invalidOriginalReads = 0;
+  let invalidThumbnailReads = 0;
   const finalizeReceipts = new Map<
     string,
     {
@@ -827,7 +850,9 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       if (variant === 'content') originalReads.push(imageId);
       else thumbnailReads.push(imageId);
       const isInvalidOriginal = variant === 'content' && invalidOriginalReads > 0;
+      const isInvalidThumbnail = variant === 'thumbnail' && invalidThumbnailReads > 0;
       if (isInvalidOriginal) invalidOriginalReads -= 1;
+      if (isInvalidThumbnail) invalidThumbnailReads -= 1;
       await route.fulfill({
         status: 200,
         contentType: variant === 'content' ? 'image/webp' : 'image/png',
@@ -838,11 +863,12 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
             ? { 'content-disposition': 'inline; filename="server-original.webp"' }
             : {}),
         },
-        body: isInvalidOriginal
-          ? Buffer.from('not an image')
-          : variant === 'content'
-            ? imageBytes
-            : thumbnailPng,
+        body:
+          isInvalidOriginal || isInvalidThumbnail
+            ? Buffer.from('not an image')
+            : variant === 'content'
+              ? imageBytes
+              : thumbnailPng,
       });
       return;
     }
@@ -873,6 +899,7 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
     failNextRemoval: (failure: 'reject' | 'conflict' | 'unknown') => (failRemovalAs = failure),
     wasUncertainRemovalCommitted: () => uncertainRemovalCommitted,
     failNextOriginalDecode: () => (invalidOriginalReads += 1),
+    failNextThumbnailDecode: () => (invalidThumbnailReads += 1),
     expireNextFinalize: () => (expireNextFinalize = true),
     userVerificationCount: () => userVerificationCount,
     holdNextImageTransfer: () => (holdImageTransfer = true),
@@ -1094,8 +1121,13 @@ for (const width of [1440, 768]) {
     await expect(removeButtons.first()).toBeVisible();
     await expect(removeButtons.nth(1)).toBeVisible();
     await removeButtons.first().click();
-    const confirmation = page.getByRole('dialog', { name: 'Remove inline image?' });
+    const confirmation = page.getByRole('alertdialog', { name: 'Remove inline image?' });
     await expect(confirmation).toBeVisible();
+    await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    expect(await confirmation.evaluate((dialog) => dialog.matches(':modal'))).toBe(true);
+    await page.keyboard.press('Shift+Tab');
+    await expect(confirmation.getByRole('button', { name: 'Confirm removal' })).toBeFocused();
+    await page.keyboard.press('Tab');
     await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
     await page.screenshot({
       path: testInfo.outputPath(`inline-images-${width}x900-remove-dialog.png`),
@@ -1147,13 +1179,42 @@ for (const width of [1440, 768]) {
     expect(JSON.stringify(api.currentNote()?.content)).toContain('Clipboard caption');
     expect(countImages(api.currentNote()?.content)).toBe(1);
 
+    const duplicateImageId = api.imageFileByName.get('clipboard-proof.webp')!;
+    const patchCountBeforeDuplicate = api.patchBodies.length;
+    await page
+      .getByLabel('Note content editor')
+      .locator('p')
+      .last()
+      .click({ position: { x: 4, y: 4 } });
+    await page.keyboard.press('End');
+    expect(
+      await pasteImageReference(page, {
+        ownerId: 79,
+        noteId: String(noteId),
+        fileId: duplicateImageId,
+        alt: 'Clipboard image duplicate',
+      })
+    ).toBe(true);
+    await expect(page.locator('[data-note-image]')).toHaveCount(2);
+    await expect.poll(() => api.currentNote()?.imageCount).toBe(2);
+    expect(imageNodes(api.patchBodies.at(-1)?.content).map((node) => node.attrs?.fileId)).toEqual([
+      duplicateImageId,
+      duplicateImageId,
+    ]);
+    expect(api.patchBodies.length).toBeGreaterThan(patchCountBeforeDuplicate);
+
+    await page.getByLabel('Choose note files').setInputFiles({
+      name: 'archive-proof.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.7 archive proof'),
+    });
+    await expect.poll(() => api.attachmentFiles.length).toBe(1);
+    expect(api.currentNote()).toMatchObject({ tags: [tag], attachmentCount: 1, imageCount: 2 });
+
     await page.getByRole('button', { name: 'Archive', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
     expect(api.currentNote()?.archivedAt).toBe(time);
-    await page.getByRole('button', { name: 'Restore from Archive' }).click();
-    await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeVisible();
-    expect(api.currentNote()?.archivedAt).toBeNull();
-    expect(countImages(api.currentNote()?.content)).toBe(1);
+    expect(countImages(api.currentNote()?.content)).toBe(2);
 
     await page.getByRole('button', { name: 'More actions for Inline image proof' }).click();
     await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
@@ -1164,16 +1225,114 @@ for (const width of [1440, 768]) {
       `Note ${noteId} moved to Trash`
     );
     expect(api.currentNote()).toBeNull();
+    expect(await page.locator('img[src^="blob:"]').count()).toBe(0);
+    const deniedReads = await page.evaluate(
+      async ({ currentNoteId, currentFileId }) => {
+        const paths = ['content', 'thumbnail'].map(
+          (variant) => `/api/v1/notes/${currentNoteId}/images/${currentFileId}/${variant}`
+        );
+        const responses = await Promise.all(
+          paths.map((path) => fetch(path, { cache: 'no-store' }))
+        );
+        return responses.map((response) => ({
+          status: response.status,
+          contentType: response.headers.get('content-type'),
+        }));
+      },
+      { currentNoteId: noteId, currentFileId: duplicateImageId }
+    );
+    expect(deniedReads).toEqual([
+      { status: 404, contentType: 'application/problem+json' },
+      { status: 404, contentType: 'application/problem+json' },
+    ]);
+    expect(api.thumbnailReads).toHaveLength(1);
     await page.getByRole('button', { name: `Undo Note ${noteId} delete` }).click();
     await expect(page.getByRole('link', { name: /^Inline image proof/ })).toBeVisible();
-    expect(api.currentNote()?.archivedAt).toBeNull();
+    expect(api.currentNote()?.archivedAt).toBe(time);
     expect(api.currentNote()?.content).not.toBeNull();
-    expect(countImages(api.currentNote()?.content)).toBe(1);
-    expect(api.thumbnailReads).toHaveLength(1);
+    expect(countImages(api.currentNote()?.content)).toBe(2);
+    expect(api.currentNote()).toMatchObject({ tags: [tag], attachmentCount: 1, imageCount: 2 });
+    expect(imageNodes(api.currentNote()?.content).map((node) => node.attrs?.fileId)).toEqual([
+      duplicateImageId,
+      duplicateImageId,
+    ]);
+    await page.getByRole('link', { name: /^Inline image proof/ }).click();
+    await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
+    await page.getByRole('button', { name: 'Restore from Archive' }).click();
+    await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeVisible();
+    expect(api.currentNote()?.archivedAt).toBeNull();
+    expect(await readImageContent(page, noteId, duplicateImageId)).toEqual({
+      status: 200,
+      bytes: imageBytes.length,
+    });
+    expect(api.originalReads.at(-1)).toBe(duplicateImageId);
+    await page.getByRole('button', { name: 'Back to Notes' }).click();
+    await expect(page.getByRole('link', { name: /^Inline image proof/ })).toBeVisible();
     await page.getByRole('button', { name: 'Cards', exact: true }).click();
     await expect.poll(() => api.thumbnailReads.length).toBeGreaterThan(1);
   });
 }
+
+test('mocked API archive, trash, and restore preserve an image-only Note', async ({ page }) => {
+  const imageBytes = await readFile(
+    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+  );
+  const api = await createNoteWithImage(page, imageBytes, 'image-only.webp', '');
+  const imageOnlyFileId = api.imageFileByName.get('image-only.webp')!;
+
+  await page.getByRole('textbox', { name: 'Note title' }).fill('Image-only proof');
+  await expect.poll(() => api.patchBodies.length).toBe(1);
+  expect(imageNodes(api.currentNote()?.content)).toHaveLength(1);
+  expect(textContent(api.currentNote()?.content)).toBe('');
+  expect(api.currentNote()).toMatchObject({ tags: [], attachmentCount: 0, imageCount: 1 });
+
+  await page.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
+  expect(api.currentNote()?.archivedAt).toBe(time);
+  await page.getByRole('button', { name: 'More actions for Image-only proof' }).click();
+  await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+  const trashDialog = page.getByRole('alertdialog', { name: 'Move note to Trash?' });
+  await trashDialog.getByRole('button', { name: 'Move to Trash' }).click();
+  await expect(page).toHaveURL(/\/notes$/);
+  expect(api.currentNote()).toBeNull();
+  expect(await page.locator('img[src^="blob:"]').count()).toBe(0);
+
+  const deniedReads = await page.evaluate(
+    async ({ currentNoteId, currentFileId }) => {
+      const paths = ['content', 'thumbnail'].map(
+        (variant) => `/api/v1/notes/${currentNoteId}/images/${currentFileId}/${variant}`
+      );
+      const responses = await Promise.all(paths.map((path) => fetch(path, { cache: 'no-store' })));
+      return responses.map((response) => ({
+        status: response.status,
+        contentType: response.headers.get('content-type'),
+      }));
+    },
+    { currentNoteId: noteId, currentFileId: imageOnlyFileId }
+  );
+  expect(deniedReads).toEqual([
+    { status: 404, contentType: 'application/problem+json' },
+    { status: 404, contentType: 'application/problem+json' },
+  ]);
+
+  await page.getByRole('button', { name: `Undo Note ${noteId} delete` }).click();
+  await expect(page.getByRole('link', { name: /^Image-only proof/ })).toBeVisible();
+  expect(api.currentNote()?.archivedAt).toBe(time);
+  expect(api.currentNote()).toMatchObject({ tags: [], attachmentCount: 0, imageCount: 1 });
+  expect(imageNodes(api.currentNote()?.content).map((node) => node.attrs?.fileId)).toEqual([
+    imageOnlyFileId,
+  ]);
+  await page.getByRole('link', { name: /^Image-only proof/ }).click();
+  await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
+  await page.getByRole('button', { name: 'Restore from Archive' }).click();
+  expect(api.currentNote()?.archivedAt).toBeNull();
+  expect(imageNodes(api.currentNote()?.content)).toHaveLength(1);
+  expect(await readImageContent(page, noteId, imageOnlyFileId)).toEqual({
+    status: 200,
+    bytes: imageBytes.length,
+  });
+  expect(api.originalReads.at(-1)).toBe(imageOnlyFileId);
+});
 
 test('four-image retry releases shared upload permits for a concurrent attachment', async ({
   page,
@@ -1270,7 +1429,7 @@ test('mapped image upload progress exposes a working Cancel action', async ({ pa
   await expect.poll(() => api.finalizeBodies.length).toBe(0);
 });
 
-test('a rejected image removal keeps the image and lane usable for a fresh confirmed retry', async ({
+test('a non-conflict image removal error remains uncertain and retries the same operation', async ({
   page,
 }) => {
   const imageBytes = await readFile(
@@ -1279,17 +1438,16 @@ test('a rejected image removal keeps the image and lane usable for a fresh confi
   const api = await createNoteWithImage(page, imageBytes);
   api.failNextRemoval('reject');
   await page.getByRole('button', { name: /Remove inline image/ }).click();
-  const confirmation = page.getByRole('dialog', { name: 'Remove inline image?' });
+  const confirmation = page.getByRole('alertdialog', { name: 'Remove inline image?' });
   await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
-  await expect(confirmation.getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('result is unknown');
+  await expect(page.getByRole('button', { name: 'Retry image removal' })).toBeVisible();
   await expect(page.locator('[data-note-image]')).toHaveCount(1);
 
-  await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
+  await page.getByRole('button', { name: 'Retry image removal' }).click();
   await expect(page.locator('[data-note-image]')).toHaveCount(0);
   expect(api.removalRequests).toHaveLength(2);
-  expect(api.removalRequests[0].key).not.toBe(api.removalRequests[1].key);
-  expect(api.removalRequests[0].content).toEqual(api.removalRequests[1].content);
-  expect(api.removalRequests[0].expectedVersion).toBe(api.removalRequests[1].expectedVersion);
+  expect(api.removalRequests[1]).toEqual(api.removalRequests[0]);
 });
 
 test('an uncertain image removal replays the exact operation before applying it', async ({
@@ -1301,7 +1459,7 @@ test('an uncertain image removal replays the exact operation before applying it'
   const api = await createNoteWithImage(page, imageBytes);
   api.failNextRemoval('unknown');
   await page.getByRole('button', { name: /Remove inline image/ }).click();
-  const confirmation = page.getByRole('dialog', { name: 'Remove inline image?' });
+  const confirmation = page.getByRole('alertdialog', { name: 'Remove inline image?' });
   await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
   await expect(page.getByRole('alert')).toContainText('result is unknown');
   await expect(page.getByRole('button', { name: 'Retry image removal' })).toBeVisible();
@@ -1332,7 +1490,7 @@ test('a removal conflict loads the authoritative document without another remova
   api.failNextRemoval('conflict');
 
   await page.getByRole('button', { name: /Remove inline image/ }).click();
-  const confirmation = page.getByRole('dialog', { name: 'Remove inline image?' });
+  const confirmation = page.getByRole('alertdialog', { name: 'Remove inline image?' });
   await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
   await expect.poll(() => api.removalStatuses.length).toBe(1);
   expect(api.removalStatuses).toEqual([409]);
@@ -1442,6 +1600,32 @@ test('a decode failure exposes a retry and the safe server filename remains the 
   expect(api.originalReads).toHaveLength(2);
 });
 
+test('a malformed thumbnail response falls back without fetching the original image', async ({
+  page,
+}) => {
+  const imageBytes = await readFile(
+    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+  );
+  const api = await createNoteWithImage(page, imageBytes);
+  const originalImage = page.locator('[data-note-image] img').first();
+  await expect(originalImage).toBeVisible();
+  await expect
+    .poll(() =>
+      originalImage.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)
+    )
+    .toBe(true);
+  const originalReadCount = api.originalReads.length;
+  api.failNextThumbnailDecode();
+
+  await page.getByRole('button', { name: 'Back to Notes' }).click();
+  const thumbnail = page.locator('[data-note-image-thumbnail]').first();
+  await expect.poll(() => api.thumbnailReads.length).toBe(1);
+  await expect(thumbnail).toContainText('Image preview unavailable');
+  await expect(thumbnail.locator('img')).toHaveCount(0);
+  await expect(thumbnail.locator('button, a')).toHaveCount(0);
+  expect(api.originalReads).toHaveLength(originalReadCount);
+});
+
 test('Backspace and Delete confirm all affected image references before removing a selection', async ({
   page,
 }) => {
@@ -1468,7 +1652,7 @@ test('Backspace and Delete confirm all affected image references before removing
   await editor.locator('p').first().click();
   await page.keyboard.press('Control+a');
   await page.keyboard.press('Backspace');
-  const confirmation = page.getByRole('dialog', { name: 'Remove inline images?' });
+  const confirmation = page.getByRole('alertdialog', { name: 'Remove inline images?' });
   await expect(confirmation).toContainText('This change removes 2 image occurrences');
   await expect(confirmation).toContainText('Selected text will also be removed.');
   await confirmation.getByRole('button', { name: 'Cancel' }).click();

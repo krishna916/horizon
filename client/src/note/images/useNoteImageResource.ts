@@ -177,8 +177,10 @@ export function useNoteImageResource({
   const retry = useCallback(() => {
     leaseRef.current?.retry();
   }, []);
-  const reportDecodeFailure = useCallback(() => {
-    leaseRef.current?.reportDecodeFailure();
+  const reportDecodeFailure = useCallback((expectedUrl: string) => {
+    const lease = leaseRef.current;
+    if (lease?.snapshot.status !== 'ready' || lease.snapshot.url !== expectedUrl) return;
+    lease.reportDecodeFailure();
   }, []);
 
   return { ref: setElement, snapshot, retry, reportDecodeFailure, visible };

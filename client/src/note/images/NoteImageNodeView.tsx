@@ -83,7 +83,9 @@ export function NoteImageNodeView({
             src={snapshot.url}
             alt={accessibleDescription}
             aria-label={accessibleDescription}
-            onError={reportDecodeFailure}
+            onError={() => {
+              if (snapshot.url) reportDecodeFailure(snapshot.url);
+            }}
             className="max-h-[480px] max-w-full object-contain"
           />
         ) : snapshot.status === 'unavailable' ? (

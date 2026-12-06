@@ -167,6 +167,17 @@ export function useNoteImages({
     }
   }, [coordinator, imageResources, ownerId, session]);
 
+  useEffect(() => {
+    coordinator.onSaveLaneChanged();
+  }, [
+    coordinator,
+    saveSnapshot.attachmentMutationBusy,
+    saveSnapshot.attachmentOutcomeUnknown,
+    saveSnapshot.phase,
+    saveSnapshot.persisted?.id,
+    saveSnapshot.persisted?.version,
+  ]);
+
   const onImageFiles = useCallback(
     (files: readonly File[], position: number, adapter: NoteImageEditorAdapter) => {
       coordinator.addFiles(files, position, adapter);

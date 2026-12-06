@@ -112,9 +112,9 @@ export interface NoteImageSaveLane {
     owner: ImageMutationOwner
   ) => boolean;
   isImageMutationOwnerHeld: (owner: ImageMutationOwner) => boolean;
-  cancelImageMutation: (owner: ImageMutationOwner) => void;
+  cancelImageMutation: (owner: ImageMutationOwner) => boolean;
   markImageMutationUnknown: (owner: ImageMutationOwner) => void;
-  conflictImageMutation: (owner: ImageMutationOwner, latest?: NoteDetail) => void;
+  conflictImageMutation: (owner: ImageMutationOwner, latest?: NoteDetail) => boolean;
   holdRecoveredImageMutation?: (owner: ImageMutationOwner) => boolean;
 }
 
@@ -157,11 +157,39 @@ interface InternalEntry extends Omit<
   finalizationSlot: FinalizationSlot;
 }
 
-interface FinalizationSlot {
-  readonly predecessor: Promise<void>;
+interface FinalizationGate {
+  readonly promise: Promise<void>;
+  readonly released: boolean;
   readonly release: () => void;
+}
+
+function createFinalizationGate(initiallyReleased = false): FinalizationGate {
+  let released = initiallyReleased;
+  let resolve!: () => void;
+  const promise = initiallyReleased
+    ? Promise.resolve()
+    : new Promise<void>((complete) => {
+        resolve = complete;
+      });
+  return {
+    promise,
+    get released() {
+      return released;
+    },
+    release() {
+      if (released) return;
+      released = true;
+      resolve();
+    },
+  };
+}
+
+interface FinalizationSlot {
+  readonly predecessor: FinalizationGate;
+  readonly gate: FinalizationGate;
   released: boolean;
   running: Promise<void> | null;
+  waitingForPredecessor: boolean;
 }
 
 interface PendingRemoval {
@@ -250,8 +278,9 @@ export class NoteImageCoordinator {
   private activeCount = 0;
   private pendingRemoval: PendingRemoval | null = null;
   private recoveryRestored = false;
+  private recoveredMutationFence = false;
   private removalTail: Promise<void> = Promise.resolve();
-  private finalizationTail: Promise<void> = Promise.resolve();
+  private finalizationTail = createFinalizationGate(true);
   private idleWaiters: Array<() => void> = [];
 
   constructor(options: NoteImageCoordinatorOptions) {
@@ -383,7 +412,9 @@ export class NoteImageCoordinator {
     const recoveredMutationOwner = recoveredOwner
       ? { ...recoveredOwner, generation: this.generation }
       : null;
-    if (recoveredMutationOwner) this.saveLane.holdRecoveredImageMutation?.(recoveredMutationOwner);
+    if (recoveredMutationOwner && this.saveLane.holdRecoveredImageMutation) {
+      this.saveLane.holdRecoveredImageMutation(recoveredMutationOwner);
+    }
 
     const currentNoteId = this.saveLane.snapshot().persisted?.id ?? null;
     const currentDocument = adapter.getDocument();
@@ -399,7 +430,19 @@ export class NoteImageCoordinator {
     }
 
     this.restorePendingRemoval(safeRecovery.pendingRemoval, adapter, recoveredMutationOwner);
+    this.recoveredMutationFence = Boolean(
+      this.pendingRemoval?.recovered ||
+      [...this.entries.values()].some((entry) => entry.mutation !== null)
+    );
+    this.prioritizeRecoveredFinalizations();
     this.publish();
+    if (this.pendingRemoval?.recovered) void this.reconcileRecoveredRemoval(this.pendingRemoval);
+    else {
+      for (const entry of this.entries.values()) {
+        if (entry.mutation) void this.reconcileRecoveredFinalize(entry);
+      }
+    }
+    if (!this.recoveredMutationFence) this.pump();
   }
 
   private restoreStageEntry(
@@ -442,7 +485,6 @@ export class NoteImageCoordinator {
     if (!mutation && (!anchorValid || entry.requiresFile)) this.releaseFinalizationSlot(entry);
     this.entries.set(entry.id, entry);
     this.order.push(entry.id);
-    if (mutation) void this.reconcileRecoveredFinalize(entry);
   }
 
   private createRestoredStageEntry(
@@ -565,7 +607,6 @@ export class NoteImageCoordinator {
       inFlight: false,
       running: null,
     };
-    void this.reconcileRecoveredRemoval(this.pendingRemoval);
   }
 
   async reselectFile(id: string, selectedFile: File): Promise<void> {
@@ -627,10 +668,13 @@ export class NoteImageCoordinator {
       entry.requiresFile = false;
       entry.error = null;
       entry.phase = entry.requiresPlacement ? 'needs-placement' : 'queued';
-      entry.validated = false;
+      entry.validated = entry.fileId !== null;
       if (entry.requiresPlacement) this.releaseFinalizationSlot(entry);
       this.publish();
-      if (entry.phase === 'queued') void this.validateAndQueue([id]);
+      if (entry.phase === 'queued') {
+        if (entry.validated) this.pump();
+        else void this.validateAndQueue([id]);
+      }
     } catch (error) {
       if (!this.isCurrentEntry(entry)) return;
       entry.phase = 'needs-file';
@@ -642,13 +686,8 @@ export class NoteImageCoordinator {
 
   retry(id: string): void {
     const entry = this.entries.get(id);
-    if (
-      this.disposed ||
-      !entry ||
-      !entry.retryable ||
-      (entry.phase !== 'failed' && entry.phase !== 'outcome-unknown')
-    )
-      return;
+    if (this.disposed || !entry || !this.canRetryEntry(entry)) return;
+    this.ensureFinalizationSlot(entry);
     entry.error = null;
     entry.phase = 'queued';
     entry.validated = entry.fileId !== null || entry.mutation !== null;
@@ -788,7 +827,6 @@ export class NoteImageCoordinator {
         progress,
         fileId,
         error,
-        retryable,
         requiresFile,
       } = entry;
       let placeholderVisible = false;
@@ -806,12 +844,37 @@ export class NoteImageCoordinator {
           progress,
           fileId,
           error,
-          retryable,
+          retryable: this.canRetryEntry(entry),
           requiresFile,
           placeholderVisible,
         },
       ];
     });
+  }
+
+  onSaveLaneChanged(): void {
+    this.publish();
+    if (this.recoveredMutationFence) {
+      const lane = this.saveLane.snapshot();
+      const laneCanReconcile =
+        !lane.attachmentMutationBusy &&
+        !lane.attachmentOutcomeUnknown &&
+        lane.phase !== 'conflict' &&
+        lane.phase !== 'failed' &&
+        lane.phase !== 'paused';
+      if (laneCanReconcile) {
+        if (this.pendingRemoval?.recovered) {
+          void this.reconcileRecoveredRemoval(this.pendingRemoval);
+          return;
+        }
+        const recovered = [...this.entries.values()].find((entry) => entry.mutation !== null);
+        if (recovered) {
+          void this.reconcileRecoveredFinalize(recovered);
+          return;
+        }
+      }
+    }
+    this.resumeRecoveredMutationFence();
   }
 
   hasPendingRemoval(): boolean {
@@ -821,6 +884,7 @@ export class NoteImageCoordinator {
   reset(): void {
     this.generation += 1;
     this.recoveryRestored = false;
+    this.recoveredMutationFence = false;
     for (const entry of this.entries.values()) {
       this.releaseFinalizationSlot(entry);
       entry.controller.abort();
@@ -835,7 +899,7 @@ export class NoteImageCoordinator {
       this.pendingRemoval = null;
     }
     this.activeCount = 0;
-    this.finalizationTail = Promise.resolve();
+    this.finalizationTail = createFinalizationGate(true);
     this.publish();
     this.resolveIdleIfNeeded();
   }
@@ -878,7 +942,11 @@ export class NoteImageCoordinator {
       const entry = this.order
         .map((id) => this.entries.get(id))
         .find(
-          (candidate) => candidate?.phase === 'queued' && candidate.validated && !candidate.active
+          (candidate) =>
+            candidate?.phase === 'queued' &&
+            candidate.validated &&
+            !candidate.active &&
+            (!this.recoveredMutationFence || candidate.mutation !== null)
         );
       if (!entry) break;
       entry.active = true;
@@ -1270,7 +1338,14 @@ export class NoteImageCoordinator {
             frozen.content
           );
       if (applied !== 'applied') {
-        this.saveLane.conflictImageMutation(frozen.owner, response.note);
+        if (!this.saveLane.conflictImageMutation(frozen.owner, response.note)) {
+          this.saveLane.markImageMutationUnknown(frozen.owner);
+          entry.phase = 'outcome-unknown';
+          entry.error = 'The confirmed image change still needs reconciliation with this Note.';
+          entry.retryable = true;
+          this.publish();
+          return;
+        }
         this.onNoteChanged?.(response.note);
         entry.phase = 'failed';
         entry.error = 'The Note changed while the image was being saved. Review the current Note.';
@@ -1298,13 +1373,22 @@ export class NoteImageCoordinator {
         frozen.owner
       );
       if (!committed) {
-        entry.phase = 'failed';
-        entry.error = newerNote
-          ? 'The image commit was confirmed, and a newer Note version needs conflict resolution.'
-          : 'The image commit was confirmed, but the Note needs conflict resolution.';
-        entry.retryable = false;
-        entry.mutation = null;
-        entry.file = null;
+        this.saveLane.conflictImageMutation(frozen.owner, response.note);
+        const lane = this.saveLane.snapshot();
+        if (lane.attachmentMutationBusy || lane.attachmentOutcomeUnknown) {
+          this.saveLane.markImageMutationUnknown(frozen.owner);
+          entry.phase = 'outcome-unknown';
+          entry.error = 'The confirmed image change still needs reconciliation with this Note.';
+          entry.retryable = true;
+        } else {
+          entry.phase = 'failed';
+          entry.error = newerNote
+            ? 'The image commit was confirmed, and a newer Note version needs conflict resolution.'
+            : 'The image commit was confirmed, but the Note needs conflict resolution.';
+          entry.retryable = false;
+          entry.mutation = null;
+          entry.file = null;
+        }
         this.publish();
         return;
       }
@@ -1319,24 +1403,25 @@ export class NoteImageCoordinator {
       if (!this.isCurrentEntry(entry)) return;
       const status = responseStatus(error);
       if (status === 409) {
-        this.saveLane.conflictImageMutation(frozen.owner);
-        entry.phase = 'failed';
-        entry.error =
-          'The Note changed before this image commit. Load the current Note before retrying.';
-        entry.retryable = false;
-        entry.mutation = null;
-        entry.file = null;
-      } else if (status === 401 || status === 404 || status === null || status >= 500) {
+        if (this.saveLane.conflictImageMutation(frozen.owner)) {
+          entry.phase = 'failed';
+          entry.error =
+            'The Note changed before this image commit. Load the current Note before retrying.';
+          entry.retryable = true;
+          entry.mutation = null;
+          entry.file = null;
+          this.releaseFinalizationSlot(entry);
+        } else {
+          this.saveLane.markImageMutationUnknown(frozen.owner);
+          entry.phase = 'outcome-unknown';
+          entry.error = 'The image commit result is unknown. Retry to check the same operation.';
+          entry.retryable = true;
+        }
+      } else {
         this.saveLane.markImageMutationUnknown(frozen.owner);
         entry.phase = 'outcome-unknown';
         entry.error = 'The image commit result is unknown. Retry to check the same operation.';
         entry.retryable = true;
-      } else {
-        this.saveLane.cancelImageMutation(frozen.owner);
-        entry.mutation = null;
-        entry.phase = 'failed';
-        entry.error = errorMessage(error);
-        entry.retryable = status === 422;
       }
       this.publish();
     }
@@ -1378,6 +1463,7 @@ export class NoteImageCoordinator {
       this.publish();
     } finally {
       entry.reconciling = false;
+      this.resumeRecoveredMutationFence();
       this.resolveIdleIfNeeded();
     }
   }
@@ -1404,6 +1490,7 @@ export class NoteImageCoordinator {
       // Preserve the original key/body and keep the mutation lane fenced.
     } finally {
       pending.reconciling = false;
+      this.resumeRecoveredMutationFence();
       this.resolveIdleIfNeeded();
     }
   }
@@ -1423,6 +1510,7 @@ export class NoteImageCoordinator {
     entry.error = null;
     this.publish();
     await this.sendFinalize(entry, frozen);
+    this.resumeRecoveredMutationFence();
   }
 
   private async reconcileClaimed(entry: InternalEntry, noteId: number): Promise<void> {
@@ -1495,12 +1583,18 @@ export class NoteImageCoordinator {
           !noteImageEditorDocumentMatches(pending.adapter.getDocument(), response.note.content)
         ) {
           this.onNoteChanged?.(response.note);
-          this.saveLane.conflictImageMutation(pending.owner, response.note);
-          this.pendingRemoval = null;
+          if (this.saveLane.conflictImageMutation(pending.owner, response.note)) {
+            this.pendingRemoval = null;
+            return {
+              kind: 'conflict',
+              latest: response.note,
+              committedVersion: response.committedVersion,
+            };
+          }
+          this.saveLane.markImageMutationUnknown(pending.owner);
           return {
-            kind: 'conflict',
-            latest: response.note,
-            committedVersion: response.committedVersion,
+            kind: 'outcome-unknown',
+            message: 'The confirmed image removal still needs reconciliation with this Note.',
           };
         }
 
@@ -1514,6 +1608,14 @@ export class NoteImageCoordinator {
         );
         if (!committed) {
           this.saveLane.conflictImageMutation(pending.owner, response.note);
+          const lane = this.saveLane.snapshot();
+          if (lane.attachmentMutationBusy || lane.attachmentOutcomeUnknown) {
+            this.saveLane.markImageMutationUnknown(pending.owner);
+            return {
+              kind: 'outcome-unknown',
+              message: 'The confirmed image removal still needs reconciliation with this Note.',
+            };
+          }
           this.pendingRemoval = null;
           return {
             kind: 'conflict',
@@ -1532,11 +1634,10 @@ export class NoteImageCoordinator {
           return { kind: 'stale' };
         const status = responseStatus(error);
         if (status === 409) {
-          this.saveLane.conflictImageMutation(pending.owner);
-          this.pendingRemoval = null;
-          return { kind: 'conflict' };
-        }
-        if (status === 401 || status === 404 || status === null || status >= 500) {
+          if (this.saveLane.conflictImageMutation(pending.owner)) {
+            this.pendingRemoval = null;
+            return { kind: 'conflict' };
+          }
           this.saveLane.markImageMutationUnknown(pending.owner);
           return {
             kind: 'outcome-unknown',
@@ -1544,9 +1645,11 @@ export class NoteImageCoordinator {
               'The image removal result is unknown. Retry the same operation to reconcile it.',
           };
         }
-        this.saveLane.cancelImageMutation(pending.owner);
-        this.pendingRemoval = null;
-        return { kind: 'rejected', retryable: status === 422, message: errorMessage(error) };
+        this.saveLane.markImageMutationUnknown(pending.owner);
+        return {
+          kind: 'outcome-unknown',
+          message: 'The image removal result is unknown. Retry the same operation to reconcile it.',
+        };
       }
     });
     pending.running = operation;
@@ -1558,6 +1661,7 @@ export class NoteImageCoordinator {
       if (pending.running === operation) pending.running = null;
       pending.inFlight = false;
       this.publish();
+      this.resumeRecoveredMutationFence();
       this.resolveIdleIfNeeded();
     };
     void operation.then(finish, finish);
@@ -1568,14 +1672,45 @@ export class NoteImageCoordinator {
     return this.createRequestId();
   }
 
+  private prioritizeRecoveredFinalizations(): void {
+    const entries = this.order
+      .map((id) => this.entries.get(id))
+      .filter(
+        (entry): entry is InternalEntry => entry !== undefined && !entry.finalizationSlot.released
+      );
+    const recovered = entries.filter((entry) => entry.mutation !== null);
+    if (recovered.length === 0) return;
+    this.finalizationTail = createFinalizationGate(true);
+    for (const entry of [...recovered, ...entries.filter((item) => item.mutation === null)]) {
+      entry.finalizationSlot = this.createFinalizationSlot();
+    }
+  }
+
+  private resumeRecoveredMutationFence(): void {
+    if (!this.recoveredMutationFence) return;
+    const lane = this.saveLane.snapshot();
+    if (
+      lane.attachmentMutationBusy ||
+      lane.attachmentOutcomeUnknown ||
+      lane.phase === 'conflict' ||
+      lane.phase === 'failed' ||
+      lane.phase === 'paused'
+    )
+      return;
+    if (
+      this.pendingRemoval?.recovered ||
+      [...this.entries.values()].some((entry) => entry.mutation !== null)
+    )
+      return;
+    this.recoveredMutationFence = false;
+    this.pump();
+  }
+
   private createFinalizationSlot(): FinalizationSlot {
     const predecessor = this.finalizationTail;
-    let release!: () => void;
-    const completed = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    this.finalizationTail = predecessor.then(() => completed);
-    return { predecessor, release, released: false, running: null };
+    const gate = createFinalizationGate();
+    this.finalizationTail = gate;
+    return { predecessor, gate, released: false, running: null, waitingForPredecessor: false };
   }
 
   private ensureFinalizationSlot(entry: InternalEntry): void {
@@ -1585,7 +1720,7 @@ export class NoteImageCoordinator {
   private releaseFinalizationSlot(entry: InternalEntry): void {
     if (entry.finalizationSlot.released) return;
     entry.finalizationSlot.released = true;
-    entry.finalizationSlot.release();
+    entry.finalizationSlot.gate.release();
   }
 
   private scheduleFinalization(entry: InternalEntry, operation: () => Promise<void>): void {
@@ -1611,7 +1746,11 @@ export class NoteImageCoordinator {
     const slot = entry.finalizationSlot;
     if (slot.running) return slot.running;
     const running = (async () => {
-      await slot.predecessor;
+      if (!slot.predecessor.released) {
+        slot.waitingForPredecessor = true;
+        await slot.predecessor.promise;
+        slot.waitingForPredecessor = false;
+      }
       if (!this.isCurrentEntry(entry)) {
         this.releaseFinalizationSlot(entry);
         return;
@@ -1664,7 +1803,7 @@ export class NoteImageCoordinator {
         phase: placeholderPhaseLabel(entry.phase),
         progress: entry.progress,
         error: entry.error,
-        retryable: entry.retryable && ['failed', 'outcome-unknown'].includes(entry.phase),
+        retryable: this.canRetryEntry(entry),
         cancelable:
           !entry.mutation && !['attached', 'finalizing', 'outcome-unknown'].includes(entry.phase),
         onRetry: () => this.retry(entry.id),
@@ -1684,15 +1823,34 @@ export class NoteImageCoordinator {
     for (const resolve of this.idleWaiters.splice(0)) resolve();
   }
 
-  private hasBusyEntries(): boolean {
-    return [...this.entries.values()].some(
-      (entry) =>
-        entry.reconciling ||
-        entry.finalizationSlot.running !== null ||
-        ['queued', 'hashing', 'preparing', 'transferring', 'verifying', 'finalizing'].includes(
-          entry.phase
-        )
+  private canRetryEntry(entry: InternalEntry): boolean {
+    if (!entry.retryable || !['failed', 'outcome-unknown'].includes(entry.phase)) return false;
+    if (entry.mutation !== null) return true;
+    const lane = this.saveLane.snapshot();
+    return (
+      !lane.attachmentMutationBusy &&
+      !lane.attachmentOutcomeUnknown &&
+      lane.phase !== 'conflict' &&
+      lane.phase !== 'failed' &&
+      lane.phase !== 'paused'
     );
+  }
+
+  private hasBusyEntries(): boolean {
+    return [...this.entries.values()].some((entry) => {
+      const blockedByRecoveredFence =
+        this.recoveredMutationFence && entry.mutation === null && entry.phase === 'queued';
+      const blockedBehindPredecessor =
+        entry.finalizationSlot.waitingForPredecessor &&
+        !entry.finalizationSlot.predecessor.released;
+      return (
+        entry.reconciling ||
+        (entry.finalizationSlot.running !== null && !blockedBehindPredecessor) ||
+        (!blockedByRecoveredFence &&
+          ['queued', 'hashing', 'preparing', 'transferring', 'verifying'].includes(entry.phase)) ||
+        (entry.phase === 'finalizing' && !blockedBehindPredecessor)
+      );
+    });
   }
 }
 

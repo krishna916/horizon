@@ -7,6 +7,7 @@ import type { NoteImageSaveLane, NoteImageTransport } from './NoteImageCoordinat
 import { NoteImageCoordinator } from './NoteImageCoordinator';
 import { NoteFileUploadQueue } from '../NoteFileUploadQueue';
 import type { NoteSaveSnapshot } from '../NoteSaveCoordinator';
+import { NoteSaveCoordinator } from '../NoteSaveCoordinator';
 import type {
   NoteDetail,
   NoteImageMutationResponse,
@@ -75,6 +76,8 @@ function createHarness(
     readonly buildInsertionCandidate?: (id: string, fileId: string) => RichTextDocument | null;
     readonly getDocument?: () => RichTextDocument;
     readonly snapshot?: () => NoteSaveSnapshot;
+    readonly saveLane?: NoteImageSaveLane;
+    readonly conflictImageMutation?: NoteImageSaveLane['conflictImageMutation'];
     readonly recovery?: NoteImageRecoveryState;
     readonly getNote?: NoteImageTransport['getNote'];
     readonly createRequestId?: () => string;
@@ -89,7 +92,7 @@ function createHarness(
       attachmentOutcomeUnknown: false,
       imageMutationBusy: false,
     }) as unknown as NoteSaveSnapshot;
-  const saveLane: NoteImageSaveLane = {
+  const saveLane: NoteImageSaveLane = overrides.saveLane ?? {
     snapshot: overrides.snapshot ?? persistedSnapshot,
     ensurePersistedForFile: vi.fn().mockResolvedValue({ id: 42, version: 3 }),
     prepareImageMutation:
@@ -98,9 +101,9 @@ function createHarness(
       (note: NoteDetail, committedVersion: number): boolean => note.version === committedVersion
     ),
     isImageMutationOwnerHeld: vi.fn().mockReturnValue(true),
-    cancelImageMutation: vi.fn(),
+    cancelImageMutation: vi.fn().mockReturnValue(true),
     markImageMutationUnknown: vi.fn(),
-    conflictImageMutation: vi.fn(),
+    conflictImageMutation: overrides.conflictImageMutation ?? vi.fn().mockReturnValue(true),
   };
   const responseMutation = async (
     _noteId: number,
@@ -200,6 +203,104 @@ function createHarness(
 }
 
 describe('NoteImageCoordinator', () => {
+  it('keeps a real save lane fenced after a pre-receipt failure, then reuses a verified stage after conflict resolution', async () => {
+    const latest = note(original, 5);
+    const update = vi.fn();
+    const saveLane = new NoteSaveCoordinator({
+      initialDraft: { title: 'Draft', content: original, tags: [] },
+      initialNote: note(original, 3),
+      transport: {
+        create: vi.fn(),
+        update,
+        get: vi.fn().mockResolvedValue(latest),
+      },
+      onChange: vi.fn(),
+    });
+    const finalize = vi
+      .fn<NoteImageTransport['finalize']>()
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockRejectedValueOnce({ response: { status: 400 } })
+      .mockRejectedValueOnce({ response: { status: 409 } })
+      .mockImplementationOnce(async (_noteId, _targetFileId, _key, _version, content) => ({
+        committedVersion: 6,
+        note: { ...note(content, 6), imageCount: 1 },
+      }));
+    const requestIds = ['upload-key', 'frozen-operation', 'fresh-operation'];
+    const harness = createHarness({
+      saveLane,
+      finalize,
+      createRequestId: vi.fn(() => requestIds.shift() ?? 'unexpected-key'),
+    });
+
+    try {
+      const [entryId] = harness.coordinator.addFiles(
+        [new File(['image'], 'photo.png', { type: 'image/png' })],
+        1,
+        harness.adapter
+      );
+      await harness.coordinator.waitForIdle();
+      const frozenCall = finalize.mock.calls[0];
+      expect(frozenCall).toBeDefined();
+      expect(harness.entries[0]).toMatchObject({
+        phase: 'outcome-unknown',
+        retryable: true,
+        fileId,
+      });
+      expect(saveLane.snapshot()).toMatchObject({
+        attachmentMutationBusy: true,
+        attachmentOutcomeUnknown: true,
+      });
+
+      harness.coordinator.retry(entryId!);
+      await harness.coordinator.waitForIdle();
+      expect(finalize.mock.calls[1]).toEqual(frozenCall);
+      expect(saveLane.snapshot()).toMatchObject({
+        attachmentMutationBusy: true,
+        attachmentOutcomeUnknown: true,
+      });
+
+      harness.coordinator.retry(entryId!);
+      await harness.coordinator.waitForIdle();
+      expect(finalize.mock.calls[2]).toEqual(frozenCall);
+      expect(saveLane.snapshot()).toMatchObject({
+        phase: 'conflict',
+        attachmentMutationBusy: false,
+        attachmentOutcomeUnknown: false,
+      });
+      expect(harness.entries[0]).toMatchObject({ phase: 'failed', retryable: false, fileId });
+      expect(harness.adapter.getDocument()).toEqual(original);
+
+      await saveLane.resolveConflict('load-server');
+      expect(saveLane.snapshot()).toMatchObject({
+        phase: 'saved',
+        persisted: { id: 42, version: 5 },
+      });
+      harness.coordinator.onSaveLaneChanged();
+      expect(harness.coordinator.snapshot()[0]).toMatchObject({ retryable: true });
+      harness.coordinator.retry(entryId!);
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize).toHaveBeenCalledTimes(4);
+      expect(finalize.mock.calls[3]?.slice(1, 5)).toEqual([
+        fileId,
+        'fresh-operation',
+        5,
+        expect.any(Object),
+      ]);
+      expect(harness.transport.prepare).toHaveBeenCalledOnce();
+      expect(harness.transport.transfer).toHaveBeenCalledOnce();
+      expect(harness.transport.inspect).toHaveBeenCalledOnce();
+      expect(update).not.toHaveBeenCalled();
+      expect(saveLane.snapshot()).toMatchObject({
+        phase: 'saved',
+        persisted: { id: 42, version: 6 },
+      });
+    } finally {
+      harness.coordinator.dispose();
+      saveLane.dispose();
+    }
+  });
+
   it('stages bytes and commits one frozen document mutation with a distinct key', async () => {
     const harness = createHarness();
     const file = new File(['image'], 'photo.png', { type: 'image/png' });
@@ -944,18 +1045,33 @@ describe('NoteImageCoordinator', () => {
     harness.coordinator.dispose();
   });
 
-  it('cancels a rejected image commit when the server returns a definitive client error', async () => {
+  it('retains a non-conflict finalize error as uncertain and replays the exact operation', async () => {
     const finalize = vi
-      .fn()
-      .mockRejectedValue(Object.assign(new Error('forbidden'), { response: { status: 403 } }));
+      .fn<NoteImageTransport['finalize']>()
+      .mockRejectedValueOnce(Object.assign(new Error('forbidden'), { response: { status: 403 } }))
+      .mockImplementation(async (_noteId, _targetFileId, _key, _version, content) => ({
+        committedVersion: 4,
+        note: note(content),
+      }));
     const harness = createHarness({ finalize });
 
     harness.coordinator.addFiles([new File(['image'], 'photo.png')], 1, harness.adapter);
     await harness.coordinator.waitForIdle();
 
-    expect(harness.entries[0]).toMatchObject({ phase: 'failed', retryable: false });
-    expect(harness.saveLane.cancelImageMutation).toHaveBeenCalledOnce();
-    expect(harness.saveLane.markImageMutationUnknown).not.toHaveBeenCalled();
+    const frozenRequest = finalize.mock.calls[0];
+    expect(harness.entries[0]).toMatchObject({ phase: 'outcome-unknown', retryable: true });
+    expect(harness.saveLane.cancelImageMutation).not.toHaveBeenCalled();
+    expect(harness.saveLane.markImageMutationUnknown).toHaveBeenCalledOnce();
+
+    const [entry] = harness.entries;
+    if (!entry) throw new Error('Expected the image entry to remain available for retry.');
+    harness.coordinator.retry(entry.id);
+    await harness.coordinator.waitForIdle();
+
+    expect(finalize).toHaveBeenCalledTimes(2);
+    expect(finalize.mock.calls[1]).toEqual(frozenRequest);
+    expect(harness.entries[0]).toMatchObject({ phase: 'attached', retryable: false });
+    expect(harness.saveLane.cancelImageMutation).not.toHaveBeenCalled();
     harness.coordinator.dispose();
   });
 
@@ -963,7 +1079,17 @@ describe('NoteImageCoordinator', () => {
     const finalize = vi
       .fn()
       .mockRejectedValue(Object.assign(new Error('conflict'), { response: { status: 409 } }));
-    const harness = createHarness({ finalize });
+    const harness = createHarness({
+      finalize,
+      snapshot: () =>
+        ({
+          draft: { title: 'Draft', content: original, tags: [] },
+          persisted: { id: 42, version: 3 },
+          phase: 'conflict',
+          attachmentMutationBusy: false,
+          attachmentOutcomeUnknown: false,
+        }) as unknown as NoteSaveSnapshot,
+    });
 
     harness.coordinator.addFiles([new File(['image'], 'photo.png')], 1, harness.adapter);
     await harness.coordinator.waitForIdle();
@@ -1008,7 +1134,7 @@ describe('NoteImageCoordinator', () => {
     harness.coordinator.dispose();
   });
 
-  it('returns a typed unknown removal outcome and settles waiters while retaining its mutation fence', async () => {
+  it('retains a non-conflict removal error as uncertain and replays the exact operation', async () => {
     const candidate: NoteImageRemovalCandidate = {
       id: 'remove-unknown',
       revision: 1,
@@ -1018,8 +1144,12 @@ describe('NoteImageCoordinator', () => {
       affectedImages: [{ fileId, removedOccurrences: 1 }],
     };
     const remove = vi
-      .fn()
-      .mockRejectedValue(Object.assign(new Error('timeout'), { response: { status: 503 } }));
+      .fn<NoteImageTransport['remove']>()
+      .mockRejectedValueOnce(Object.assign(new Error('forbidden'), { response: { status: 403 } }))
+      .mockImplementation(async (_noteId, _key, _version, content) => ({
+        committedVersion: 4,
+        note: note(content),
+      }));
     const harness = createHarness({ getDocument: () => inserted, remove });
 
     const outcome = await harness.coordinator.confirmRemoval(candidate, harness.adapter);
@@ -1034,6 +1164,14 @@ describe('NoteImageCoordinator', () => {
     expect(harness.transport.getNote).not.toHaveBeenCalled();
     expect(harness.coordinator.hasPendingRemoval()).toBe(true);
     expect(harness.saveLane.markImageMutationUnknown).toHaveBeenCalledOnce();
+
+    const frozenRequest = remove.mock.calls[0];
+    await harness.coordinator.retryAll();
+
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(remove.mock.calls[1]).toEqual(frozenRequest);
+    expect(harness.coordinator.hasPendingRemoval()).toBe(false);
+    expect(harness.saveLane.cancelImageMutation).not.toHaveBeenCalled();
     harness.coordinator.dispose();
   });
 
@@ -1150,5 +1288,711 @@ describe('NoteImageCoordinator', () => {
     expect(harness.coordinator.hasPendingRemoval()).toBe(false);
     expect(harness.transport.remove).toHaveBeenCalledOnce();
     harness.coordinator.dispose();
+  });
+
+  it('resumes a same-user verified stage once without reuploading its bytes', async () => {
+    const recovery: NoteImageRecoveryState = {
+      generation: 0,
+      noteId: 42,
+      stages: [
+        {
+          id: 'verified-recovery',
+          filename: 'photo.png',
+          sizeBytes: 5,
+          fileId,
+          uploadKey: 'staged-upload-key',
+          descriptor: {
+            originalFilename: 'photo.png',
+            declaredContentType: 'image/png',
+            expectedSize: 5,
+            expectedSha256: 'a'.repeat(64),
+          },
+          anchor: { from: 1, to: 1, revision: 0 },
+          editorDocument: original,
+        },
+      ],
+    };
+    const harness = createHarness({
+      recovery,
+      createRequestId: vi.fn().mockReturnValue('fresh-recovered-operation'),
+    });
+    try {
+      harness.coordinator.restore(harness.adapter, recovery);
+      harness.coordinator.restore(harness.adapter, recovery);
+
+      await vi.waitFor(() => expect(harness.transport.inspect).toHaveBeenCalledOnce());
+      await harness.coordinator.waitForIdle();
+
+      expect(harness.transport.prepare).not.toHaveBeenCalled();
+      expect(harness.transport.transfer).not.toHaveBeenCalled();
+      expect(harness.transport.finalize).toHaveBeenCalledOnce();
+      expect(harness.transport.finalize).toHaveBeenCalledWith(
+        42,
+        fileId,
+        'fresh-recovered-operation',
+        3,
+        inserted,
+        expect.any(AbortSignal)
+      );
+      expect(harness.entries[0]).toMatchObject({ phase: 'attached', fileId });
+    } finally {
+      harness.coordinator.dispose();
+    }
+  });
+
+  it('automatically inspects a recovered PREPARED reservation and resumes it only after matching reselection', async () => {
+    const recovery: NoteImageRecoveryState = {
+      generation: 0,
+      noteId: 42,
+      stages: [
+        {
+          id: 'prepared-recovery',
+          filename: 'photo.png',
+          sizeBytes: 5,
+          fileId,
+          uploadKey: 'staged-upload-key',
+          descriptor: {
+            originalFilename: 'photo.png',
+            declaredContentType: 'image/png',
+            expectedSize: 5,
+            expectedSha256: 'a'.repeat(64),
+          },
+          anchor: { from: 1, to: 1, revision: 0 },
+          editorDocument: original,
+        },
+      ],
+    };
+    const harness = createHarness({
+      recovery,
+      inspect: vi.fn(async () => upload('PREPARED')),
+    });
+    try {
+      harness.coordinator.restore(harness.adapter, recovery);
+      await harness.coordinator.waitForIdle();
+
+      expect(harness.transport.inspect).toHaveBeenCalledOnce();
+      expect(harness.entries[0]).toMatchObject({
+        phase: 'needs-file',
+        fileId,
+        requiresFile: true,
+        retryable: false,
+      });
+      expect(harness.transport.prepare).not.toHaveBeenCalled();
+      expect(harness.transport.transfer).not.toHaveBeenCalled();
+
+      await harness.coordinator.reselectFile(
+        'prepared-recovery',
+        new File(['image'], 'photo.png', { type: 'image/png' })
+      );
+      await harness.coordinator.waitForIdle();
+
+      expect(harness.transport.inspect).toHaveBeenCalledTimes(2);
+      expect(harness.transport.prepare).not.toHaveBeenCalled();
+      expect(harness.transport.transfer).toHaveBeenCalledOnce();
+      expect(harness.transport.finalize).toHaveBeenCalledOnce();
+      expect(harness.entries[0]).toMatchObject({ phase: 'attached', fileId });
+    } finally {
+      harness.coordinator.dispose();
+    }
+  });
+
+  it('replays a recovered frozen owner before inspecting ordinary verified stages', async () => {
+    const laterFileId = '550e8400-e29b-41d4-a716-446655440099';
+    const firstCandidate: RichTextDocument = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Draft text' }] },
+        { type: 'image', attrs: { fileId } },
+      ],
+    };
+    const secondCandidate: RichTextDocument = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Draft text' }] },
+        { type: 'image', attrs: { fileId } },
+        { type: 'image', attrs: { fileId: laterFileId } },
+      ],
+    };
+    const recovery: NoteImageRecoveryState = {
+      generation: 0,
+      noteId: 42,
+      stages: [
+        {
+          id: 'ordinary-verified',
+          filename: 'later.png',
+          sizeBytes: 5,
+          fileId: laterFileId,
+          uploadKey: 'later-upload-key',
+          descriptor: {
+            originalFilename: 'later.png',
+            declaredContentType: 'image/png',
+            expectedSize: 5,
+            expectedSha256: 'b'.repeat(64),
+          },
+          anchor: { from: 1, to: 1, revision: 0 },
+          editorDocument: original,
+        },
+        {
+          id: 'frozen-verified',
+          filename: 'first.png',
+          sizeBytes: 5,
+          fileId,
+          uploadKey: 'first-upload-key',
+          descriptor: null,
+          anchor: { from: 1, to: 1, revision: 0 },
+          editorDocument: original,
+          mutation: {
+            owner: {
+              id: 'frozen-operation',
+              kind: 'image-finalize',
+              noteId: 42,
+              fileId,
+              generation: 0,
+            },
+            key: 'frozen-operation',
+            expectedVersion: 3,
+            content: firstCandidate,
+            originalDocument: original,
+            editorRevision: 0,
+          },
+        },
+      ],
+    };
+    const saveLane = new NoteSaveCoordinator({
+      initialDraft: { title: 'Draft', content: original, tags: [] },
+      initialNote: note(original, 3),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const finalize = vi
+      .fn<NoteImageTransport['finalize']>()
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockImplementationOnce(async () => ({
+        committedVersion: 4,
+        note: { ...note(firstCandidate, 4), imageCount: 1 },
+      }))
+      .mockImplementationOnce(async () => ({
+        committedVersion: 5,
+        note: { ...note(secondCandidate, 5), imageCount: 2 },
+      }));
+    const harness = createHarness({
+      saveLane,
+      recovery,
+      inspect: vi.fn(async (_noteId, targetFileId) => upload('VERIFIED', targetFileId)),
+      buildInsertionCandidate: vi.fn((_id, targetFileId) =>
+        targetFileId === laterFileId ? secondCandidate : firstCandidate
+      ),
+      finalize,
+      createRequestId: vi.fn().mockReturnValue('later-operation'),
+    });
+
+    try {
+      harness.coordinator.restore(harness.adapter, recovery);
+      await vi.waitFor(() => expect(finalize).toHaveBeenCalledOnce());
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize.mock.calls[0]?.slice(0, 5)).toEqual([
+        42,
+        fileId,
+        'frozen-operation',
+        3,
+        firstCandidate,
+      ]);
+      expect(harness.transport.inspect).not.toHaveBeenCalled();
+      expect(harness.entries.find((entry) => entry.id === 'frozen-verified')).toMatchObject({
+        phase: 'outcome-unknown',
+        retryable: true,
+      });
+      expect(harness.entries.find((entry) => entry.id === 'ordinary-verified')).toMatchObject({
+        phase: 'queued',
+        fileId: laterFileId,
+      });
+      expect(saveLane.snapshot()).toMatchObject({
+        attachmentMutationBusy: true,
+        attachmentOutcomeUnknown: true,
+      });
+
+      await harness.coordinator.retryAll();
+
+      expect(finalize).toHaveBeenCalledTimes(3);
+      expect(finalize.mock.calls[1]).toEqual(finalize.mock.calls[0]);
+      expect(finalize.mock.calls[2]?.slice(0, 5)).toEqual([
+        42,
+        laterFileId,
+        'later-operation',
+        4,
+        secondCandidate,
+      ]);
+      expect(harness.transport.inspect).toHaveBeenCalledOnce();
+      expect(harness.transport.inspect).toHaveBeenCalledWith(
+        42,
+        laterFileId,
+        expect.any(AbortSignal)
+      );
+      expect(harness.transport.prepare).not.toHaveBeenCalled();
+      expect(harness.transport.transfer).not.toHaveBeenCalled();
+      expect(saveLane.snapshot()).toMatchObject({
+        phase: 'saved',
+        persisted: { id: 42, version: 5 },
+      });
+      expect(harness.entries.map((entry) => entry.phase)).toEqual(['attached', 'attached']);
+    } finally {
+      harness.coordinator.dispose();
+      saveLane.dispose();
+    }
+  });
+
+  it('retains the exact frozen finalize after a replay fails before receipt lookup', async () => {
+    const recovery: NoteImageRecoveryState = {
+      generation: 0,
+      noteId: 42,
+      stages: [
+        {
+          id: 'recovered-image',
+          filename: 'photo.png',
+          sizeBytes: 5,
+          fileId,
+          uploadKey: 'upload-key',
+          descriptor: null,
+          anchor: { from: 1, to: 1, revision: 0 },
+          editorDocument: original,
+          mutation: {
+            owner: {
+              id: 'operation-key',
+              kind: 'image-finalize',
+              noteId: 42,
+              fileId,
+              generation: 0,
+            },
+            key: 'operation-key',
+            expectedVersion: 3,
+            content: inserted,
+            originalDocument: original,
+            editorRevision: 0,
+          },
+        },
+      ],
+    };
+    const saveLane = new NoteSaveCoordinator({
+      initialDraft: { title: 'Draft', content: original, tags: [] },
+      initialNote: note(original, 3),
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const finalize = vi
+      .fn()
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockRejectedValueOnce({ response: { status: 400 } })
+      .mockRejectedValueOnce({ response: { status: 409 } });
+    const harness = createHarness({ recovery, saveLane, finalize });
+    try {
+      harness.coordinator.restore(harness.adapter, recovery);
+      await harness.coordinator.waitForIdle();
+      expect(saveLane.snapshot()).toMatchObject({
+        imageMutationBusy: true,
+        attachmentOutcomeUnknown: true,
+      });
+
+      harness.coordinator.retry('recovered-image');
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize).toHaveBeenCalledTimes(2);
+      expect(finalize.mock.calls[1]).toEqual(finalize.mock.calls[0]);
+      expect(harness.entries[0]).toMatchObject({
+        phase: 'outcome-unknown',
+        fileId,
+        retryable: true,
+      });
+      expect(harness.coordinator.recoverySnapshot()?.stages[0]?.mutation).toMatchObject({
+        key: 'operation-key',
+        expectedVersion: 3,
+        content: inserted,
+      });
+      expect(saveLane.snapshot()).toMatchObject({
+        imageMutationBusy: true,
+        attachmentMutationBusy: true,
+        attachmentOutcomeUnknown: true,
+      });
+      saveLane.edit({ title: 'Continued after rejection', content: original, tags: [] });
+      expect(saveLane.snapshot().draft.title).toBe('Draft');
+
+      harness.coordinator.retry('recovered-image');
+      await harness.coordinator.waitForIdle();
+      expect(finalize).toHaveBeenCalledTimes(3);
+      expect(finalize.mock.calls[2]).toEqual(finalize.mock.calls[0]);
+      expect(saveLane.snapshot()).toMatchObject({
+        phase: 'conflict',
+        attachmentMutationBusy: false,
+        attachmentOutcomeUnknown: false,
+      });
+    } finally {
+      harness.coordinator.dispose();
+      saveLane.dispose();
+    }
+  });
+
+  it('retains the exact frozen removal after a replay fails before receipt lookup', async () => {
+    const candidate: NoteImageRemovalCandidate = {
+      id: 'recovered-removal',
+      revision: 0,
+      originalDocument: inserted,
+      proposedDocument: original,
+      selection: { anchor: 1, head: 1 },
+      affectedImages: [{ fileId, removedOccurrences: 1 }],
+    };
+    const owner = {
+      id: 'remove-operation',
+      kind: 'image-remove' as const,
+      noteId: 42,
+      generation: 0,
+    };
+    const recovery: NoteImageRecoveryState = {
+      generation: 0,
+      noteId: 42,
+      stages: [],
+      pendingRemoval: {
+        candidate,
+        owner,
+        key: 'remove-operation',
+        target: { id: 42, version: 3 },
+      },
+    };
+    const saveLane = new NoteSaveCoordinator({
+      initialDraft: { title: 'Draft', content: inserted, tags: [] },
+      initialNote: { ...note(inserted, 3), imageCount: 1 },
+      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+    const remove = vi
+      .fn()
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockRejectedValueOnce({ response: { status: 400 } })
+      .mockRejectedValueOnce({ response: { status: 409 } });
+    const harness = createHarness({ recovery, saveLane, remove, getDocument: () => inserted });
+    try {
+      harness.coordinator.restore(harness.adapter, recovery);
+      await harness.coordinator.waitForIdle();
+      expect(saveLane.snapshot()).toMatchObject({
+        imageMutationBusy: true,
+        attachmentOutcomeUnknown: true,
+      });
+
+      await harness.coordinator.retryAll();
+
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(remove.mock.calls[1]).toEqual(remove.mock.calls[0]);
+      expect(harness.coordinator.hasPendingRemoval()).toBe(true);
+      expect(harness.coordinator.recoverySnapshot()?.pendingRemoval).toMatchObject({
+        key: 'remove-operation',
+        target: { id: 42, version: 3 },
+        candidate,
+      });
+      expect(saveLane.snapshot()).toMatchObject({
+        imageMutationBusy: true,
+        attachmentMutationBusy: true,
+        attachmentOutcomeUnknown: true,
+      });
+
+      await harness.coordinator.retryAll();
+      expect(remove).toHaveBeenCalledTimes(3);
+      expect(remove.mock.calls[2]).toEqual(remove.mock.calls[0]);
+      expect(harness.coordinator.hasPendingRemoval()).toBe(false);
+      expect(saveLane.snapshot()).toMatchObject({
+        phase: 'conflict',
+        imageMutationBusy: false,
+        attachmentMutationBusy: false,
+        attachmentOutcomeUnknown: false,
+      });
+    } finally {
+      harness.coordinator.dispose();
+      saveLane.dispose();
+    }
+  });
+
+  it('keeps verified staging available for a fresh commit after conflict resolution', async () => {
+    let currentVersion = 3;
+    let currentDocument = original;
+    let phase: NoteSaveSnapshot['phase'] = 'saved';
+    const latestParagraph = {
+      type: 'paragraph',
+      content: [{ type: 'text', text: 'Latest server text' }],
+    };
+    const latestOriginal: RichTextDocument = {
+      type: 'doc',
+      content: [latestParagraph],
+    };
+    const latestCandidate: RichTextDocument = {
+      type: 'doc',
+      content: [latestParagraph, { type: 'image', attrs: { fileId } }],
+    };
+    const snapshot = () =>
+      ({
+        draft: { title: 'Draft', content: currentDocument, tags: [] },
+        persisted: { id: 42, version: currentVersion },
+        phase,
+        attachmentOutcomeUnknown: false,
+        imageMutationBusy: false,
+      }) as unknown as NoteSaveSnapshot;
+    const buildInsertionCandidate = vi
+      .fn<(_id: string, _targetFileId: string) => RichTextDocument | null>()
+      .mockReturnValueOnce(inserted)
+      .mockReturnValue(latestCandidate);
+    const createRequestId = vi
+      .fn()
+      .mockReturnValueOnce('upload-key')
+      .mockReturnValueOnce('first-operation')
+      .mockReturnValue('fresh-operation');
+    const finalize = vi
+      .fn<NoteImageTransport['finalize']>()
+      .mockRejectedValueOnce({ response: { status: 409 } })
+      .mockImplementation(async (_noteId, _targetFileId, _key, _version, content) => ({
+        committedVersion: 5,
+        note: { ...note(content, 5), imageCount: 1 },
+      }));
+    const conflictImageMutation = vi.fn(() => {
+      phase = 'conflict';
+      return true;
+    });
+    const harness = createHarness({
+      snapshot,
+      buildInsertionCandidate,
+      createRequestId,
+      finalize,
+      prepareImageMutation: vi.fn(async () => ({ id: 42, version: currentVersion })),
+      conflictImageMutation,
+    });
+    try {
+      harness.coordinator.addFiles([new File(['image'], 'photo.png')], 1, harness.adapter);
+      await vi.waitFor(() => expect(finalize).toHaveBeenCalledOnce());
+      await harness.coordinator.waitForIdle();
+
+      expect(harness.entries[0]).toMatchObject({ phase: 'failed', fileId, retryable: false });
+      expect(harness.transport.transfer).toHaveBeenCalledOnce();
+
+      currentVersion = 4;
+      currentDocument = latestOriginal;
+      phase = 'saved';
+      harness.changeDocument(latestOriginal);
+      harness.coordinator.onSaveLaneChanged();
+      expect(harness.coordinator.snapshot()[0]).toMatchObject({ retryable: true });
+      harness.coordinator.retry(harness.entries[0]!.id);
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize).toHaveBeenCalledTimes(2);
+      expect(finalize.mock.calls[1]?.slice(0, 5)).toEqual([
+        42,
+        fileId,
+        'fresh-operation',
+        4,
+        latestCandidate,
+      ]);
+      expect(harness.transport.prepare).toHaveBeenCalledOnce();
+      expect(harness.transport.transfer).toHaveBeenCalledOnce();
+      expect(harness.entries[0]).toMatchObject({ phase: 'attached', fileId });
+    } finally {
+      harness.coordinator.dispose();
+    }
+  });
+
+  it('settles retry-and-leave when ordered followers are blocked behind an unknown first commit', async () => {
+    const fileIds = [
+      'e1e8a84b-4282-426f-90ac-185a12595001',
+      'e1e8a84b-4282-426f-90ac-185a12595002',
+      'e1e8a84b-4282-426f-90ac-185a12595003',
+      'e1e8a84b-4282-426f-90ac-185a12595004',
+    ];
+    let nextFile = 0;
+    const finalize = vi
+      .fn<NoteImageTransport['finalize']>()
+      .mockRejectedValue({ response: { status: 503 } });
+    const harness = createHarness({
+      prepare: vi.fn(async () => upload('VERIFIED', fileIds[nextFile++]!)),
+      finalize,
+    });
+    try {
+      harness.coordinator.addFiles(
+        [
+          new File(['one'], 'one.png'),
+          new File(['two'], 'two.png'),
+          new File(['three'], 'three.png'),
+          new File(['four'], 'four.png'),
+        ],
+        1,
+        harness.adapter
+      );
+      await vi.waitFor(() => expect(harness.transport.prepare).toHaveBeenCalledTimes(4));
+      await vi.waitFor(() => expect(finalize).toHaveBeenCalledOnce());
+      await vi.waitFor(() =>
+        expect(harness.entries.filter((entry) => entry.phase === 'finalizing')).toHaveLength(3)
+      );
+
+      let settled = false;
+      void harness.coordinator.retryAll().then(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => expect(settled).toBe(true), { timeout: 1_000 });
+
+      expect(harness.entries).toHaveLength(4);
+      expect(harness.entries[0]).toMatchObject({ phase: 'outcome-unknown', retryable: true });
+      expect(harness.entries.filter((entry) => entry.phase === 'finalizing')).toHaveLength(3);
+
+      finalize.mockImplementation(async (_noteId, _targetFileId, _key, _version, content) => ({
+        committedVersion: 4,
+        note: note(content, 4),
+      }));
+      await harness.coordinator.retryAll();
+
+      expect(finalize.mock.calls.map((call) => call[1])).toEqual([
+        fileIds[0],
+        fileIds[0],
+        fileIds[0],
+        fileIds[1],
+        fileIds[2],
+        fileIds[3],
+      ]);
+      expect(harness.entries.map((entry) => entry.phase)).toEqual([
+        'attached',
+        'attached',
+        'attached',
+        'attached',
+      ]);
+    } finally {
+      harness.coordinator.dispose();
+    }
+  });
+
+  it('resumes a verified stage at its ProseMirror-mapped anchor after same-user recovery', async () => {
+    const mechanics = createNoteImageMechanics();
+    const mechanicsExtension = Extension.create({
+      name: 'noteImageMappedRestoreTest',
+      addProseMirrorPlugins() {
+        return [mechanics.placeholders, mechanics.revision, mechanics.transactionGuard];
+      },
+    });
+    const imageNode = Node.create({
+      name: 'image',
+      group: 'block',
+      atom: true,
+      addAttributes() {
+        return { fileId: { default: null }, alt: { default: null } };
+      },
+      renderHTML() {
+        return ['figure'];
+      },
+    });
+    const firstEditor = new Editor({
+      element: document.createElement('div'),
+      extensions: [StarterKit, imageNode, mechanicsExtension],
+      content: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'abcdef' }] }],
+      } satisfies JSONContent,
+    });
+    const firstAdapter = createNoteImageEditorAdapter(firstEditor, mechanics);
+    const pendingPolicy = deferred<NoteUploadPolicy>();
+    const firstHarness = createHarness({
+      adapter: firstAdapter,
+      policy: vi.fn(() => pendingPolicy.promise),
+    });
+    let recoveredEditor: Editor | null = null;
+    let recoveredHarness: ReturnType<typeof createHarness> | null = null;
+    try {
+      const [entryId] = firstHarness.coordinator.addFiles(
+        [new File(['image'], 'photo.png', { type: 'image/png' })],
+        4,
+        firstAdapter
+      );
+      firstEditor.view.dispatch(firstEditor.state.tr.insertText('XY', 2));
+      const staged = firstHarness.coordinator.recoverySnapshot()?.stages[0];
+      expect(staged?.anchor).toMatchObject({ from: 6, to: 6 });
+      expect(entryId).toBe(staged?.id);
+
+      const recovery: NoteImageRecoveryState = {
+        generation: 0,
+        noteId: 42,
+        stages: [
+          {
+            ...staged!,
+            fileId,
+            uploadKey: 'verified-upload-key',
+            descriptor: {
+              originalFilename: 'photo.png',
+              declaredContentType: 'image/png',
+              expectedSize: 5,
+              expectedSha256: 'a'.repeat(64),
+            },
+          },
+        ],
+      };
+      const stageDocument = staged!.editorDocument as JSONContent;
+      recoveredEditor = new Editor({
+        element: document.createElement('div'),
+        extensions: [StarterKit, imageNode, mechanicsExtension],
+        content: stageDocument,
+      });
+      let mappedBeforeInsertion: number | null = null;
+      const editorAdapter = createNoteImageEditorAdapter(recoveredEditor, mechanics);
+      const recoveredAdapter: NoteImageEditorAdapter = {
+        ...editorAdapter,
+        buildInsertionCandidate: (id, recoveredFileId) => {
+          mappedBeforeInsertion = editorAdapter.resolveAnchor(id);
+          return editorAdapter.buildInsertionCandidate(id, recoveredFileId);
+        },
+      };
+      recoveredHarness = createHarness({
+        adapter: recoveredAdapter,
+        getDocument: () => staged!.editorDocument,
+        recovery,
+        createRequestId: () => 'fresh-recovered-finalize-key',
+      });
+
+      recoveredHarness.coordinator.restore(recoveredAdapter, recovery);
+      recoveredHarness.coordinator.restore(recoveredAdapter, recovery);
+      expect(recoveredAdapter.resolveAnchor(staged!.id)).toBe(6);
+      await vi.waitFor(() => expect(recoveredHarness!.transport.finalize).toHaveBeenCalledOnce());
+      await recoveredHarness.coordinator.waitForIdle();
+
+      expect(mappedBeforeInsertion).toBe(6);
+      expect(recoveredHarness.transport.inspect).toHaveBeenCalledOnce();
+      expect(recoveredHarness.transport.prepare).not.toHaveBeenCalled();
+      expect(recoveredHarness.transport.transfer).not.toHaveBeenCalled();
+      expect(recoveredHarness.transport.finalize).toHaveBeenCalledWith(
+        42,
+        fileId,
+        'fresh-recovered-finalize-key',
+        3,
+        {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'aXYbc' }] },
+            { type: 'image', attrs: { fileId } },
+            { type: 'paragraph', content: [{ type: 'text', text: 'def' }] },
+          ],
+        },
+        expect.any(AbortSignal)
+      );
+      expect(recoveredHarness.entries[0]).toMatchObject({ phase: 'attached', fileId, error: null });
+      let committedImagePosition: number | null = null;
+      recoveredEditor.state.doc.descendants((node, position) => {
+        if (node.type.name === 'image' && node.attrs.fileId === fileId) {
+          committedImagePosition = position;
+        }
+      });
+      expect(committedImagePosition).toBe(7);
+      expect(recoveredAdapter.getDocument()).toEqual({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'aXYbc' }] },
+          { type: 'image', attrs: { fileId } },
+          { type: 'paragraph', content: [{ type: 'text', text: 'def' }] },
+        ],
+      });
+    } finally {
+      firstHarness.coordinator.dispose();
+      recoveredHarness?.coordinator.dispose();
+      pendingPolicy.resolve({ maxFileSizeBytes: 1000, supportedFormats: ['PNG'] });
+      firstEditor.destroy();
+      recoveredEditor?.destroy();
+    }
   });
 });

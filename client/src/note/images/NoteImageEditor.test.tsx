@@ -240,7 +240,7 @@ describe('Note-only inline image editor', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: 'Remove inline image: A mountain' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Remove inline image?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Remove inline image?' });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('result is unknown');
@@ -287,7 +287,7 @@ describe('Note-only inline image editor', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: 'Remove inline image: A mountain' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Remove inline image?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Remove inline image?' });
     expect(dialog).toHaveTextContent('removes 1 image occurrence');
     expect(dialog).toHaveTextContent(
       'Removing the last occurrence schedules the image file for cleanup.'
@@ -295,7 +295,7 @@ describe('Note-only inline image editor', () => {
     const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
     const confirm = within(dialog).getByRole('button', { name: 'Confirm removal' });
     await waitFor(() => expect(cancel).toHaveFocus());
-    fireEvent.keyDown(dialog, { key: 'Tab' });
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
     expect(confirm).toHaveFocus();
     fireEvent.keyDown(dialog, { key: 'Tab' });
     expect(cancel).toHaveFocus();
@@ -367,7 +367,7 @@ describe('Note-only inline image editor', () => {
 
     expect(await screen.findAllByRole('img', { name: 'A mountain' })).toHaveLength(2);
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove inline image: A mountain' })[0]!);
-    const dialog = await screen.findByRole('dialog', { name: 'Remove inline image?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Remove inline image?' });
     expect(dialog).toHaveTextContent('removes 1 image occurrence');
     expect(dialog).toHaveTextContent(
       'The image stays attached to this Note because another occurrence remains.'
@@ -398,7 +398,7 @@ describe('Note-only inline image editor', () => {
     });
     removeButton.focus();
     fireEvent.click(removeButton);
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('alertdialog');
     fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'The image change was not saved. Your Note content is unchanged.'

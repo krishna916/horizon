@@ -37,8 +37,11 @@ vi.mock('./NoteImageResourcesContext', () => ({ useNoteImageResources: () => sta
 
 function createLease() {
   const listeners = new Set<(snapshot: NoteImageResourceSnapshot, invalidated: boolean) => void>();
+  let currentSnapshot: NoteImageResourceSnapshot = { status: 'loading' };
   const lease: NoteImageResourceLease = {
-    snapshot: { status: 'loading' },
+    get snapshot() {
+      return currentSnapshot;
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -50,6 +53,7 @@ function createLease() {
   return {
     lease,
     publish(snapshot: NoteImageResourceSnapshot) {
+      currentSnapshot = snapshot;
       for (const listener of listeners) listener(snapshot, false);
     },
   };
@@ -298,5 +302,25 @@ describe('useNoteImageResource', () => {
     });
 
     await expect(load).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('does not let a stale thumbnail error invalidate the current resource URL', async () => {
+    const resource = createLease();
+    state.resources.acquire.mockReturnValue(resource.lease);
+    const { result } = renderHook(() =>
+      useNoteImageResource({ noteId: 42, fileId: 'image-file', variant: 'thumbnail' })
+    );
+    act(() => result.current.ref(document.createElement('img')));
+    await waitFor(() => expect(state.resources.acquire).toHaveBeenCalledOnce());
+
+    act(() => resource.publish({ status: 'ready', url: 'blob:old-thumbnail' }));
+    const staleErrorHandler = result.current.reportDecodeFailure;
+    act(() => resource.publish({ status: 'ready', url: 'blob:current-thumbnail' }));
+
+    act(() => staleErrorHandler('blob:old-thumbnail'));
+    expect(resource.lease.reportDecodeFailure).not.toHaveBeenCalled();
+
+    act(() => result.current.reportDecodeFailure('blob:current-thumbnail'));
+    expect(resource.lease.reportDecodeFailure).toHaveBeenCalledOnce();
   });
 });
