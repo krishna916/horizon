@@ -5,6 +5,8 @@ import path from 'node:path';
 import { afterEach, describe, test } from 'node:test';
 import { loadCatalog } from './catalog.mjs';
 import { scanMarkers } from './scan.mjs';
+import { evaluateGate } from './gate.mjs';
+import { renderMarkdown } from './report.mjs';
 import { computeStatus } from './status.mjs';
 
 const temporaryDirectories = [];
@@ -284,5 +286,116 @@ describe('computeStatus', () => {
     );
     assert.equal(status.status, 'gap');
     assert.equal(status.real.length, 0);
+  });
+});
+
+describe('evaluateGate', () => {
+  const status = (id, state, extra = {}) => ({
+    id,
+    level: 'e2e',
+    effectiveLevel: 'e2e',
+    status: state,
+    source: 'stories/71.yaml',
+    real: [],
+    other: [],
+    ...extra,
+  });
+  const gate = (overrides) =>
+    evaluateGate({
+      statuses: [],
+      markers: [],
+      catalogIds: [],
+      baseline: { gaps: [] },
+      ...overrides,
+    });
+
+  test('passes when every gap is baselined', () => {
+    const result = gate({
+      statuses: [status('AC-71.2', 'gap'), status('AC-71.1', 'covered')],
+      catalogIds: ['AC-71.1', 'AC-71.2'],
+      baseline: { gaps: ['AC-71.2'] },
+    });
+    assert.deepEqual(result, { ok: true, failures: [] });
+  });
+
+  test('fails on a new gap', () => {
+    const result = gate({ statuses: [status('AC-71.2', 'gap')], catalogIds: ['AC-71.2'] });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.failures, [
+      'New coverage gap: AC-71.2 (e2e) — add a real e2e test or a waiver',
+    ]);
+  });
+
+  test('fails on a stale baseline entry that is now covered or waived', () => {
+    const result = gate({
+      statuses: [status('AC-71.2', 'covered'), status('AC-71.3', 'waived')],
+      catalogIds: ['AC-71.2', 'AC-71.3'],
+      baseline: { gaps: ['AC-71.2', 'AC-71.3'] },
+    });
+    assert.deepEqual(result.failures, [
+      'Baseline is stale: remove AC-71.2 from e2e/catalog/baseline.json',
+      'Baseline is stale: remove AC-71.3 from e2e/catalog/baseline.json',
+    ]);
+  });
+
+  test('fails on a baseline entry that left the catalogue', () => {
+    const result = gate({ baseline: { gaps: ['AC-71.9'] } });
+    assert.deepEqual(result.failures, [
+      'Baseline is stale: remove AC-71.9 from e2e/catalog/baseline.json',
+    ]);
+  });
+
+  test('fails on a marker with an unknown or retired ID, naming file:line', () => {
+    const result = gate({
+      catalogIds: ['AC-71.1'],
+      statuses: [status('AC-71.1', 'covered')],
+      markers: [
+        { id: 'AC-71.9', kind: 'real', file: 'e2e/real/x.spec.ts', line: 12, skipped: false },
+        { id: 'AC-71.1', kind: 'real', file: 'e2e/real/x.spec.ts', line: 3, skipped: false },
+      ],
+    });
+    assert.deepEqual(result.failures, ['Unknown or retired ID AC-71.9 at e2e/real/x.spec.ts:12']);
+  });
+});
+
+describe('renderMarkdown', () => {
+  test('prints the summary line and a row per ID with locations', () => {
+    const statuses = [
+      {
+        id: 'AC-71.1',
+        level: 'e2e',
+        effectiveLevel: 'e2e',
+        status: 'covered',
+        source: 'stories/71.yaml',
+        real: [
+          { id: 'AC-71.1', kind: 'real', file: 'e2e/real/n.spec.ts', line: 4, skipped: false },
+        ],
+        other: [],
+      },
+      {
+        id: 'AC-71.2',
+        level: 'e2e',
+        effectiveLevel: 'e2e',
+        status: 'gap',
+        source: 'stories/71.yaml',
+        real: [],
+        other: [],
+      },
+      {
+        id: 'J-SMOKE',
+        level: 'e2e',
+        effectiveLevel: 'any',
+        status: 'waived',
+        source: 'journeys.yaml',
+        real: [],
+        other: [{ id: 'J-SMOKE', kind: 'other', file: 'src/a.test.ts', line: 9, skipped: false }],
+      },
+    ];
+    const markdown = renderMarkdown(statuses, { baseline: { gaps: ['AC-71.2'] } });
+    assert.ok(markdown.includes('1 covered · 1 waived · 1 gaps (1 baselined)'));
+    assert.ok(markdown.includes('| ID | Level | Status | Real e2e | Other |'));
+    for (const id of ['AC-71.1', 'AC-71.2', 'J-SMOKE']) assert.ok(markdown.includes(`| ${id} |`));
+    assert.ok(markdown.includes('e2e/real/n.spec.ts:4'));
+    assert.ok(markdown.includes('src/a.test.ts:9'));
   });
 });

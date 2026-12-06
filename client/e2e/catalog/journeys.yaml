@@ -1,0 +1,10 @@
+- id: J-SMOKE-TASK-PERSIST
+  title: A created Task survives a reload against the real backend
+  relatedIssues: [18]
+  steps: |
+    register fresh user → open Tasks → create a Task → reload → Task is still listed
+- id: J-SMOKE-OWNERSHIP
+  title: Another user cannot see or fetch a Task they do not own
+  relatedIssues: [16]
+  steps: |
+    user A creates a Task → user B opens Tasks and does not see it → GET /api/v1/tasks/{id} as B returns 404

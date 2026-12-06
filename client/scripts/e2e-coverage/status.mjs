@@ -17,6 +17,14 @@ export function computeStatus(entries, markers) {
       if (waived && mine.length > 0) status = 'waived';
       else if (!waived && entry.level === 'e2e' && real.length > 0) status = 'covered';
       else if (!waived && entry.level === 'any' && mine.length > 0) status = 'covered';
-      return { id: entry.id, level: entry.level, effectiveLevel, status, real, other };
+      return {
+        id: entry.id,
+        level: entry.level,
+        effectiveLevel,
+        status,
+        source: entry.source,
+        real,
+        other,
+      };
     });
 }
