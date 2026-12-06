@@ -71,6 +71,11 @@ Avoid using unstable visual labels, text strings, or raw styling selectors that 
 
 ---
 
+### 4. Real-backend vs faked E2E — follow `e2e-coverage`
+New or changed e2e work is driven by the `e2e-coverage` skill: it decides whether a behaviour needs a real-backend Playwright test (`client/e2e/real/`, real Spring + Postgres + SeaweedFS, fresh user per test) or can be proven with faked APIs (`client/e2e/mocked/`, the `page.route` recipes above) or unit tests, and it tags every test with its catalogue ID (`@AC-71.2`, `// @covers AC-71.4`). The auth mock above applies only to the faked suite.
+
+---
+
 ## Common Mistakes & Red Flags
 
 | Excuse / Mistake | Reality |

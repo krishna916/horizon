@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: level-triage-question
+expected_outcome: |
+  Gives a per-criterion table for #71 (AC-71.1..AC-71.6 plus policy test requirements) with e2e or any
+  and a reason grounded in the level rule: persistence across reload (AC-71.2) and session expiry/relogin
+  as e2e; 409 conflict handling and stale-response ordering as any. Flags borderline calls such as
+  save-error visibility.

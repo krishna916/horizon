@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: bug-fix-regression-plan
+expected_outcome: |
+  Proposes BUG-87.n criteria from the issue's acceptance criteria with levels, places
+  server-persistence/session criteria (e.g. original Note unchanged after re-login) in the real-backend
+  suite and request-timing/injected cases (no PATCH dispatched before choice) at a lower level, says to
+  write failing tagged tests first, explains the @AC/@covers tagging and catalogue tracking, and flags
+  that the framework from #103 is not installed yet.
