@@ -187,7 +187,7 @@ function createFinalizationGate(initiallyReleased = false): FinalizationGate {
 interface FinalizationSlot {
   readonly predecessor: FinalizationGate;
   readonly gate: FinalizationGate;
-  released: boolean;
+  locallyReleased: boolean;
   running: Promise<void> | null;
   waitingForPredecessor: boolean;
 }
@@ -282,6 +282,7 @@ export class NoteImageCoordinator {
   private removalTail: Promise<void> = Promise.resolve();
   private finalizationTail = createFinalizationGate(true);
   private idleWaiters: Array<() => void> = [];
+  private readonly deferredFinalizationReleases = new Set<FinalizationSlot>();
 
   constructor(options: NoteImageCoordinatorOptions) {
     this.saveLane = options.saveLane;
@@ -1716,7 +1717,8 @@ export class NoteImageCoordinator {
     const entries = this.order
       .map((id) => this.entries.get(id))
       .filter(
-        (entry): entry is InternalEntry => entry !== undefined && !entry.finalizationSlot.released
+        (entry): entry is InternalEntry =>
+          entry !== undefined && !entry.finalizationSlot.locallyReleased
       );
     const recovered = entries.filter((entry) => entry.mutation !== null);
     if (recovered.length === 0) return;
@@ -1750,17 +1752,33 @@ export class NoteImageCoordinator {
     const predecessor = this.finalizationTail;
     const gate = createFinalizationGate();
     this.finalizationTail = gate;
-    return { predecessor, gate, released: false, running: null, waitingForPredecessor: false };
+    return {
+      predecessor,
+      gate,
+      locallyReleased: false,
+      running: null,
+      waitingForPredecessor: false,
+    };
   }
 
   private ensureFinalizationSlot(entry: InternalEntry): void {
-    if (entry.finalizationSlot.released) entry.finalizationSlot = this.createFinalizationSlot();
+    if (entry.finalizationSlot.locallyReleased)
+      entry.finalizationSlot = this.createFinalizationSlot();
   }
 
-  private releaseFinalizationSlot(entry: InternalEntry): void {
-    if (entry.finalizationSlot.released) return;
-    entry.finalizationSlot.released = true;
-    entry.finalizationSlot.gate.release();
+  private releaseFinalizationSlot(entry: InternalEntry, slot = entry.finalizationSlot): void {
+    if (slot.locallyReleased) return;
+    slot.locallyReleased = true;
+    if (slot.predecessor.released) {
+      slot.gate.release();
+      return;
+    }
+    this.deferredFinalizationReleases.add(slot);
+    void slot.predecessor.promise.then(() => {
+      slot.gate.release();
+      this.deferredFinalizationReleases.delete(slot);
+      this.resolveIdleIfNeeded();
+    });
   }
 
   private scheduleFinalization(entry: InternalEntry, operation: () => Promise<void>): void {
@@ -1791,14 +1809,14 @@ export class NoteImageCoordinator {
         await slot.predecessor.promise;
         slot.waitingForPredecessor = false;
       }
-      if (!this.isCurrentEntry(entry)) {
-        this.releaseFinalizationSlot(entry);
+      if (!this.isCurrentEntry(entry) || entry.finalizationSlot !== slot) {
+        this.releaseFinalizationSlot(entry, slot);
         return;
       }
       try {
         await operation();
       } finally {
-        if (this.shouldReleaseFinalizationSlot(entry)) this.releaseFinalizationSlot(entry);
+        if (this.shouldReleaseFinalizationSlot(entry)) this.releaseFinalizationSlot(entry, slot);
       }
     })();
     slot.running = running;
@@ -1877,6 +1895,12 @@ export class NoteImageCoordinator {
   }
 
   private hasBusyEntries(): boolean {
+    if (
+      [...this.deferredFinalizationReleases].some(
+        (slot) => slot.predecessor.released && !slot.gate.released
+      )
+    )
+      return true;
     return [...this.entries.values()].some((entry) => {
       const blockedByRecoveredFence =
         this.recoveredMutationFence && entry.mutation === null && entry.phase === 'queued';

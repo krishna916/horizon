@@ -202,6 +202,68 @@ function createHarness(
   };
 }
 
+function createOrderedImageHarness(
+  filenames: readonly string[],
+  overrides: {
+    readonly prepare?: NoteImageTransport['prepare'];
+    readonly transfer?: NoteImageTransport['transfer'];
+    readonly inspect?: NoteImageTransport['inspect'];
+    readonly finalize?: NoteImageTransport['finalize'];
+  } = {}
+) {
+  const fileIds = filenames.map(
+    (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
+  );
+  const fileIdsByName = new Map(filenames.map((filename, index) => [filename, fileIds[index]!]));
+  const requestIds = [
+    ...filenames.map((filename) => `upload-${filename}`),
+    ...filenames.map((filename) => `operation-${filename}`),
+  ];
+  let generatedRequest = 0;
+  const harness = createHarness({
+    prepare:
+      overrides.prepare ??
+      vi.fn<NoteImageTransport['prepare']>(async (_noteId, _key, descriptor) => {
+        const targetFileId = fileIdsByName.get(descriptor.originalFilename);
+        if (!targetFileId) throw new Error(`Unexpected image ${descriptor.originalFilename}`);
+        return upload('PREPARED', targetFileId);
+      }),
+    transfer:
+      overrides.transfer ??
+      vi.fn<NoteImageTransport['transfer']>(async (_noteId, targetFileId) => ({
+        disposition: 'VERIFIED',
+        upload: upload('VERIFIED', targetFileId),
+      })),
+    inspect:
+      overrides.inspect ??
+      vi.fn<NoteImageTransport['inspect']>(async (_noteId, targetFileId) =>
+        upload('VERIFIED', targetFileId)
+      ),
+    finalize:
+      overrides.finalize ??
+      vi.fn<NoteImageTransport['finalize']>(
+        async (_noteId, _targetFileId, _key, _version, content) => ({
+          committedVersion: 4,
+          note: note(content),
+        })
+      ),
+    createRequestId: vi.fn(() => requestIds.shift() ?? `generated-operation-${++generatedRequest}`),
+    buildInsertionCandidate: vi.fn((_id, targetFileId) => ({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Draft text' }] },
+        { type: 'image', attrs: { fileId: targetFileId } },
+      ],
+    })),
+  });
+  const entryIds = harness.coordinator.addFiles(
+    filenames.map((filename) => new File([filename], filename, { type: 'image/png' })),
+    1,
+    harness.adapter
+  );
+  return { ...harness, entryIds, fileIds, fileIdsByName };
+}
+
 describe('NoteImageCoordinator', () => {
   it('keeps a real save lane fenced after a pre-receipt failure, then reuses a verified stage after conflict resolution', async () => {
     const latest = note(original, 5);
@@ -401,6 +463,316 @@ describe('NoteImageCoordinator', () => {
     expect(finalize.mock.calls.map((call) => call[1])).toEqual([firstFileId, secondFileId]);
     expect(harness.entries.map((entry) => entry.phase)).toEqual(['attached', 'attached']);
     harness.coordinator.dispose();
+  });
+
+  it('does not let image C bypass unresolved image A when intermediate image B is cancelled', async () => {
+    const firstTransfer = deferred<NoteTransferResponse>();
+    const transfer = vi.fn<NoteImageTransport['transfer']>((_noteId, targetFileId) =>
+      targetFileId === '00000000-0000-4000-8000-000000000001'
+        ? firstTransfer.promise
+        : Promise.resolve({
+            disposition: 'VERIFIED',
+            upload: upload('VERIFIED', targetFileId),
+          })
+    );
+    const harness = createOrderedImageHarness(['a.png', 'b.png', 'c.png'], { transfer });
+    const finalize = harness.transport.finalize as ReturnType<typeof vi.fn>;
+
+    try {
+      await vi.waitFor(() => expect(transfer).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() =>
+        expect(harness.entries[2]).toMatchObject({ phase: 'finalizing', progress: 100 })
+      );
+
+      harness.coordinator.cancel(harness.entryIds[1]!);
+      await Promise.resolve();
+
+      expect(finalize).not.toHaveBeenCalled();
+      expect(harness.saveLane.prepareImageMutation).not.toHaveBeenCalled();
+
+      firstTransfer.resolve({
+        disposition: 'VERIFIED',
+        upload: upload('VERIFIED', harness.fileIds[0]!),
+      });
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize.mock.calls.map((call) => call[1])).toEqual([
+        harness.fileIds[0],
+        harness.fileIds[2],
+      ]);
+    } finally {
+      harness.coordinator.dispose();
+    }
+  });
+
+  it('keeps image C blocked when intermediate image B terminally fails before retryable image A', async () => {
+    let firstTransferAttempt = true;
+    const prepare = vi.fn<NoteImageTransport['prepare']>(async (_noteId, _key, descriptor) => {
+      if (descriptor.originalFilename === 'b.png') {
+        throw Object.assign(new Error('Rejected image reservation'), { response: { status: 400 } });
+      }
+      return upload(
+        'PREPARED',
+        descriptor.originalFilename === 'a.png'
+          ? '00000000-0000-4000-8000-000000000001'
+          : '00000000-0000-4000-8000-000000000003'
+      );
+    });
+    const transfer = vi.fn<NoteImageTransport['transfer']>(async (_noteId, targetFileId) => {
+      if (targetFileId === '00000000-0000-4000-8000-000000000001' && firstTransferAttempt) {
+        firstTransferAttempt = false;
+        return { disposition: 'RETRYABLE_FAILURE', upload: upload('PREPARED', targetFileId) };
+      }
+      return { disposition: 'VERIFIED', upload: upload('VERIFIED', targetFileId) };
+    });
+    const harness = createOrderedImageHarness(['a.png', 'b.png', 'c.png'], { prepare, transfer });
+    const finalize = harness.transport.finalize as ReturnType<typeof vi.fn>;
+
+    try {
+      await vi.waitFor(() =>
+        expect(harness.entries.map((entry) => entry.phase)).toEqual([
+          'failed',
+          'failed',
+          'finalizing',
+        ])
+      );
+      expect(harness.entries[0]).toMatchObject({ retryable: true });
+      expect(harness.entries[1]).toMatchObject({ retryable: false });
+      expect(harness.entries[2]).toMatchObject({ progress: 100 });
+      expect(finalize).not.toHaveBeenCalled();
+      expect(harness.saveLane.prepareImageMutation).not.toHaveBeenCalled();
+
+      harness.coordinator.retry(harness.entryIds[0]!);
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize.mock.calls.map((call) => call[1])).toEqual([
+        harness.fileIds[0],
+        harness.fileIds[2],
+      ]);
+    } finally {
+      harness.coordinator.dispose();
+    }
+  });
+
+  it('keeps image D behind A when multiple intermediate finalization slots are cancelled', async () => {
+    const firstTransfer = deferred<NoteTransferResponse>();
+    const transfer = vi.fn<NoteImageTransport['transfer']>((_noteId, targetFileId) =>
+      targetFileId === '00000000-0000-4000-8000-000000000001'
+        ? firstTransfer.promise
+        : Promise.resolve({
+            disposition: 'VERIFIED',
+            upload: upload('VERIFIED', targetFileId),
+          })
+    );
+    const harness = createOrderedImageHarness(['a.png', 'b.png', 'c.png', 'd.png'], { transfer });
+    const finalize = harness.transport.finalize as ReturnType<typeof vi.fn>;
+
+    try {
+      await vi.waitFor(() => expect(transfer).toHaveBeenCalledTimes(4));
+      await vi.waitFor(() =>
+        expect(harness.entries[3]).toMatchObject({ phase: 'finalizing', progress: 100 })
+      );
+
+      harness.coordinator.cancel(harness.entryIds[1]!);
+      harness.coordinator.cancel(harness.entryIds[2]!);
+      await Promise.resolve();
+
+      expect(finalize).not.toHaveBeenCalled();
+      expect(harness.saveLane.prepareImageMutation).not.toHaveBeenCalled();
+
+      firstTransfer.resolve({
+        disposition: 'VERIFIED',
+        upload: upload('VERIFIED', harness.fileIds[0]!),
+      });
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize.mock.calls.map((call) => call[1])).toEqual([
+        harness.fileIds[0],
+        harness.fileIds[3],
+      ]);
+    } finally {
+      harness.coordinator.dispose();
+    }
+  });
+
+  it('unblocks later images only after explicitly abandoning the eligible failed predecessor', async () => {
+    const transfer = vi.fn<NoteImageTransport['transfer']>(async (_noteId, targetFileId) =>
+      targetFileId === '00000000-0000-4000-8000-000000000001'
+        ? { disposition: 'RETRYABLE_FAILURE', upload: upload('PREPARED', targetFileId) }
+        : { disposition: 'VERIFIED', upload: upload('VERIFIED', targetFileId) }
+    );
+    const harness = createOrderedImageHarness(['a.png', 'b.png', 'c.png'], { transfer });
+    const finalize = harness.transport.finalize as ReturnType<typeof vi.fn>;
+
+    try {
+      await vi.waitFor(() =>
+        expect(harness.entries[0]).toMatchObject({ phase: 'failed', retryable: true })
+      );
+      await vi.waitFor(() =>
+        expect(harness.entries[2]).toMatchObject({ phase: 'finalizing', progress: 100 })
+      );
+      harness.coordinator.cancel(harness.entryIds[1]!);
+      await Promise.resolve();
+      expect(finalize).not.toHaveBeenCalled();
+
+      harness.coordinator.abandonFailed();
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize.mock.calls.map((call) => call[1])).toEqual([harness.fileIds[2]]);
+      expect(harness.coordinator.snapshot().map((entry) => entry.phase)).toEqual(['attached']);
+    } finally {
+      harness.coordinator.dispose();
+    }
+  });
+
+  it('keeps later images blocked behind an uncertain predecessor until exact receipt replay', async () => {
+    const names = ['a.png', 'b.png', 'c.png'];
+    const ids = names.map(
+      (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
+    );
+    const finalizedIds: string[] = [];
+    let firstFinalize = true;
+    const finalize = vi.fn<NoteImageTransport['finalize']>(
+      async (_noteId, targetFileId, _key, _version, content) => {
+        finalizedIds.push(targetFileId);
+        if (targetFileId === ids[0] && firstFinalize) {
+          firstFinalize = false;
+          throw Object.assign(new Error('Response lost'), { response: { status: 503 } });
+        }
+        return { committedVersion: 4, note: note(content) };
+      }
+    );
+    const harness = createOrderedImageHarness(names, { finalize });
+
+    try {
+      await vi.waitFor(() =>
+        expect(harness.entries[0]).toMatchObject({ phase: 'outcome-unknown', retryable: true })
+      );
+      await vi.waitFor(() =>
+        expect(harness.entries[2]).toMatchObject({ phase: 'finalizing', progress: 100 })
+      );
+      const frozenRequest = finalize.mock.calls[0];
+
+      harness.coordinator.cancel(harness.entryIds[1]!);
+      await Promise.resolve();
+
+      expect(finalize).toHaveBeenCalledOnce();
+      expect(harness.saveLane.prepareImageMutation).toHaveBeenCalledOnce();
+
+      harness.coordinator.retry(harness.entryIds[0]!);
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize.mock.calls[1]).toEqual(frozenRequest);
+      expect(finalizedIds).toEqual([ids[0], ids[0], ids[2]]);
+    } finally {
+      harness.coordinator.dispose();
+    }
+  });
+
+  it('keeps replacement slots ordered and ignores callbacks for their released predecessor slot', async () => {
+    const firstTransfer = deferred<NoteTransferResponse>();
+    const transfer = vi.fn<NoteImageTransport['transfer']>((_noteId, targetFileId) =>
+      targetFileId === '00000000-0000-4000-8000-000000000001'
+        ? firstTransfer.promise
+        : Promise.resolve({
+            disposition: 'VERIFIED',
+            upload: upload('VERIFIED', targetFileId),
+          })
+    );
+    const harness = createOrderedImageHarness(['a.png', 'b.png', 'c.png'], { transfer });
+    const finalize = harness.transport.finalize as ReturnType<typeof vi.fn>;
+    type InternalEntryForTest = { phase: string; retryable: boolean };
+    type CoordinatorInternalsForTest = {
+      readonly entries: Map<string, InternalEntryForTest>;
+      releaseFinalizationSlot: (entry: InternalEntryForTest) => void;
+    };
+    const internals = harness.coordinator as unknown as CoordinatorInternalsForTest;
+
+    try {
+      await vi.waitFor(() => expect(transfer).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() =>
+        expect(harness.entries[1]).toMatchObject({ phase: 'finalizing', progress: 100 })
+      );
+      const b = internals.entries.get(harness.entryIds[1]!);
+      if (!b) throw new Error('Expected image B to remain registered.');
+
+      b.phase = 'failed';
+      b.retryable = true;
+      internals.releaseFinalizationSlot(b);
+      harness.coordinator.retry(harness.entryIds[1]!);
+      await Promise.resolve();
+
+      expect(finalize).not.toHaveBeenCalled();
+      expect(harness.saveLane.prepareImageMutation).not.toHaveBeenCalled();
+
+      firstTransfer.resolve({
+        disposition: 'VERIFIED',
+        upload: upload('VERIFIED', harness.fileIds[0]!),
+      });
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize.mock.calls.map((call) => call[1])).toEqual([
+        harness.fileIds[0],
+        harness.fileIds[2],
+        harness.fileIds[1],
+      ]);
+    } finally {
+      harness.coordinator.dispose();
+    }
+  });
+
+  it('does not let callbacks from a reset generation release fresh image slots', async () => {
+    const oldTransfer = deferred<NoteTransferResponse>();
+    const freshFirstTransfer = deferred<NoteTransferResponse>();
+    let firstFileTransferCount = 0;
+    const transfer = vi.fn<NoteImageTransport['transfer']>((_noteId, targetFileId) => {
+      if (targetFileId === '00000000-0000-4000-8000-000000000001') {
+        firstFileTransferCount += 1;
+        return firstFileTransferCount === 1 ? oldTransfer.promise : freshFirstTransfer.promise;
+      }
+      return Promise.resolve({ disposition: 'VERIFIED', upload: upload('VERIFIED', targetFileId) });
+    });
+    const harness = createOrderedImageHarness(['a.png', 'b.png'], { transfer });
+    const finalize = harness.transport.finalize as ReturnType<typeof vi.fn>;
+
+    try {
+      await vi.waitFor(() => expect(transfer).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() =>
+        expect(harness.entries[1]).toMatchObject({ phase: 'finalizing', progress: 100 })
+      );
+
+      harness.coordinator.reset();
+      harness.coordinator.addFiles(
+        ['a.png', 'b.png'].map((filename) => new File([filename], filename, { type: 'image/png' })),
+        1,
+        harness.adapter
+      );
+      await vi.waitFor(() => expect(transfer).toHaveBeenCalledTimes(4));
+      await vi.waitFor(() =>
+        expect(harness.entries[1]).toMatchObject({ phase: 'finalizing', progress: 100 })
+      );
+
+      oldTransfer.resolve({
+        disposition: 'VERIFIED',
+        upload: upload('VERIFIED', harness.fileIds[0]!),
+      });
+      await Promise.resolve();
+
+      expect(finalize).not.toHaveBeenCalled();
+
+      freshFirstTransfer.resolve({
+        disposition: 'VERIFIED',
+        upload: upload('VERIFIED', harness.fileIds[0]!),
+      });
+      await harness.coordinator.waitForIdle();
+
+      expect(finalize.mock.calls.map((call) => call[1])).toEqual([
+        harness.fileIds[0],
+        harness.fileIds[1],
+      ]);
+    } finally {
+      harness.coordinator.dispose();
+    }
   });
 
   it('retries an earlier failed upload while later verified images await ordered commits', async () => {
