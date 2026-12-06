@@ -16,6 +16,13 @@ cd server
 docker compose up -d
 cd ..
 
+# Local S3 defaults (match server/compose.yaml); values already exported win
+: "${AWS_ACCESS_KEY_ID:=horizon-local-access}"; export AWS_ACCESS_KEY_ID
+: "${AWS_SECRET_ACCESS_KEY:=horizon-local-secret-only}"; export AWS_SECRET_ACCESS_KEY
+: "${HORIZON_S3_ENDPOINT:=http://127.0.0.1:8333}"; export HORIZON_S3_ENDPOINT
+: "${HORIZON_S3_PATH_STYLE_ACCESS:=true}"; export HORIZON_S3_PATH_STYLE_ACCESS
+: "${HORIZON_S3_BUCKET:=horizon-files}"; export HORIZON_S3_BUCKET
+
 # 2. Start Backend API
 echo "Starting backend Spring Boot application on http://localhost:8081..."
 cd server
