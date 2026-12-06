@@ -1,0 +1,26 @@
+issue: 21
+title: '[Tasks] Complete and reopen tasks with immediate persistence and reversible list feedback'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-21.1
+    text: 'Completing persists a non-null timestamp; reopening clears it, even after reload.'
+    level: e2e
+  - id: AC-21.2
+    text: 'A completed row remains checked/struck-through and clickable in Active until the agreed view boundary; another click reopens it immediately.'
+    level: any
+  - id: AC-21.3
+    text: 'After reentry/refresh a task completed today is in Completed, not Active; old completions follow the history view rules.'
+    level: e2e
+  - id: AC-21.4
+    text: 'Incomplete checklist items are not automatically completed; task completion remains permitted with a warning.'
+    level: e2e
+  - id: AC-21.5
+    text: "Two users cannot complete/reopen one another's tasks."
+    level: e2e
+  - id: AC-21.6
+    text: 'Backend service/integration tests and RTL/browser behavior tests cover completion, reversal, reentry and authorization.'
+    level: any
+  - id: AC-21.7
+    text: 'Failures revert/repair displayed state correctly.'
+    level: any

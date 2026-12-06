@@ -1,0 +1,23 @@
+issue: 20
+title: '[Tasks] Add per-field Save/Cancel editing and unsaved-change navigation guard'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-20.1
+    text: 'Double-click/keyboard activation edits one field; other task fields remain in read mode.'
+    level: any
+  - id: AC-20.2
+    text: 'Save persists just the intended field and updates relevant list/detail server state; Cancel restores original value.'
+    level: e2e
+  - id: AC-20.3
+    text: 'Blurring, route changes and task selection never silently commit or discard pending input.'
+    level: any
+  - id: AC-20.4
+    text: 'Unsaved edits block task switch, panel close and route navigation, presenting explicit Save/Cancel options.'
+    level: any
+  - id: AC-20.5
+    text: 'Failed save keeps the draft and shows retryable feedback.'
+    level: any
+  - id: AC-20.6
+    text: 'Component tests cover edit/cancel/save, errors and navigation guard; browser flow validates switching tasks with a dirty editor.'
+    level: any

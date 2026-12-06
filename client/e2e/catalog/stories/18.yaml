@@ -1,0 +1,23 @@
+issue: 18
+title: '[Tasks] Create a task through the side-panel form'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-18.1
+    text: '`Add a task to Active…` opens a creation form rather than inline list editing.'
+    level: any
+  - id: AC-18.2
+    text: "Title-only creation succeeds, appears in Active, generates a readable key, and switches to that task's detail panel."
+    level: e2e
+  - id: AC-18.3
+    text: 'Optional implemented fields are persisted correctly; omitted fields do not acquire accidental defaults.'
+    level: e2e
+  - id: AC-18.4
+    text: 'Invalid title, network error and retry preserve user input without duplicate creation.'
+    level: any
+  - id: AC-18.5
+    text: 'Cancel leaves the list unchanged; dirty dismissal follows the resolved rule.'
+    level: any
+  - id: AC-18.6
+    text: 'Component tests and at least one integrated create→detail browser flow pass.'
+    level: e2e

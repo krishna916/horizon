@@ -1,0 +1,23 @@
+issue: 19
+title: '[Tasks] Implement task detail side panel, resizable split and canonical page'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-19.1
+    text: 'Clicking a task row or key opens the side panel without full-page navigation; completion/menu controls do not trigger the row click.'
+    level: any
+  - id: AC-19.2
+    text: 'Split begins at 60/40 and is keyboard- and pointer-resizable within defined limits.'
+    level: any
+  - id: AC-19.3
+    text: 'Full-page icon opens the canonical task URL and direct reload works.'
+    level: e2e
+  - id: AC-19.4
+    text: 'Both surfaces show consistent content and actions, and closing/back returns to the appropriate context.'
+    level: any
+  - id: AC-19.5
+    text: 'A missing/other-user task displays safe unavailable feedback, not stale task data.'
+    level: e2e
+  - id: AC-19.6
+    text: 'Component/router tests and Playwright navigation/resize checks pass.'
+    level: any

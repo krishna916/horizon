@@ -1,0 +1,26 @@
+issue: 57
+title: '[Tags] Expose shared tag resolution and suggestions contracts'
+epic: 8
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-57.1
+    text: 'Resolving `Horizon` then `horizon` for the same user returns the same persisted Tag identity; no duplicate rows are introduced.'
+    level: e2e
+  - id: AC-57.2
+    text: 'A genuinely new name resolves to a newly created Tag, available in later suggestions.'
+    level: e2e
+  - id: AC-57.3
+    text: 'Tags remain available for reuse after their last association is removed (once associations exist).'
+    level: e2e
+  - id: AC-57.4
+    text: "Suggestions return only the authenticated user's existing tags and never disclose another user's names/IDs."
+    level: e2e
+  - id: AC-57.5
+    text: 'Concurrent resolutions for the same normalized name result in one row and a usable response for callers (not an unhandled database uniqueness error).'
+    level: e2e
+  - id: AC-57.6
+    text: 'Only `tag.api` contracts are consumed by other modules; exposed DTOs do not leak JPA entities.'
+    level: any
+  - id: AC-57.7
+    text: 'HTTP endpoint is authenticated, validated and covered by integration/security tests; existing quality gates pass.'
+    level: e2e

@@ -1,0 +1,20 @@
+issue: 24
+title: '[Tasks] Implement rich-text task description editing and persistence'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-24.1
+    text: 'Users can create/edit a formatted description and see equivalent rendered content after reload in both detail surfaces.'
+    level: e2e
+  - id: AC-24.2
+    text: 'All PRD-required format types round-trip without accidental loss or unsafe HTML execution.'
+    level: e2e
+  - id: AC-24.3
+    text: 'Save commits; Cancel and blur do not change stored content; dirty navigation is guarded.'
+    level: any
+  - id: AC-24.4
+    text: 'Description edits update metadata as expected and never show up as previews on list rows.'
+    level: any
+  - id: AC-24.5
+    text: 'Component tests and server integration tests cover serialization, invalid content, rich-text round-trips and save errors.'
+    level: any

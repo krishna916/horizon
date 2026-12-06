@@ -1,0 +1,20 @@
+issue: 26
+title: '[Tasks] Implement in-section task sorting without persistent preferences'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-26.1
+    text: 'All six approved sort options are available and reorder rows consistently within sections.'
+    level: any
+  - id: AC-26.2
+    text: "Default is Newest first, not the older PRD's default due-date sort; known conflict is documented."
+    level: any
+  - id: AC-26.3
+    text: 'Undated and no-priority items follow the explicitly approved null policy; ties have deterministic order.'
+    level: any
+  - id: AC-26.4
+    text: 'Sorting never mutates task lifecycle, completion-retention or user data.'
+    level: any
+  - id: AC-26.5
+    text: 'RTL tests cover each sort including ties and missing values; browser checks validate controls when sections are collapsed/hidden.'
+    level: any

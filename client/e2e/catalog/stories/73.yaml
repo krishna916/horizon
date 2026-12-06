@@ -1,0 +1,20 @@
+issue: 73
+title: '[Notes] Support archive, restore, soft delete and workspace visibility'
+epic: 4
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-73.1
+    text: 'Owned Notes can be archived, restored and moved to Trash using independent lifecycle facts.'
+    level: e2e
+  - id: AC-73.2
+    text: 'Archived Notes remain editable and discoverable from the Notes workspace.'
+    level: e2e
+  - id: AC-73.3
+    text: 'Deleted Notes no longer appear in normal Notes views; foreign resources return 404.'
+    level: e2e
+  - id: AC-73.4
+    text: 'Restoration preserves prior archive state according to shared lifecycle rules.'
+    level: e2e
+  - id: AC-73.5
+    text: 'Card/List/full-page views stay in sync, with recoverable error handling and tests passing.'
+    level: any

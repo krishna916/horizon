@@ -1,0 +1,23 @@
+issue: 27
+title: '[Tasks] Integrate shared Tags assignment and suggestions'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-27.1
+    text: 'Assign `Horizon` then `horizon`: same existing tag is reused; duplicate relations/entities are not created.'
+    level: e2e
+  - id: AC-27.2
+    text: 'A genuinely new tag is created on assignment and suggested for reuse later.'
+    level: e2e
+  - id: AC-27.3
+    text: 'Removing a tag from its last Task preserves the Tag record for later reuse.'
+    level: e2e
+  - id: AC-27.4
+    text: 'Creating/editing a Task with multiple tags survives reload and updates list metadata.'
+    level: e2e
+  - id: AC-27.5
+    text: 'Tags are isolated per user and no cross-module implementation layer is accessed directly.'
+    level: e2e
+  - id: AC-27.6
+    text: 'Database/integration tests and UI tests cover create, reuse, remove, suggestions and authorization.'
+    level: any

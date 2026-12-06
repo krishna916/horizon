@@ -1,0 +1,19 @@
+issue: 79
+title: '[Notes] Embed and safely remove inline images in rich-text Notes'
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-79.1
+    text: 'Inline images persist and render through authenticated Note access, not direct bucket URLs.'
+    level: e2e
+  - id: AC-79.2
+    text: 'Failed upload or autosave does not lose text or produce broken unowned references.'
+    level: any
+  - id: AC-79.3
+    text: 'Image removal never destroys file before confirmation and durable saved-document transition.'
+    level: e2e
+  - id: AC-79.4
+    text: 'Private/foreign/trashed images remain inaccessible as defined by Note lifecycle rules.'
+    level: e2e
+  - id: AC-79.5
+    text: 'Rich-text schema remains safe and predictable.'
+    level: any
