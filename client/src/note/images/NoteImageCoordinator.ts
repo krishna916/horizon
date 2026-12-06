@@ -421,7 +421,40 @@ export class NoteImageCoordinator {
       expectedDocument
     );
     const anchorValid = restoredAnchor !== null;
-    const entry: InternalEntry = {
+    const entry = this.createRestoredStageEntry(
+      stage,
+      adapter,
+      fileId,
+      mutation,
+      restoredAnchor,
+      anchorValid,
+      noteBindingMatches
+    );
+    if (restoredAnchor === null) adapter.removePlaceholder(stage.id);
+    if (!noteBindingMatches && !mutation) {
+      entry.phase = anchorValid ? 'needs-file' : 'needs-placement';
+      entry.error = 'Select this image again to stage it for this Note.';
+    }
+    if (!anchorValid && !mutation) {
+      entry.phase = 'needs-placement';
+      entry.retryable = false;
+    }
+    if (!mutation && (!anchorValid || entry.requiresFile)) this.releaseFinalizationSlot(entry);
+    this.entries.set(entry.id, entry);
+    this.order.push(entry.id);
+    if (mutation) void this.reconcileRecoveredFinalize(entry);
+  }
+
+  private createRestoredStageEntry(
+    stage: NoteImageRecoveryStage,
+    adapter: NoteImageEditorAdapter,
+    fileId: string | null,
+    mutation: FrozenImageMutation | null,
+    restoredAnchor: NoteImageSelectionAnchor | null,
+    anchorValid: boolean,
+    noteBindingMatches: boolean
+  ): InternalEntry {
+    return {
       id: stage.id,
       filename: stage.filename,
       sizeBytes: stage.sizeBytes,
@@ -448,19 +481,6 @@ export class NoteImageCoordinator {
       reconciling: false,
       finalizationSlot: this.createFinalizationSlot(),
     };
-    if (restoredAnchor === null) adapter.removePlaceholder(stage.id);
-    if (!noteBindingMatches && !mutation) {
-      entry.phase = anchorValid ? 'needs-file' : 'needs-placement';
-      entry.error = 'Select this image again to stage it for this Note.';
-    }
-    if (!anchorValid && !mutation) {
-      entry.phase = 'needs-placement';
-      entry.retryable = false;
-    }
-    if (!mutation && (!anchorValid || entry.requiresFile)) this.releaseFinalizationSlot(entry);
-    this.entries.set(entry.id, entry);
-    this.order.push(entry.id);
-    if (mutation) void this.reconcileRecoveredFinalize(entry);
   }
 
   private restoreMutation(

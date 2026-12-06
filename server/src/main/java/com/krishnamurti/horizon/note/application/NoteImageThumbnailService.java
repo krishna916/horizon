@@ -465,21 +465,30 @@ public final class NoteImageThumbnailService {
 
     private static int readJpegExifOrientation(DataInputStream input) throws IOException {
         if (input.readUnsignedShort() != 0xffd8) return 1;
+        return readJpegExifSegments(input);
+    }
+
+    private static int readJpegExifSegments(DataInputStream input) throws IOException {
         while (true) {
             int marker = readJpegMarker(input);
             if (marker == 0xda || marker == 0xd9) return 1;
             int length = input.readUnsignedShort();
             if (length < 2) return 1;
             int payloadLength = length - 2;
-            if (marker == 0xe1 && payloadLength <= 65_533) {
-                byte[] payload = input.readNBytes(payloadLength);
-                if (payload.length != payloadLength) return 1;
-                int orientation = parseExifOrientation(payload);
-                if (orientation != 1) return orientation;
-            } else {
-                input.skipNBytes(payloadLength);
-            }
+            int orientation = readJpegExifSegmentOrientation(input, marker, payloadLength);
+            if (orientation != 1) return orientation;
         }
+    }
+
+    private static int readJpegExifSegmentOrientation(
+            DataInputStream input, int marker, int payloadLength) throws IOException {
+        if (marker != 0xe1 || payloadLength > 65_533) {
+            input.skipNBytes(payloadLength);
+            return 1;
+        }
+        byte[] payload = input.readNBytes(payloadLength);
+        if (payload.length != payloadLength) return 1;
+        return parseExifOrientation(payload);
     }
 
     private static int readJpegMarker(DataInputStream input) throws IOException {

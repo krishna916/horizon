@@ -365,33 +365,38 @@ export class NoteSaveCoordinator {
     this.clearTimer();
     this.publish();
     try {
-      while (this.canContinueVersionedMutationPreparation(owner)) {
-        if (this.inFlight) await this.inFlight;
-        if (!this.canContinueVersionedMutationPreparation(owner)) break;
-        if (this.hasWork()) {
-          if (await this.flushVersionedMutationWorkWithoutProgress()) break;
-          continue;
-        }
-        if (!this.inFlight && this.persisted) {
-          return this.claimVersionedMutation(owner);
-        }
-      }
-      return null;
+      return await this.drainVersionedMutationPreparation(owner);
     } finally {
-      if (this.attachmentMutationPreparingOwner === owner) {
-        this.attachmentMutationPreparingOwner = null;
-        this.attachmentMutationPreparing = false;
-      }
-      if (
-        !this.attachmentMutationHeld &&
-        this.phase === 'dirty' &&
-        this.hasWork() &&
-        !this.paused
-      ) {
-        this.scheduleSave();
-      }
-      this.publish();
+      this.finishVersionedMutationPreparation(owner);
     }
+  }
+
+  private async drainVersionedMutationPreparation(
+    owner: NoteVersionedMutationOwner
+  ): Promise<NoteMutationTarget | null> {
+    while (this.canContinueVersionedMutationPreparation(owner)) {
+      if (this.inFlight) await this.inFlight;
+      if (!this.canContinueVersionedMutationPreparation(owner)) break;
+      if (this.hasWork()) {
+        if (await this.flushVersionedMutationWorkWithoutProgress()) break;
+        continue;
+      }
+      if (!this.inFlight && this.persisted) {
+        return this.claimVersionedMutation(owner);
+      }
+    }
+    return null;
+  }
+
+  private finishVersionedMutationPreparation(owner: NoteVersionedMutationOwner): void {
+    if (this.attachmentMutationPreparingOwner === owner) {
+      this.attachmentMutationPreparingOwner = null;
+      this.attachmentMutationPreparing = false;
+    }
+    if (!this.attachmentMutationHeld && this.phase === 'dirty' && this.hasWork() && !this.paused) {
+      this.scheduleSave();
+    }
+    this.publish();
   }
 
   private canStartVersionedMutationPreparation(): boolean {
