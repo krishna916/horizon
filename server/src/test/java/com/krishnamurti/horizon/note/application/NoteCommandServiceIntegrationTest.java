@@ -93,6 +93,63 @@ class NoteCommandServiceIntegrationTest {
     }
 
     @Test
+    void normalCreateRejectsInlineImagesWithoutPersistingANote() {
+        Long owner = createUserId();
+        setCurrentUser(owner);
+        long notesBefore =
+                jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM note WHERE user_id = ?", Long.class, owner);
+
+        assertThatThrownBy(() -> commandService.create("Title", imageDocument(UUID.randomUUID())))
+                .isInstanceOf(NoteImageReferenceConflictException.class);
+
+        assertThat(
+                        jdbcTemplate.queryForObject(
+                                "SELECT COUNT(*) FROM note WHERE user_id = ?", Long.class, owner))
+                .isEqualTo(notesBefore);
+    }
+
+    @Test
+    void patchRejectsUnassociatedImageBeforeChangingFieldsOrTags() {
+        Long owner = createUserId();
+        Note note = noteRepository.saveAndFlush(Note.create(owner, "Original", body("Body")));
+        setCurrentUser(owner);
+
+        assertThatThrownBy(
+                        () ->
+                                commandService.update(
+                                        note.getId(),
+                                        new NotePatch(
+                                                0,
+                                                FieldUpdate.of("Changed"),
+                                                FieldUpdate.of(imageDocument(UUID.randomUUID())),
+                                                FieldUpdate.of(
+                                                        List.of(
+                                                                new NoteTagSelection(
+                                                                        null, "New"))))))
+                .isInstanceOf(NoteImageReferenceConflictException.class);
+
+        entityManager.clear();
+        Note stored =
+                noteRepository
+                        .findByIdAndUserIdAndDeletedAtIsNull(note.getId(), owner)
+                        .orElseThrow();
+        assertThat(stored.getTitle()).isEqualTo("Original");
+        assertThat(stored.getContent()).isEqualTo(body("Body"));
+        assertThat(stored.getVersion()).isZero();
+        assertThat(
+                        jdbcTemplate.queryForObject(
+                                "SELECT COUNT(*) FROM tag WHERE user_id = ?", Integer.class, owner))
+                .isZero();
+        assertThat(
+                        jdbcTemplate.queryForObject(
+                                "SELECT COUNT(*) FROM note_tag WHERE note_id = ?",
+                                Integer.class,
+                                note.getId()))
+                .isZero();
+    }
+
+    @Test
     void staleVersionConflictsEvenForNoOpAndArchivedNotesRemainEditable() {
         Long owner = createUserId();
         Note note = noteRepository.saveAndFlush(Note.create(owner, "Title", body("Body")));
@@ -107,6 +164,15 @@ class NoteCommandServiceIntegrationTest {
                                         note.getId(),
                                         new NotePatch(
                                                 1, FieldUpdate.absent(), FieldUpdate.absent())))
+                .isInstanceOf(NoteVersionConflictException.class);
+        assertThatThrownBy(
+                        () ->
+                                commandService.update(
+                                        note.getId(),
+                                        new NotePatch(
+                                                1,
+                                                FieldUpdate.absent(),
+                                                FieldUpdate.of(imageDocument(UUID.randomUUID())))))
                 .isInstanceOf(NoteVersionConflictException.class);
         assertThat(
                         commandService
@@ -403,5 +469,13 @@ class NoteCommandServiceIntegrationTest {
                                 "paragraph",
                                 "content",
                                 List.of(Map.of("type", "text", "text", text)))));
+    }
+
+    private static Map<String, Object> imageDocument(UUID fileId) {
+        return Map.of(
+                "type",
+                "doc",
+                "content",
+                List.of(Map.of("type", "image", "attrs", Map.of("fileId", fileId.toString()))));
     }
 }

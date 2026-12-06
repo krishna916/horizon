@@ -139,6 +139,138 @@ describe('NoteEditorNavigationGuard', () => {
     await waitFor(() => expect(proceed).toHaveBeenCalledOnce());
   });
 
+  it('settles Wait for save after an image attempt while keeping an unknown mutation fenced', async () => {
+    blockerState.status = 'blocked';
+    const waitForImages = vi.fn(async () => undefined);
+    const flush = vi.fn(async () => undefined);
+    const view = render(
+      <NoteEditorNavigationGuard
+        canLeaveNow={() => false}
+        holdQueuedWritesForNavigation={noHold}
+        releaseQueuedWritesForNavigation={noHold}
+        getNavigationSaveStateNow={() => ({
+          writeInFlight: false,
+          outcomeUncertain: false,
+          hasUnsavedChanges: false,
+          persistedNoteId: 42,
+          imageMutationBusy: false,
+          imageOutcomeUnknown: true,
+          hasUnresolvedImages: true,
+        })}
+        persistedNoteIdNow={() => 42}
+        phase="saved"
+        writeInFlight={false}
+        outcomeUncertain={false}
+        flush={flush}
+        retry={vi.fn(async () => undefined)}
+        discardDraft={vi.fn()}
+        imageEntries={[
+          {
+            id: 'image-unknown',
+            filename: 'photo.png',
+            sizeBytes: 5,
+            phase: 'outcome-unknown',
+            progress: 100,
+            fileId: 'file-1',
+            error: 'The image result is unknown.',
+            retryable: true,
+            requiresFile: false,
+            placeholderVisible: false,
+          },
+        ]}
+        waitForImages={waitForImages}
+      >
+        <p>Editor</p>
+      </NoteEditorNavigationGuard>
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Wait for save' }));
+    });
+
+    expect(flush).toHaveBeenCalledOnce();
+    expect(waitForImages).toHaveBeenCalledOnce();
+    expect(blockerState.proceed).not.toHaveBeenCalled();
+    expect(screen.getByText(/may have completed/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Stay' })).toBeInTheDocument();
+    view.unmount();
+  });
+
+  it('settles Retry uploads and leave after blocked image work without navigating past the unknown owner', async () => {
+    blockerState.status = 'blocked';
+    const retryImages = vi.fn(async () => undefined);
+    const waitForImages = vi.fn(async () => undefined);
+    const getNavigationSaveStateNow = () => ({
+      writeInFlight: false,
+      outcomeUncertain: false,
+      hasUnsavedChanges: false,
+      persistedNoteId: 42,
+      imageMutationBusy: true,
+      imageOutcomeUnknown: true,
+      hasUnresolvedImages: true,
+    });
+    const view = render(
+      <NoteEditorNavigationGuard
+        canLeaveNow={() => false}
+        holdQueuedWritesForNavigation={noHold}
+        releaseQueuedWritesForNavigation={noHold}
+        getNavigationSaveStateNow={getNavigationSaveStateNow}
+        persistedNoteIdNow={() => 42}
+        phase="saved"
+        writeInFlight={false}
+        outcomeUncertain={false}
+        flush={vi.fn(async () => undefined)}
+        retry={vi.fn(async () => undefined)}
+        discardDraft={vi.fn()}
+        retryImages={retryImages}
+        waitForImages={waitForImages}
+        imageEntries={[
+          {
+            id: 'image-unknown-owner',
+            filename: 'first.png',
+            sizeBytes: 5,
+            phase: 'outcome-unknown',
+            progress: 100,
+            fileId: 'file-first',
+            error: 'The image result is unknown.',
+            retryable: true,
+            requiresFile: false,
+            placeholderVisible: false,
+          },
+          ...['second', 'third', 'fourth'].map((name) => ({
+            id: `image-${name}`,
+            filename: `${name}.png`,
+            sizeBytes: 5,
+            phase: 'finalizing' as const,
+            progress: 100,
+            fileId: `file-${name}`,
+            error: null,
+            retryable: false,
+            requiresFile: false,
+            placeholderVisible: false,
+          })),
+        ]}
+      >
+        <p>Editor</p>
+      </NoteEditorNavigationGuard>
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry uploads and leave' }));
+    });
+
+    expect(retryImages).toHaveBeenCalledOnce();
+    expect(waitForImages).toHaveBeenCalledOnce();
+    expect(getNavigationSaveStateNow()).toMatchObject({
+      imageMutationBusy: true,
+      imageOutcomeUnknown: true,
+      hasUnresolvedImages: true,
+    });
+    expect(blockerState.proceed).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Stay' })).toBeInTheDocument();
+    view.unmount();
+  });
+
   it('requires explicit confirmation before discarding failed attachment entries', () => {
     blockerState.status = 'blocked';
     const discardDraft = vi.fn();
@@ -242,7 +374,7 @@ describe('NoteEditorNavigationGuard', () => {
     expect(discardDraft).not.toHaveBeenCalled();
     expect(blockerState.proceed).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(
-      /save or attachment request is in progress or uncertain/i
+      /save, file, or image request is in progress or uncertain/i
     );
   });
 
@@ -300,7 +432,7 @@ describe('NoteEditorNavigationGuard', () => {
       expect(discardDraft).not.toHaveBeenCalled();
       expect(blockerState.proceed).not.toHaveBeenCalled();
       expect(screen.getByRole('alert')).toHaveTextContent(
-        /save or attachment request is in progress or uncertain/i
+        /save, file, or image request is in progress or uncertain/i
       );
     }
   );

@@ -4,6 +4,7 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  ImagePlus,
   Italic,
   Link as LinkIcon,
   List,
@@ -26,9 +27,16 @@ interface RichTextToolbarProps {
   readonly disabled: boolean;
   readonly ariaLabel: string;
   readonly toolbarEnd?: ReactNode;
+  readonly onChooseImage?: () => void;
 }
 
-export function RichTextToolbar({ editor, disabled, ariaLabel, toolbarEnd }: RichTextToolbarProps) {
+export function RichTextToolbar({
+  editor,
+  disabled,
+  ariaLabel,
+  toolbarEnd,
+  onChooseImage,
+}: RichTextToolbarProps) {
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [href, setHref] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -145,6 +153,7 @@ export function RichTextToolbar({ editor, disabled, ariaLabel, toolbarEnd }: Ric
         editor.isActive('orderedList')
       )}
       {toolbarButton('Link', <LinkIcon />, openLinkDialog, linkActive)}
+      {onChooseImage && toolbarButton('Insert image', <ImagePlus />, onChooseImage)}
       {toolbarButton(
         'Code block',
         <Code />,

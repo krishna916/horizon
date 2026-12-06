@@ -41,6 +41,7 @@ const summary = (overrides: Partial<NoteSummary> = {}): NoteSummary => ({
   },
   tags: [],
   attachmentCount: 0,
+  imageCount: 0,
   version: 1,
   inbox: false,
   archivedAt: null,

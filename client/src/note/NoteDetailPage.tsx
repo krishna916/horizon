@@ -159,7 +159,11 @@ export function NoteDetailPage({
         </div>
       </header>
       <div className="pt-7">
-        <RichTextViewer value={note.content} ariaLabel="Note content" />
+        <RichTextViewer
+          value={note.content}
+          ariaLabel="Note content"
+          noteImages={{ ownerId: userId, noteId: String(note.id) }}
+        />
       </div>
     </article>
   );

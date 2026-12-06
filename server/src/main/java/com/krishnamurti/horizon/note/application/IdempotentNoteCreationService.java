@@ -22,18 +22,21 @@ public class IdempotentNoteCreationService {
     private final NoteRepository noteRepository;
     private final NoteCommandService commandService;
     private final NoteTagQueryService noteTagQueryService;
+    private final NoteImageReferencePolicy noteImageReferencePolicy;
 
     public IdempotentNoteCreationService(
             CurrentUserProvider currentUserProvider,
             NoteCreationRequestRepository requestRepository,
             NoteRepository noteRepository,
             NoteCommandService commandService,
-            NoteTagQueryService noteTagQueryService) {
+            NoteTagQueryService noteTagQueryService,
+            NoteImageReferencePolicy noteImageReferencePolicy) {
         this.currentUserProvider = currentUserProvider;
         this.requestRepository = requestRepository;
         this.noteRepository = noteRepository;
         this.commandService = commandService;
         this.noteTagQueryService = noteTagQueryService;
+        this.noteImageReferencePolicy = noteImageReferencePolicy;
     }
 
     @Transactional
@@ -86,6 +89,7 @@ public class IdempotentNoteCreationService {
                                         new InsufficientAuthenticationException(
                                                 "User is not authenticated"));
         Note normalized = Note.create(userId, title, content, intent);
+        noteImageReferencePolicy.validateCreate(normalized.getContent());
         String fingerprint =
                 NoteCreationFingerprint.compute(
                         normalized.getTitle(), normalized.getContent(), tags, intent);

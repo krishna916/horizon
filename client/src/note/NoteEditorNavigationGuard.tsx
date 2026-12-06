@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNoteModal } from './useNoteModal';
 import type { NoteAttachmentEntry } from './attachments/NoteAttachmentCoordinator';
+import type { NoteImageEntry } from './images/NoteImageCoordinator';
 
 export function NoteEditorNavigationGuard({
   canLeaveNow,
@@ -21,6 +22,10 @@ export function NoteEditorNavigationGuard({
   waitForAttachments = async () => undefined,
   retryAttachments = () => undefined,
   abandonFailedAttachments = () => undefined,
+  imageEntries = [],
+  waitForImages = async () => undefined,
+  retryImages = () => undefined,
+  abandonFailedImages = () => undefined,
   children,
 }: {
   readonly canLeaveNow: () => boolean;
@@ -34,6 +39,9 @@ export function NoteEditorNavigationGuard({
     attachmentMutationBusy?: boolean;
     attachmentOutcomeUnknown?: boolean;
     hasUnresolvedAttachments?: boolean;
+    imageMutationBusy?: boolean;
+    imageOutcomeUnknown?: boolean;
+    hasUnresolvedImages?: boolean;
   };
   readonly persistedNoteIdNow: () => number | null;
   readonly phase: string;
@@ -47,6 +55,10 @@ export function NoteEditorNavigationGuard({
   readonly waitForAttachments?: () => Promise<void>;
   readonly retryAttachments?: () => void | Promise<void>;
   readonly abandonFailedAttachments?: () => void;
+  readonly imageEntries?: NoteImageEntry[];
+  readonly waitForImages?: () => Promise<void>;
+  readonly retryImages?: () => void | Promise<void>;
+  readonly abandonFailedImages?: () => void;
   readonly children: ReactNode;
 }) {
   const [confirmUncertainLogout, setConfirmUncertainLogout] = useState(false);
@@ -61,7 +73,9 @@ export function NoteEditorNavigationGuard({
       latest.writeInFlight ||
       latest.outcomeUncertain ||
       latest.attachmentMutationBusy ||
-      latest.attachmentOutcomeUnknown
+      latest.attachmentOutcomeUnknown ||
+      latest.imageMutationBusy ||
+      latest.imageOutcomeUnknown
     )
       setDecisionSawSentWrite(true);
     return latest;
@@ -119,41 +133,63 @@ export function NoteEditorNavigationGuard({
     latestNavigationState.writeInFlight ||
     latestNavigationState.outcomeUncertain ||
     latestNavigationState.attachmentMutationBusy ||
-    latestNavigationState.attachmentOutcomeUnknown;
+    latestNavigationState.attachmentOutcomeUnknown ||
+    latestNavigationState.imageMutationBusy ||
+    latestNavigationState.imageOutcomeUnknown;
   if (blocker.status === 'blocked' && currentWriteIsActive && !decisionSawSentWrite)
     setDecisionSawSentWrite(true);
   const hasSentWriteDuringDecision =
     decisionSawSentWrite || writeInFlight || outcomeUncertain || currentWriteIsActive;
   const hasUnresolvedAttachments = latestNavigationState.hasUnresolvedAttachments ?? false;
+  const hasUnresolvedImages = latestNavigationState.hasUnresolvedImages ?? false;
   const canRetryAttachments =
     attachmentEntries.some((entry) => entry.retryable) ||
-    latestNavigationState.attachmentOutcomeUnknown === true;
+    latestNavigationState.attachmentOutcomeUnknown === true ||
+    imageEntries.some((entry) => entry.retryable) ||
+    latestNavigationState.imageOutcomeUnknown === true;
   const canDiscardFailedAttachments =
     !hasSentWriteDuringDecision &&
     attachmentEntries.some((entry) => entry.phase === 'failed' || entry.phase === 'expired') &&
     attachmentEntries
       .filter((entry) => entry.phase !== 'attached')
-      .every((entry) => entry.phase === 'failed' || entry.phase === 'expired');
+      .every((entry) => entry.phase === 'failed' || entry.phase === 'expired') &&
+    imageEntries.every(
+      (entry) =>
+        entry.phase === 'attached' ||
+        entry.phase === 'failed' ||
+        entry.phase === 'expired' ||
+        entry.phase === 'needs-placement'
+    );
   const hasActiveAttachments = attachmentEntries.some(
     (entry) => entry.phase !== 'attached' && entry.phase !== 'failed' && entry.phase !== 'expired'
+  );
+  const hasActiveImages = imageEntries.some(
+    (entry) =>
+      entry.phase !== 'attached' &&
+      entry.phase !== 'failed' &&
+      entry.phase !== 'expired' &&
+      entry.phase !== 'needs-placement'
   );
   const hasSaveWorkToWaitFor =
     phase === 'dirty' ||
     phase === 'saving' ||
     latestNavigationState.hasUnsavedChanges ||
     hasSentWriteDuringDecision ||
-    hasActiveAttachments;
+    hasActiveAttachments ||
+    hasActiveImages;
   const isTagOnlyDraft =
     blocker.status === 'blocked' &&
     hasTagOnlyDraft &&
     !hasSentWriteDuringDecision &&
-    !hasUnresolvedAttachments;
+    !hasUnresolvedAttachments &&
+    !hasUnresolvedImages;
 
   async function waitAndLeave() {
     if (phase === 'failed' || phase === 'conflict' || phase === 'paused') return;
     releaseDecisionHold();
     await flush();
     await waitForAttachments();
+    await waitForImages();
     if (canLeaveNow() && blocker.status === 'blocked') blocker.proceed();
   }
 
@@ -161,8 +197,10 @@ export function NoteEditorNavigationGuard({
     releaseDecisionHold();
     await retry();
     await retryAttachments();
+    await retryImages();
     await flush();
     await waitForAttachments();
+    await waitForImages();
     if (canLeaveNow() && blocker.status === 'blocked') blocker.proceed();
   }
 
@@ -189,7 +227,9 @@ export function NoteEditorNavigationGuard({
       latest.writeInFlight ||
       latest.outcomeUncertain ||
       latest.attachmentMutationBusy ||
-      latest.attachmentOutcomeUnknown
+      latest.attachmentOutcomeUnknown ||
+      latest.imageMutationBusy ||
+      latest.imageOutcomeUnknown
     ) {
       setConfirmDiscardAttachments(false);
       setDiscardBlockedBySentWrite(true);
@@ -201,6 +241,7 @@ export function NoteEditorNavigationGuard({
       return;
     }
     abandonFailedAttachments();
+    abandonFailedImages();
     discardDraft();
     blocker.proceed?.();
   }
@@ -213,10 +254,11 @@ export function NoteEditorNavigationGuard({
   }
   let description =
     'Wait for the note to save before leaving. Your draft will stay open if saving fails.';
-  if (hasUnresolvedAttachments) {
-    description = latestNavigationState.attachmentOutcomeUnknown
-      ? 'An attachment request may have completed. Check its status before leaving.'
-      : 'Wait for the attachments to finish, retry failed uploads, or stay and review them.';
+  if (hasUnresolvedAttachments || hasUnresolvedImages) {
+    description =
+      latestNavigationState.attachmentOutcomeUnknown || latestNavigationState.imageOutcomeUnknown
+        ? 'A file or image request may have completed. Check its status before leaving.'
+        : 'Wait for file and image uploads to finish, retry failed work, or stay and review it.';
   }
   if (isTagOnlyDraft) {
     description =
@@ -245,7 +287,7 @@ export function NoteEditorNavigationGuard({
             <p className="mt-2 text-sm text-muted-foreground">{description}</p>
             {discardBlockedBySentWrite && (
               <p role="alert" className="mt-3 text-sm text-destructive">
-                A save or attachment request is in progress or uncertain. Resolve it before
+                A save, file, or image request is in progress or uncertain. Resolve it before
                 discarding.
               </p>
             )}

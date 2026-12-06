@@ -12,6 +12,9 @@ import type { NoteDraft } from './noteDraft';
 import { setNoteDetailIfNewer } from './queries';
 import type { NoteDetail } from './types';
 import { useNoteAttachments } from './attachments/useNoteAttachments';
+import { NoteFileUploadQueue } from './NoteFileUploadQueue';
+import { useNoteImages } from './images/useNoteImages';
+import type { NoteImageRecoveryState } from './images/noteImageRecovery';
 
 interface UseNoteAutosaveOptions {
   ownerId: number;
@@ -48,7 +51,9 @@ export function useNoteAutosave({
   const onServerReconciledRef = useRef(onServerReconciled);
   const lifecycleRef = useRef(0);
   const discardedRef = useRef(false);
+  const imageRecoveryRef = useRef<NoteImageRecoveryState | undefined>(recovery?.imageRecovery);
   const [snapshotState, setSnapshotState] = useState<NoteSaveSnapshot | null>(null);
+  const [uploadQueue] = useState(() => new NoteFileUploadQueue());
 
   const publishSavedNote = useCallback(
     (note: NoteDetail, created: boolean) => {
@@ -126,7 +131,18 @@ export function useNoteAutosave({
             next.draft,
             next.persisted ?? undefined,
             next.frozenCreateRequest,
-            next.frozenUpdateRequest
+            next.frozenUpdateRequest,
+            imageRecoveryRef.current
+          );
+        } else if (imageRecoveryRef.current) {
+          recoveryRef.current.stash(
+            ownerIdRef.current,
+            editorRouteRef.current,
+            next.draft,
+            next.persisted ?? undefined,
+            next.frozenCreateRequest,
+            next.frozenUpdateRequest,
+            imageRecoveryRef.current
           );
         } else if (next.phase === 'saved' || next.phase === 'clean') {
           recoveryRef.current.discard();
@@ -140,7 +156,38 @@ export function useNoteAutosave({
     });
   });
 
-  const attachmentQueue = useNoteAttachments({ ownerId, saveLane: coordinator });
+  const attachmentQueue = useNoteAttachments({ ownerId, saveLane: coordinator, uploadQueue });
+  const onImageRecoveryChange = useCallback(
+    (imageRecovery: NoteImageRecoveryState | undefined) => {
+      imageRecoveryRef.current = imageRecovery;
+      if (discardedRef.current) return;
+      const current = coordinator.snapshot();
+      if (current.hasUnsavedChanges || current.hasTagOnlyDraft || imageRecovery !== undefined) {
+        const saveRecovery = coordinator.recoverySnapshot();
+        recoveryRef.current.stash(
+          ownerIdRef.current,
+          editorRouteRef.current,
+          current.draft,
+          saveRecovery.persistedVersion,
+          saveRecovery.frozenCreateRequest,
+          saveRecovery.frozenUpdateRequest,
+          imageRecovery
+        );
+      } else if (current.phase === 'saved' || current.phase === 'clean') {
+        recoveryRef.current.discard();
+      }
+    },
+    [coordinator]
+  );
+  const currentSnapshot = snapshotState ?? coordinator.snapshot();
+  const imageQueue = useNoteImages({
+    ownerId,
+    saveLane: coordinator,
+    saveSnapshot: currentSnapshot,
+    uploadQueue,
+    recovery: recovery?.imageRecovery,
+    onRecoverySnapshot: onImageRecoveryChange,
+  });
   const {
     dispose: disposeAttachments,
     discardAll: discardAllAttachments,
@@ -148,8 +195,15 @@ export function useNoteAutosave({
     holdForNavigation: holdAttachmentsForNavigation,
     releaseForNavigation: releaseAttachmentsForNavigation,
   } = attachmentQueue;
+  const {
+    dispose: disposeImages,
+    discardAll: discardAllImages,
+    snapshotNow: imageSnapshotNow,
+    recoverySnapshot: imageRecoverySnapshotNow,
+    holdForNavigation: holdImagesForNavigation,
+    releaseForNavigation: releaseImagesForNavigation,
+  } = imageQueue;
 
-  const currentSnapshot = snapshotState ?? coordinator.snapshot();
   const isVerifiedOwner = session.phase === 'verified' && session.verifiedUserId === ownerId;
   const retainedOwnerSession =
     session.ownerRevision === ownerRevisionAtMount &&
@@ -165,6 +219,9 @@ export function useNoteAutosave({
           hasUnsavedChanges: false,
           hasTagOnlyDraft: false,
           lifecycleBusy: false,
+          attachmentMutationBusy: false,
+          attachmentOutcomeUnknown: false,
+          imageMutationBusy: false,
         };
   const snapshot =
     !isVerifiedOwner && availableSnapshot.hasTagOnlyDraft
@@ -195,7 +252,12 @@ export function useNoteAutosave({
     const lifecycle = ++lifecycleRef.current;
     return () => {
       const current = coordinator.snapshot();
-      if ((current.hasUnsavedChanges || current.hasTagOnlyDraft) && !discardedRef.current) {
+      const imageRecovery = imageRecoverySnapshotNow();
+      imageRecoveryRef.current = imageRecovery;
+      if (
+        (current.hasUnsavedChanges || current.hasTagOnlyDraft || imageRecovery) &&
+        !discardedRef.current
+      ) {
         const saveRecovery = coordinator.recoverySnapshot();
         recoveryRef.current.stash(
           ownerIdRef.current,
@@ -203,7 +265,8 @@ export function useNoteAutosave({
           current.draft,
           saveRecovery.persistedVersion,
           saveRecovery.frozenCreateRequest,
-          saveRecovery.frozenUpdateRequest
+          saveRecovery.frozenUpdateRequest,
+          imageRecovery
         );
       }
       // React Strict Mode replays effect cleanup/setup without unmounting the editor.
@@ -211,11 +274,13 @@ export function useNoteAutosave({
         // eslint-disable-next-line react-hooks/exhaustive-deps
         if (lifecycleRef.current === lifecycle) {
           disposeAttachments();
+          disposeImages();
+          uploadQueue.dispose();
           coordinator.dispose();
         }
       });
     };
-  }, [disposeAttachments, coordinator]);
+  }, [disposeAttachments, disposeImages, imageRecoverySnapshotNow, uploadQueue, coordinator]);
 
   const edit = useCallback((draft: NoteDraft) => coordinator.edit(draft), [coordinator]);
   const flush = useCallback(() => coordinator.flush(), [coordinator]);
@@ -247,9 +312,10 @@ export function useNoteAutosave({
   const discardDraft = useCallback(() => {
     discardedRef.current = true;
     discardAllAttachments();
+    discardAllImages();
     coordinator.dispose();
     recoveryContext.discard();
-  }, [discardAllAttachments, coordinator, recoveryContext]);
+  }, [discardAllAttachments, discardAllImages, coordinator, recoveryContext]);
   const canLeaveNow = useCallback(() => {
     const latest = coordinator.snapshot();
     return (
@@ -257,20 +323,24 @@ export function useNoteAutosave({
       latest.phase !== 'saving' &&
       !latest.attachmentMutationBusy &&
       !latest.attachmentOutcomeUnknown &&
-      !attachmentSnapshotNow().some((entry) => entry.phase !== 'attached')
+      !attachmentSnapshotNow().some((entry) => entry.phase !== 'attached') &&
+      !imageQueue.hasUnresolved
     );
-  }, [attachmentSnapshotNow, coordinator]);
+  }, [attachmentSnapshotNow, coordinator, imageQueue.hasUnresolved]);
   const holdQueuedWritesForNavigation = useCallback(() => {
     coordinator.holdQueuedWritesForNavigation();
     holdAttachmentsForNavigation();
-  }, [holdAttachmentsForNavigation, coordinator]);
+    holdImagesForNavigation();
+  }, [holdAttachmentsForNavigation, holdImagesForNavigation, coordinator]);
   const releaseQueuedWritesForNavigation = useCallback(() => {
     coordinator.releaseQueuedWritesForNavigation();
     releaseAttachmentsForNavigation();
-  }, [releaseAttachmentsForNavigation, coordinator]);
+    releaseImagesForNavigation();
+  }, [releaseAttachmentsForNavigation, releaseImagesForNavigation, coordinator]);
   const getNavigationSaveStateNow = useCallback(() => {
     const latest = coordinator.snapshot();
     const attachmentEntries = attachmentSnapshotNow();
+    const imageEntries = imageSnapshotNow();
     return {
       writeInFlight: latest.writeInFlight,
       outcomeUncertain: latest.outcomeUncertain,
@@ -285,8 +355,24 @@ export function useNoteAutosave({
         latest.attachmentMutationBusy ||
         latest.attachmentOutcomeUnknown ||
         attachmentEntries.some((entry) => entry.phase !== 'attached'),
+      imageMutationBusy: latest.imageMutationBusy || imageQueue.busy,
+      imageOutcomeUnknown:
+        latest.attachmentOutcomeUnknown ||
+        imageQueue.outcomeUnknown ||
+        imageEntries.some((entry) => entry.phase === 'outcome-unknown'),
+      hasUnresolvedImages:
+        latest.imageMutationBusy ||
+        imageQueue.hasUnresolved ||
+        imageEntries.some((entry) => entry.phase !== 'attached'),
     };
-  }, [attachmentSnapshotNow, coordinator]);
+  }, [
+    attachmentSnapshotNow,
+    imageQueue.busy,
+    imageQueue.hasUnresolved,
+    imageQueue.outcomeUnknown,
+    imageSnapshotNow,
+    coordinator,
+  ]);
   const persistedNoteIdNow = useCallback(
     () => coordinator.snapshot().persisted?.id ?? null,
     [coordinator]
@@ -305,12 +391,16 @@ export function useNoteAutosave({
     resolveConflict,
     discardDraft,
     canLeave:
-      !snapshot.hasUnsavedChanges && snapshot.phase !== 'saving' && !attachmentQueue.hasUnresolved,
+      !snapshot.hasUnsavedChanges &&
+      snapshot.phase !== 'saving' &&
+      !attachmentQueue.hasUnresolved &&
+      !imageQueue.hasUnresolved,
     canLeaveNow,
     holdQueuedWritesForNavigation,
     releaseQueuedWritesForNavigation,
     getNavigationSaveStateNow,
     persistedNoteIdNow,
     attachments: attachmentQueue,
+    images: imageQueue,
   };
 }

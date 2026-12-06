@@ -1,12 +1,18 @@
 import { useEffect, useRef } from 'react';
 
-export function useNoteModal(open: boolean, onCancel: () => void) {
+export function useNoteModal(
+  open: boolean,
+  onCancel: () => void,
+  onRestoreFallbackFocus?: () => void
+) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const onCancelRef = useRef(onCancel);
+  const onRestoreFallbackFocusRef = useRef(onRestoreFallbackFocus);
 
   useEffect(() => {
     onCancelRef.current = onCancel;
-  }, [onCancel]);
+    onRestoreFallbackFocusRef.current = onRestoreFallbackFocus;
+  }, [onCancel, onRestoreFallbackFocus]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -16,7 +22,12 @@ export function useNoteModal(open: boolean, onCancel: () => void) {
 
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.setAttribute('open', '');
-    dialog.querySelector<HTMLElement>('button, input, [tabindex="0"]')?.focus();
+    (
+      dialog.querySelector<HTMLElement>('[data-note-modal-initial-focus]') ??
+      dialog.querySelector<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), [tabindex="0"]'
+      )
+    )?.focus();
 
     const cancel = (event: Event) => {
       event.preventDefault();
@@ -63,6 +74,7 @@ export function useNoteModal(open: boolean, onCancel: () => void) {
       if (dialog.open && typeof dialog.close === 'function') dialog.close();
       else dialog.removeAttribute('open');
       if (previousFocus?.isConnected) previousFocus.focus();
+      else onRestoreFallbackFocusRef.current?.();
     };
   }, [open]);
 

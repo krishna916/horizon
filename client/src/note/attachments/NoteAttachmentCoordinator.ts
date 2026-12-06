@@ -1,6 +1,7 @@
 import type { NoteSaveSnapshot, NoteMutationTarget } from '../NoteSaveCoordinator';
 import type { AttachmentMutationOwner } from './attachmentMutation';
 import { createNoteRequestId } from '../noteRequestId';
+import { NoteFileUploadQueue } from '../NoteFileUploadQueue';
 import { computeFileSha256 } from './fileHash';
 import {
   getAttachmentPolicyError,
@@ -91,6 +92,7 @@ export interface NoteAttachmentCoordinatorOptions {
   hashFile?: (file: File, signal?: AbortSignal) => Promise<string>;
   createRequestId?: () => string;
   maxActive?: number;
+  uploadQueue?: NoteFileUploadQueue;
 }
 
 interface InternalEntry extends NoteAttachmentEntry {
@@ -161,6 +163,8 @@ export class NoteAttachmentCoordinator {
   private readonly canDispatch?: () => boolean;
   private readonly hashFile: (file: File, signal?: AbortSignal) => Promise<string>;
   private readonly createRequestId: () => string;
+  private readonly uploadQueue: NoteFileUploadQueue;
+  private readonly ownsUploadQueue: boolean;
   private readonly maxActive: number;
   private readonly entries = new Map<string, InternalEntry>();
   private readonly order: string[] = [];
@@ -183,7 +187,6 @@ export class NoteAttachmentCoordinator {
     expectedVersion: number;
   } | null = null;
   private activeMutationController: AbortController | null = null;
-  private hashTail: Promise<void> = Promise.resolve();
   private mutationTail: Promise<void> = Promise.resolve();
   private idleWaiters: Array<() => void> = [];
 
@@ -196,6 +199,8 @@ export class NoteAttachmentCoordinator {
     this.hashFile = options.hashFile ?? computeFileSha256;
     this.createRequestId = options.createRequestId ?? createNoteRequestId;
     this.maxActive = Math.max(1, options.maxActive ?? DEFAULT_MAX_ACTIVE);
+    this.uploadQueue = options.uploadQueue ?? new NoteFileUploadQueue(this.maxActive);
+    this.ownsUploadQueue = options.uploadQueue === undefined;
   }
 
   addFiles(files: File[] | FileList): string[] {
@@ -474,6 +479,7 @@ export class NoteAttachmentCoordinator {
     if (this.disposed) return;
     this.reset();
     this.disposed = true;
+    if (this.ownsUploadQueue) this.uploadQueue.dispose();
   }
 
   private async validateAndQueue(ids: string[]): Promise<void> {
@@ -517,7 +523,8 @@ export class NoteAttachmentCoordinator {
       if (!entry) break;
       entry.active = true;
       this.activeCount += 1;
-      void this.process(entry)
+      void this.uploadQueue
+        .run(entry.controller.signal, () => this.process(entry))
         .catch((error: unknown) => {
           if (this.isCurrentEntry(entry)) this.fail(entry, failureMessage(error), true);
         })
@@ -684,15 +691,11 @@ export class NoteAttachmentCoordinator {
   }
 
   private async serialHash(entry: InternalEntry, file: File): Promise<string | null> {
-    const previous = this.hashTail;
-    let release!: () => void;
-    this.hashTail = new Promise<void>((resolve) => (release = resolve));
-    await previous;
     try {
       if (!this.isCurrentEntry(entry)) return null;
-      return await this.hashFile(file, entry.controller.signal);
-    } finally {
-      release();
+      return await this.uploadQueue.hash(file, entry.controller.signal, this.hashFile);
+    } catch {
+      return null;
     }
   }
 

@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { InfiniteData } from '@tanstack/react-query';
 import type { AxiosResponse } from 'axios';
 import { getCurrentOwnerRevision, getCurrentSessionEpoch } from '@/user/session/sessionRuntime';
+import { useNoteImageResources } from './images/NoteImageResourcesContext';
 import { noteApi } from './api';
 import { noteQueryKeys, setNoteDetailIfNewer } from './queries';
 import type {
@@ -127,10 +128,12 @@ export function NoteLifecycleProvider({
   children: ReactNode;
 }) {
   const queryClient = useQueryClient();
+  const imageResources = useNoteImageResources();
   const [notices, setNotices] = useState<NoteLifecycleNotice[]>([]);
   const [states, setStates] = useState<Map<string, LifecycleState>>(() => new Map());
   const noticesRef = useRef(notices);
   const statesRef = useRef(states);
+  const noticeSequenceRef = useRef(0);
   const pendingRef = useRef(
     new Map<string, { token: symbol; ownerRevision: number; sessionEpoch: number }>()
   );
@@ -294,6 +297,7 @@ export function NoteLifecycleProvider({
           const receipt = response.data;
           if (receipt.id !== target.id || !Number.isInteger(receipt.version))
             throw new Error('Invalid Note deletion receipt');
+          imageResources?.invalidateNote(requestedOwnerId, target.id);
           await reconcile(requestedOwnerId, ownerRevision, sessionEpoch, null, target.id);
           if (!isCurrent(requestedOwnerId, ownerRevision, sessionEpoch)) return null;
           publishState(key, {
@@ -308,7 +312,7 @@ export function NoteLifecycleProvider({
           publishNotices((current) => [
             ...current,
             {
-              id: crypto.randomUUID(),
+              id: `notice-${++noticeSequenceRef.current}`,
               ownerId: requestedOwnerId,
               noteId: target.id,
               operation,
@@ -345,7 +349,7 @@ export function NoteLifecycleProvider({
           publishNotices((current) => [
             ...current,
             {
-              id: crypto.randomUUID(),
+              id: `notice-${++noticeSequenceRef.current}`,
               ownerId: requestedOwnerId,
               noteId: target.id,
               operation,
@@ -386,7 +390,7 @@ export function NoteLifecycleProvider({
             return [
               ...current,
               {
-                id: crypto.randomUUID(),
+                id: `notice-${++noticeSequenceRef.current}`,
                 ownerId: requestedOwnerId,
                 noteId: target.id,
                 operation,
@@ -410,7 +414,17 @@ export function NoteLifecycleProvider({
           });
       }
     },
-    [acquire, isCurrent, ownerId, publishNotices, publishState, queryClient, reconcile, release]
+    [
+      acquire,
+      imageResources,
+      isCurrent,
+      ownerId,
+      publishNotices,
+      publishState,
+      queryClient,
+      reconcile,
+      release,
+    ]
   );
 
   const undo = useCallback(
@@ -464,6 +478,7 @@ export function NoteLifecycleProvider({
             ? await noteApi.restoreDeleted(notice.noteId, notice.version)
             : await noteApi.restoreArchived(notice.noteId, notice.version);
         if (!isCurrent(ownerId, ownerRevision, sessionEpoch)) return false;
+        if (notice.operation === 'delete') imageResources?.invalidateNote(ownerId, notice.noteId);
         await reconcile(ownerId, ownerRevision, sessionEpoch, response.data, notice.noteId);
         if (!isCurrent(ownerId, ownerRevision, sessionEpoch)) return false;
         publishState(operationKey(ownerId, notice.noteId), {
@@ -486,6 +501,8 @@ export function NoteLifecycleProvider({
             if (!isCurrent(ownerId, ownerRevision, sessionEpoch)) return false;
             const verified = notice.operation === 'delete' || response.data.archivedAt === null;
             if (verified) {
+              if (notice.operation === 'delete')
+                imageResources?.invalidateNote(ownerId, notice.noteId);
               await reconcile(ownerId, ownerRevision, sessionEpoch, response.data, notice.noteId);
               if (!isCurrent(ownerId, ownerRevision, sessionEpoch)) return false;
               publishState(key, { pending: false, error: null, note: response.data });
@@ -522,7 +539,7 @@ export function NoteLifecycleProvider({
           });
       }
     },
-    [acquire, isCurrent, ownerId, publishNotices, publishState, reconcile, release]
+    [acquire, imageResources, isCurrent, ownerId, publishNotices, publishState, reconcile, release]
   );
 
   const checkStatus = useCallback(

@@ -6,9 +6,15 @@ import { mergeAttributes } from '@tiptap/core';
 import type { Extensions } from '@tiptap/react';
 import { isSafeRichTextHref } from './richTextDocument';
 import { createMarkdownPasteExtension } from './markdownPaste';
+import { NoteImage } from '../../note/images/noteImageExtension';
+import type { NoteImageExtensionOptions } from '../../note/images/noteImageExtension';
 
-export function getRichTextExtensions(): Extensions {
-  return [
+export interface RichTextExtensionOptions {
+  readonly noteImages?: NoteImageExtensionOptions;
+}
+
+export function getRichTextExtensions(options: RichTextExtensionOptions = {}): Extensions {
+  const extensions: Extensions = [
     StarterKit.configure({
       heading: { levels: [1, 2, 3] },
       link: false,
@@ -42,4 +48,6 @@ export function getRichTextExtensions(): Extensions {
     Markdown,
     createMarkdownPasteExtension(),
   ];
+  if (options.noteImages) extensions.push(NoteImage.configure(options.noteImages));
+  return extensions;
 }

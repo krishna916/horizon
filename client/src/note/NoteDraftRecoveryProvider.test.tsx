@@ -7,6 +7,7 @@ import { NoteDraftRecoveryProvider, useNoteDraftRecovery } from './NoteDraftReco
 import type { NoteDraft } from './noteDraft';
 import { userApi } from '@/user/api';
 import { publishSessionMarker, SESSION_MARKER_KEY } from '@/user/session/sessionMarker';
+import type { NoteImageRecoveryState } from './images/noteImageRecovery';
 
 vi.mock('@/user/api', () => ({
   userApi: {
@@ -23,6 +24,27 @@ const draft: NoteDraft = {
   tags: [],
 };
 const tagOnlyDraft: NoteDraft = { title: '', content: null, tags: [{ name: 'Planning' }] };
+const imageRecovery: NoteImageRecoveryState = {
+  generation: 1,
+  noteId: 42,
+  stages: [
+    {
+      id: 'note-image-1-0',
+      filename: 'photo.png',
+      sizeBytes: 4,
+      fileId: null,
+      uploadKey: 'upload-key',
+      descriptor: {
+        originalFilename: 'photo.png',
+        declaredContentType: 'image/png',
+        expectedSize: 4,
+        expectedSha256: 'a'.repeat(64),
+      },
+      anchor: { from: 1, to: 1, revision: 0 },
+      editorDocument: { type: 'doc', content: [{ type: 'paragraph' }] },
+    },
+  ],
+};
 
 function RecoveryProbe() {
   const session = useAuthSession();
@@ -37,6 +59,9 @@ function RecoveryProbe() {
         {available?.draft.tags?.map((tag) => ('name' in tag ? tag.name : tag.id)).join(',') ??
           'hidden'}
       </output>
+      <output data-testid="recovery-images">
+        {available?.imageRecovery?.stages.length ?? 'hidden'}
+      </output>
       <button
         type="button"
         onClick={() =>
@@ -50,6 +75,22 @@ function RecoveryProbe() {
       </button>
       <button type="button" onClick={() => recovery.stash(1, '/notes/new', tagOnlyDraft)}>
         Stash tags only
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          recovery.stash(
+            1,
+            '/notes/42',
+            draft,
+            { id: 42, version: 8 },
+            undefined,
+            undefined,
+            imageRecovery
+          )
+        }
+      >
+        Stash image recovery
       </button>
       <button type="button" onClick={() => void session.verifySession()}>
         Verify
@@ -115,6 +156,23 @@ describe('NoteDraftRecoveryProvider', () => {
     expect(screen.getByTestId('recovery-tags')).toHaveTextContent('Planning');
   });
 
+  it('retains safe image recovery metadata only for the same verified owner', async () => {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue({
+      data: { id: 1, email: 'one@example.com' },
+    } as Awaited<ReturnType<typeof userApi.getCurrentUser>>);
+    renderRecovery();
+    await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('verified:1'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stash image recovery' }));
+    expect(screen.getByTestId('recovery-images')).toHaveTextContent('1');
+    act(() => notifySessionUnauthorized(getCurrentSessionEpoch()));
+    await waitFor(() => expect(screen.getByTestId('recovery-images')).toHaveTextContent('hidden'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('verified:1'));
+    expect(screen.getByTestId('recovery-images')).toHaveTextContent('1');
+  });
+
   it('discards memory after explicit logout', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValue({
       data: { id: 1, email: 'one@example.com' },
@@ -127,6 +185,7 @@ describe('NoteDraftRecoveryProvider', () => {
 
     await waitFor(() => expect(screen.getByTestId('recovery')).toHaveTextContent('hidden'));
     expect(screen.getByTestId('recovery-tags')).toHaveTextContent('hidden');
+    expect(screen.getByTestId('recovery-images')).toHaveTextContent('hidden');
   });
 
   it('discards memory when a different owner is verified', async () => {
@@ -145,6 +204,7 @@ describe('NoteDraftRecoveryProvider', () => {
     await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('verified:2'));
     expect(screen.getByTestId('recovery')).toHaveTextContent('hidden');
     expect(screen.getByTestId('recovery-tags')).toHaveTextContent('hidden');
+    expect(screen.getByTestId('recovery-images')).toHaveTextContent('hidden');
   });
 
   it('discards memory on an explicit cross-tab logout marker', async () => {

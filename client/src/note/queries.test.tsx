@@ -57,6 +57,7 @@ function detail(version: number): AxiosResponse<NoteDetail> {
       content: null,
       tags: [],
       attachmentCount: 0,
+      imageCount: 0,
       version,
       inbox: false,
       archivedAt: null,

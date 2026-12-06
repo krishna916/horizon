@@ -3,6 +3,8 @@ package com.krishnamurti.horizon.note.web;
 import com.krishnamurti.horizon.file.api.FileOperationException;
 import com.krishnamurti.horizon.note.application.InvalidNoteTagReferenceException;
 import com.krishnamurti.horizon.note.application.NoteCreationConflictException;
+import com.krishnamurti.horizon.note.application.NoteImageReferenceConflictException;
+import com.krishnamurti.horizon.note.application.NoteImageThumbnailException;
 import com.krishnamurti.horizon.note.application.NoteNotFoundException;
 import com.krishnamurti.horizon.note.application.NoteVersionConflictException;
 import com.krishnamurti.horizon.note.domain.InvalidNoteException;
@@ -20,7 +22,12 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /** Note-specific RFC 9457 Problem Details for validation, conflicts, and owner-safe reads. */
-@RestControllerAdvice(assignableTypes = {NoteController.class, NoteAttachmentController.class})
+@RestControllerAdvice(
+        assignableTypes = {
+            NoteController.class,
+            NoteAttachmentController.class,
+            NoteInlineImageController.class
+        })
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class NoteExceptionHandler {
 
@@ -36,7 +43,11 @@ public class NoteExceptionHandler {
         return detail;
     }
 
-    @ExceptionHandler({NoteCreationConflictException.class, NoteVersionConflictException.class})
+    @ExceptionHandler({
+        NoteCreationConflictException.class,
+        NoteImageReferenceConflictException.class,
+        NoteVersionConflictException.class
+    })
     @ResponseStatus(HttpStatus.CONFLICT)
     public ProblemDetail handleConflict(RuntimeException exception) {
         ProblemDetail detail = ProblemDetail.forStatus(HttpStatus.CONFLICT);
@@ -69,6 +80,25 @@ public class NoteExceptionHandler {
                     case UNSUPPORTED_MEDIA_TYPE -> "The attachment format is not supported.";
                     default -> "Attachment storage is temporarily unavailable.";
                 });
+        detail.setInstance(URI.create(NOTES_PATH));
+        return ResponseEntity.status(status).body(detail);
+    }
+
+    @ExceptionHandler(NoteImageThumbnailException.class)
+    public ResponseEntity<ProblemDetail> handleImageThumbnail(
+            NoteImageThumbnailException exception) {
+        HttpStatus status =
+                exception.reason() == NoteImageThumbnailException.Reason.SATURATED
+                                || exception.reason()
+                                        == NoteImageThumbnailException.Reason.TEMPORARY_STORAGE
+                        ? HttpStatus.SERVICE_UNAVAILABLE
+                        : HttpStatus.UNPROCESSABLE_ENTITY;
+        ProblemDetail detail = ProblemDetail.forStatus(status);
+        detail.setTitle("Image Thumbnail Unavailable");
+        detail.setDetail(
+                status == HttpStatus.SERVICE_UNAVAILABLE
+                        ? "Image thumbnail processing is temporarily unavailable."
+                        : "This image cannot be previewed.");
         detail.setInstance(URI.create(NOTES_PATH));
         return ResponseEntity.status(status).body(detail);
     }

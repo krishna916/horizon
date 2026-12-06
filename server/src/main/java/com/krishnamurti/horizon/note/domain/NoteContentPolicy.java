@@ -36,6 +36,7 @@ public final class NoteContentPolicy {
     private static final String LIST_ITEM = "listItem";
     private static final String HARD_BREAK = "hardBreak";
     private static final String HORIZONTAL_RULE = "horizontalRule";
+    private static final String IMAGE = "image";
     private static final String BULLET_LIST = "bulletList";
     private static final String ORDERED_LIST_START = "start";
     private static final String CLASS = "class";
@@ -51,7 +52,8 @@ public final class NoteContentPolicy {
                     CODE_BLOCK,
                     BLOCKQUOTE,
                     TABLE,
-                    HORIZONTAL_RULE);
+                    HORIZONTAL_RULE,
+                    IMAGE);
     private static final Set<String> INLINE = Set.of("text", HARD_BREAK);
     private static final Pattern REL_SEPARATOR = Pattern.compile("\\s+");
 
@@ -67,7 +69,7 @@ public final class NoteContentPolicy {
         return hasMeaningfulContent(content) ? copyMap(content) : null;
     }
 
-    /** True when normalized content contains text, an intentional table, or a rule. */
+    /** True when normalized content contains text, an intentional table, a rule, or an image. */
     public static boolean hasMeaningfulContent(Map<String, Object> content) {
         if (content == null) return false;
         Deque<Object> pending = new ArrayDeque<>();
@@ -75,7 +77,8 @@ public final class NoteContentPolicy {
         while (!pending.isEmpty()) {
             Map<String, Object> node = asStringMap(pending.pop(), CONTENT_NODES_MUST_BE_OBJECTS);
             String type = (String) node.get(TYPE);
-            if (TABLE.equals(type) || HORIZONTAL_RULE.equals(type)) return true;
+            if (TABLE.equals(type) || HORIZONTAL_RULE.equals(type) || IMAGE.equals(type))
+                return true;
             if ("text".equals(type)) {
                 String text = (String) node.get("text");
                 if (!text.codePoints().allMatch(NoteContentPolicy::isWhitespace)) return true;
@@ -101,7 +104,7 @@ public final class NoteContentPolicy {
             if (node.containsKey(MARKS)) validateMarks(node.get(MARKS), counters);
             return;
         }
-        if (HARD_BREAK.equals(type) || HORIZONTAL_RULE.equals(type)) {
+        if (HARD_BREAK.equals(type) || HORIZONTAL_RULE.equals(type) || IMAGE.equals(type)) {
             if (node.containsKey(CONTENT)
                     && !asList(node.get(CONTENT), "leaf content must be an array").isEmpty())
                 invalid("leaf nodes cannot contain child nodes");
@@ -131,6 +134,7 @@ public final class NoteContentPolicy {
                             TABLE_CELL,
                             TABLE_HEADER ->
                             Set.of(TYPE, ATTRS, CONTENT);
+                    case IMAGE -> Set.of(TYPE, ATTRS);
                     case HARD_BREAK, HORIZONTAL_RULE -> Set.of(TYPE, ATTRS);
                     default -> throw invalidException("unsupported content node type");
                 };
@@ -139,6 +143,8 @@ public final class NoteContentPolicy {
             invalid("document content must be an array");
         if ("text".equals(type) && !node.containsKey("text"))
             invalid("text node content is required");
+        if (IMAGE.equals(type) && !node.containsKey(ATTRS))
+            invalid("image attributes are required");
     }
 
     private static void validateChildren(
@@ -206,6 +212,7 @@ public final class NoteContentPolicy {
         Set<String> allowed =
                 switch (type) {
                     case HEADING -> Set.of("level");
+                    case IMAGE -> Set.of("fileId", "alt");
                     case ORDERED_LIST -> Set.of(ORDERED_LIST_START, TYPE);
                     case CODE_BLOCK -> Set.of("language");
                     case TABLE_CELL, TABLE_HEADER ->
@@ -235,6 +242,7 @@ public final class NoteContentPolicy {
                         || number.doubleValue() != number.intValue())
                     invalid("heading level must be between 1 and 3");
             }
+            case IMAGE -> validateImageAttrs(attrs);
             case ORDERED_LIST -> {
                 if (attrs.containsKey(ORDERED_LIST_START)
                         && !positiveInteger(attrs.get(ORDERED_LIST_START)))
@@ -255,6 +263,27 @@ public final class NoteContentPolicy {
             default -> {
                 // These supported node types have no additional attribute value constraints.
             }
+        }
+    }
+
+    private static void validateImageAttrs(Map<String, Object> attrs) {
+        Object value = attrs.get("fileId");
+        if (!(value instanceof String fileId) || !isCanonicalUuid(fileId))
+            invalid("image File ID must be a canonical UUID");
+
+        Object altValue = attrs.get("alt");
+        if (altValue == null) return;
+        if (!(altValue instanceof String alt)
+                || alt.length() > 512
+                || alt.codePoints().anyMatch(Character::isISOControl))
+            invalid("image alt text is invalid");
+    }
+
+    private static boolean isCanonicalUuid(String value) {
+        try {
+            return java.util.UUID.fromString(value).toString().equals(value);
+        } catch (IllegalArgumentException exception) {
+            return false;
         }
     }
 
@@ -464,6 +493,10 @@ public final class NoteContentPolicy {
         if (value instanceof Map<?, ?> map) {
             Map<String, Object> copy = new LinkedHashMap<>();
             map.forEach((key, nested) -> copy.put((String) key, copyValue(nested)));
+            if (IMAGE.equals(copy.get(TYPE)) && copy.get(ATTRS) instanceof Map<?, ?> attrs) {
+                Object alt = attrs.get("alt");
+                if (alt == null || "".equals(alt)) ((Map<?, ?>) attrs).remove("alt");
+            }
             return copy;
         }
         if (value instanceof List<?> list) {

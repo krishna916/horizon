@@ -7,7 +7,11 @@ import {
   type NoteDraft,
 } from './noteDraft';
 import type { NoteDetail } from './types';
-import type { AttachmentMutationOwner } from './attachments/attachmentMutation';
+import type {
+  AttachmentMutationOwner,
+  ImageMutationOwner,
+  NoteVersionedMutationOwner,
+} from './attachments/attachmentMutation';
 import { createNoteRequestId } from './noteRequestId';
 import type { Tag } from '@/tag/types';
 
@@ -31,6 +35,8 @@ export interface NoteSaveSnapshot {
   lifecycleBusy: boolean;
   attachmentMutationBusy: boolean;
   attachmentOutcomeUnknown: boolean;
+  imageMutationBusy: boolean;
+  imageMutationConflictNeedsServer: boolean;
   replacementRevision: number;
   frozenCreateRequest?: { body: ReturnType<typeof normalizeNoteDraft>; key: string };
   frozenUpdateRequest?: FrozenNoteUpdate;
@@ -181,8 +187,9 @@ export class NoteSaveCoordinator {
   private attachmentMutationPreparing = false;
   private attachmentMutationHeld = false;
   private attachmentOutcomeUnknown = false;
-  private attachmentMutationOwner: AttachmentMutationOwner | null = null;
-  private attachmentMutationPreparingOwner: AttachmentMutationOwner | null = null;
+  private attachmentMutationOwner: NoteVersionedMutationOwner | null = null;
+  private attachmentMutationPreparingOwner: NoteVersionedMutationOwner | null = null;
+  private imageMutationConflictNeedsServer = false;
   private generation = 0;
 
   constructor(options: NoteSaveCoordinatorOptions) {
@@ -209,6 +216,8 @@ export class NoteSaveCoordinator {
       this.disposed ||
       this.lifecycleHeld ||
       this.lifecycleDeleted ||
+      this.isImageMutationOwner(this.attachmentMutationOwner) ||
+      this.isImageMutationOwner(this.attachmentMutationPreparingOwner) ||
       noteDraftsEqual(this.draft, draft)
     )
       return;
@@ -320,13 +329,35 @@ export class NoteSaveCoordinator {
   async prepareAttachmentMutation(
     owner: AttachmentMutationOwner
   ): Promise<NoteMutationTarget | null> {
+    return this.prepareVersionedMutation(owner);
+  }
+
+  async prepareImageMutation(owner: ImageMutationOwner): Promise<NoteMutationTarget | null> {
+    return this.prepareVersionedMutation(owner);
+  }
+
+  holdRecoveredImageMutation(owner: ImageMutationOwner): boolean {
     if (
+      this.disposed ||
       this.attachmentMutationOwner !== null ||
       this.attachmentMutationPreparingOwner !== null ||
-      this.attachmentPreparationBlocked()
+      this.lifecycleHeld ||
+      this.lifecyclePreparing ||
+      this.persisted?.id !== owner.noteId
     )
-      return null;
+      return false;
+    this.clearTimer();
+    this.attachmentMutationOwner = owner;
+    this.attachmentMutationHeld = true;
+    this.attachmentOutcomeUnknown = true;
+    this.publish();
+    return true;
+  }
 
+  private async prepareVersionedMutation(
+    owner: NoteVersionedMutationOwner
+  ): Promise<NoteMutationTarget | null> {
+    if (!this.canStartVersionedMutationPreparation()) return null;
     if (!this.persisted && !this.hasWork() && !this.inFlight) return null;
 
     this.attachmentMutationPreparingOwner = owner;
@@ -334,64 +365,177 @@ export class NoteSaveCoordinator {
     this.clearTimer();
     this.publish();
     try {
-      while (
-        this.attachmentMutationPreparingOwner === owner &&
-        !this.disposed &&
-        !this.paused &&
-        !this.navigationHeld &&
-        !this.lifecycleHeld
-      ) {
-        if (this.inFlight) await this.inFlight;
-        if (
-          this.attachmentMutationPreparingOwner !== owner ||
-          this.attachmentPreparationInterrupted()
-        )
-          break;
-        if (this.hasWork()) {
-          const revisionBeforeFlush = this.localRevision;
-          const versionBeforeFlush = this.persisted?.version ?? null;
-          await this.flush();
-          if (
-            !this.inFlight &&
-            this.hasWork() &&
-            this.localRevision === revisionBeforeFlush &&
-            this.persisted?.version === versionBeforeFlush
-          )
-            break;
-          continue;
-        }
-        if (!this.inFlight && this.persisted) {
-          this.attachmentMutationOwner = owner;
-          this.attachmentMutationPreparingOwner = null;
-          this.attachmentMutationPreparing = false;
-          this.attachmentMutationHeld = true;
-          this.publish();
-          return { ...this.persisted };
-        }
-      }
-      return null;
+      return await this.drainVersionedMutationPreparation(owner);
     } finally {
-      if (this.attachmentMutationPreparingOwner === owner) {
-        this.attachmentMutationPreparingOwner = null;
-        this.attachmentMutationPreparing = false;
-      }
-      if (
-        !this.attachmentMutationHeld &&
-        this.phase === 'dirty' &&
-        this.hasWork() &&
-        !this.paused
-      ) {
-        this.scheduleSave();
-      }
-      this.publish();
+      this.finishVersionedMutationPreparation(owner);
     }
+  }
+
+  private async drainVersionedMutationPreparation(
+    owner: NoteVersionedMutationOwner
+  ): Promise<NoteMutationTarget | null> {
+    while (this.canContinueVersionedMutationPreparation(owner)) {
+      if (this.inFlight) await this.inFlight;
+      if (!this.canContinueVersionedMutationPreparation(owner)) break;
+      if (this.hasWork()) {
+        if (await this.flushVersionedMutationWorkWithoutProgress()) break;
+        continue;
+      }
+      if (!this.inFlight && this.persisted) {
+        return this.claimVersionedMutation(owner);
+      }
+    }
+    return null;
+  }
+
+  private finishVersionedMutationPreparation(owner: NoteVersionedMutationOwner): void {
+    if (this.attachmentMutationPreparingOwner === owner) {
+      this.attachmentMutationPreparingOwner = null;
+      this.attachmentMutationPreparing = false;
+    }
+    if (!this.attachmentMutationHeld && this.phase === 'dirty' && this.hasWork() && !this.paused) {
+      this.scheduleSave();
+    }
+    this.publish();
+  }
+
+  private canStartVersionedMutationPreparation(): boolean {
+    return (
+      this.attachmentMutationOwner === null &&
+      this.attachmentMutationPreparingOwner === null &&
+      !this.attachmentPreparationBlocked()
+    );
+  }
+
+  private canContinueVersionedMutationPreparation(owner: NoteVersionedMutationOwner): boolean {
+    return (
+      this.attachmentMutationPreparingOwner === owner &&
+      !this.disposed &&
+      !this.paused &&
+      !this.navigationHeld &&
+      !this.lifecycleHeld
+    );
+  }
+
+  private async flushVersionedMutationWorkWithoutProgress(): Promise<boolean> {
+    const revisionBeforeFlush = this.localRevision;
+    const versionBeforeFlush = this.persisted?.version ?? null;
+    await this.flush();
+    return (
+      !this.inFlight &&
+      this.hasWork() &&
+      this.localRevision === revisionBeforeFlush &&
+      this.persisted?.version === versionBeforeFlush
+    );
+  }
+
+  private claimVersionedMutation(owner: NoteVersionedMutationOwner): NoteMutationTarget {
+    this.attachmentMutationOwner = owner;
+    this.attachmentMutationPreparingOwner = null;
+    this.attachmentMutationPreparing = false;
+    this.attachmentMutationHeld = true;
+    this.publish();
+    return { ...this.persisted! };
   }
 
   completeAttachmentMutation(note: NoteDetail, owner: AttachmentMutationOwner): boolean {
     return this.finishAttachmentMutation(note, owner);
   }
 
+  completeImageMutation(
+    note: NoteDetail,
+    committedVersion: number,
+    expectedVersion: number,
+    committedContent: NoteDraft['content'],
+    owner: ImageMutationOwner
+  ): boolean {
+    if (
+      this.disposed ||
+      !this.attachmentMutationHeld ||
+      this.attachmentMutationOwner !== owner ||
+      !this.persisted ||
+      this.persisted.id !== note.id ||
+      this.persisted.version !== expectedVersion
+    )
+      return false;
+
+    if (committedVersion !== expectedVersion + 1 || note.version < committedVersion) return false;
+
+    const committedDraft = { ...this.draft, content: committedContent };
+    const exactCommit =
+      note.version === committedVersion && noteDraftMatchesNote(committedDraft, note);
+
+    if (note.version >= this.persisted.version) {
+      this.persisted = { id: note.id, version: note.version };
+      this.knownTags = [...note.tags];
+      this.baseline = noteDraft(note);
+      this.onServerReconciled?.(note);
+    }
+    if (note.version === committedVersion) {
+      this.draft = reconcileNoteDraftTags(committedDraft, committedDraft.tags ?? [], note.tags);
+      this.localRevision += 1;
+      this.confirmedRevision = exactCommit ? this.localRevision : this.confirmedRevision;
+    } else {
+      // Preserve the confirmed local candidate for conflict review, but require the user to
+      // load the latest Note before another save can be sent with its image references.
+      this.draft = reconcileNoteDraftTags(committedDraft, committedDraft.tags ?? [], note.tags);
+      this.localRevision += 1;
+      this.confirmedRevision = this.localRevision;
+      this.imageMutationConflictNeedsServer = true;
+    }
+    this.attachmentMutationHeld = false;
+    this.attachmentOutcomeUnknown = false;
+    this.attachmentMutationOwner = null;
+    if (note.version === committedVersion) this.imageMutationConflictNeedsServer = false;
+    this.phase = exactCommit ? 'saved' : 'conflict';
+    this.publish();
+    return exactCommit;
+  }
+
+  conflictImageMutation(owner: ImageMutationOwner, latest?: NoteDetail): boolean {
+    if (
+      this.disposed ||
+      !this.isImageMutationOwner(owner) ||
+      !this.attachmentMutationHeld ||
+      this.attachmentMutationOwner !== owner ||
+      this.persisted?.id !== owner.noteId ||
+      this.lifecyclePreparing ||
+      this.lifecycleHeld ||
+      this.lifecycleDeleted ||
+      (latest !== undefined &&
+        (latest.id !== owner.noteId || latest.version < this.persisted.version)) ||
+      (this.canDispatch !== undefined && !this.canDispatch())
+    )
+      return false;
+
+    this.imageMutationConflictNeedsServer = latest === undefined;
+    if (latest && this.persisted?.id === latest.id && latest.version >= this.persisted.version) {
+      this.persisted = { id: latest.id, version: latest.version };
+      this.baseline = noteDraft(latest);
+      this.draft = noteDraft(latest);
+      this.knownTags = [...latest.tags];
+      this.localRevision += 1;
+      this.confirmedRevision = this.localRevision;
+      this.replacementRevision += 1;
+      this.onServerReconciled?.(latest);
+    }
+    this.attachmentMutationHeld = false;
+    this.attachmentOutcomeUnknown = false;
+    this.attachmentMutationOwner = null;
+    this.phase = 'conflict';
+    this.publish();
+    return true;
+  }
+
+  isImageMutationOwner(owner: NoteVersionedMutationOwner | null): owner is ImageMutationOwner {
+    return owner !== null && owner.kind.startsWith('image-');
+  }
+
   isAttachmentMutationOwner(owner: AttachmentMutationOwner): boolean {
+    return !this.disposed && this.attachmentMutationHeld && this.attachmentMutationOwner === owner;
+  }
+
+  isImageMutationOwnerHeld(owner: ImageMutationOwner): boolean {
     return !this.disposed && this.attachmentMutationHeld && this.attachmentMutationOwner === owner;
   }
 
@@ -400,6 +544,39 @@ export class NoteSaveCoordinator {
   }
 
   cancelAttachmentMutation(owner: AttachmentMutationOwner): void {
+    this.cancelVersionedMutation(owner);
+  }
+
+  cancelImageMutation(owner: ImageMutationOwner): boolean {
+    if (
+      this.disposed ||
+      !this.isImageMutationOwner(owner) ||
+      this.persisted?.id !== owner.noteId ||
+      this.lifecyclePreparing ||
+      this.lifecycleHeld ||
+      this.lifecycleDeleted ||
+      (this.canDispatch !== undefined && !this.canDispatch())
+    )
+      return false;
+    if (this.attachmentMutationOwner === owner) {
+      if (this.attachmentOutcomeUnknown) return false;
+      this.attachmentMutationOwner = null;
+      this.attachmentMutationHeld = false;
+    } else if (this.attachmentMutationPreparingOwner === owner) {
+      this.attachmentMutationPreparingOwner = null;
+      this.attachmentMutationPreparing = false;
+    } else {
+      return false;
+    }
+    this.imageMutationConflictNeedsServer = false;
+    if (this.phase === 'dirty' && this.hasWork() && !this.paused && !this.navigationHeld) {
+      this.scheduleSave();
+    }
+    this.publish();
+    return true;
+  }
+
+  private cancelVersionedMutation(owner: NoteVersionedMutationOwner): void {
     if (this.disposed) return;
     if (this.attachmentMutationPreparingOwner === owner) {
       this.attachmentMutationPreparingOwner = null;
@@ -415,6 +592,14 @@ export class NoteSaveCoordinator {
   }
 
   markAttachmentMutationUnknown(owner: AttachmentMutationOwner): void {
+    this.markVersionedMutationUnknown(owner);
+  }
+
+  markImageMutationUnknown(owner: ImageMutationOwner): void {
+    this.markVersionedMutationUnknown(owner);
+  }
+
+  private markVersionedMutationUnknown(owner: NoteVersionedMutationOwner): void {
     if (this.disposed || !this.attachmentMutationHeld || this.attachmentMutationOwner !== owner)
       return;
     this.attachmentOutcomeUnknown = true;
@@ -602,50 +787,78 @@ export class NoteSaveCoordinator {
   }
 
   private async resolveConflictOnce(choice: 'keep-local' | 'load-server'): Promise<void> {
-    if (this.disposed || this.paused || this.phase !== 'conflict' || !this.persisted) return;
+    if (!this.canResolveConflict(choice)) return;
     if (this.inFlight) await this.inFlight;
-    if (this.disposed || this.paused || this.phase !== 'conflict' || !this.persisted) return;
+    if (!this.canResolveConflict(choice)) return;
 
     const generation = this.generation;
     const confirmedRevision = this.localRevision;
-    let latest: NoteDetail;
-    try {
-      latest = await this.transport.get(this.persisted.id);
-    } catch {
-      if (!this.disposed && !this.paused && generation === this.generation) this.publish();
-      return;
-    }
-    if (this.disposed || this.paused || generation !== this.generation) return;
-    if (
-      this.persisted &&
-      this.persisted.id === latest.id &&
-      this.persisted.version > latest.version
-    ) {
+    const latest = await this.fetchConflictServerNote(generation);
+    if (!latest || !this.isCurrentConflictGeneration(generation)) return;
+    if (this.isOlderConflictServerNote(latest)) {
       this.publish();
       return;
     }
     this.knownTags = [...latest.tags];
 
     if (choice === 'load-server') {
-      if (this.localRevision !== confirmedRevision) {
-        this.publish();
-        return;
-      }
-      this.draft = noteDraft(latest);
-      this.tagValidationError = null;
-      this.baseline = { ...this.draft };
-      this.persisted = { id: latest.id, version: latest.version };
-      this.pendingUpdate = null;
-      this.pendingCreate = null;
-      this.localRevision += 1;
-      this.confirmedRevision = this.localRevision;
-      this.replacementRevision += 1;
-      this.phase = 'saved';
-      this.onServerReconciled?.(latest);
-      this.publish();
+      this.loadConflictServerNote(latest, confirmedRevision);
       return;
     }
 
+    await this.keepLocalConflictDraft(latest);
+  }
+
+  private canResolveConflict(choice: 'keep-local' | 'load-server'): boolean {
+    return (
+      !this.disposed &&
+      !this.paused &&
+      this.phase === 'conflict' &&
+      this.persisted !== null &&
+      !(choice === 'keep-local' && this.imageMutationConflictNeedsServer)
+    );
+  }
+
+  private async fetchConflictServerNote(generation: number): Promise<NoteDetail | null> {
+    try {
+      return await this.transport.get(this.persisted!.id);
+    } catch {
+      if (this.isCurrentConflictGeneration(generation)) this.publish();
+      return null;
+    }
+  }
+
+  private isCurrentConflictGeneration(generation: number): boolean {
+    return !this.disposed && !this.paused && generation === this.generation;
+  }
+
+  private isOlderConflictServerNote(latest: NoteDetail): boolean {
+    return Boolean(
+      this.persisted && this.persisted.id === latest.id && this.persisted.version > latest.version
+    );
+  }
+
+  private loadConflictServerNote(latest: NoteDetail, confirmedRevision: number): void {
+    if (this.localRevision !== confirmedRevision) {
+      this.publish();
+      return;
+    }
+    this.draft = noteDraft(latest);
+    this.tagValidationError = null;
+    this.baseline = { ...this.draft };
+    this.persisted = { id: latest.id, version: latest.version };
+    this.pendingUpdate = null;
+    this.pendingCreate = null;
+    this.localRevision += 1;
+    this.confirmedRevision = this.localRevision;
+    this.replacementRevision += 1;
+    this.imageMutationConflictNeedsServer = false;
+    this.phase = 'saved';
+    this.onServerReconciled?.(latest);
+    this.publish();
+  }
+
+  private async keepLocalConflictDraft(latest: NoteDetail): Promise<void> {
     this.draft = reconcileNoteDraftTags(this.draft, this.draft.tags ?? [], latest.tags);
     const local = { ...this.draft };
     if (noteDraftMatchesNote(local, latest)) {
@@ -747,6 +960,10 @@ export class NoteSaveCoordinator {
       lifecycleBusy: this.lifecyclePreparing || this.lifecycleHeld,
       attachmentMutationBusy: this.attachmentMutationPreparing || this.attachmentMutationHeld,
       attachmentOutcomeUnknown: this.attachmentOutcomeUnknown,
+      imageMutationBusy:
+        this.isImageMutationOwner(this.attachmentMutationPreparingOwner) ||
+        this.isImageMutationOwner(this.attachmentMutationOwner),
+      imageMutationConflictNeedsServer: this.imageMutationConflictNeedsServer,
       ...(this.pendingCreate
         ? {
             frozenCreateRequest: {

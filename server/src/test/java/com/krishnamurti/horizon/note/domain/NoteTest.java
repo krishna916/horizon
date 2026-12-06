@@ -84,7 +84,7 @@ class NoteTest {
                                                 "type",
                                                 "doc",
                                                 "content",
-                                                List.of(Map.of("type", "image"))),
+                                                List.of(Map.of("type", "video"))),
                                         NoteCreationIntent.FILE_FIRST))
                 .isInstanceOf(InvalidNoteException.class);
     }
@@ -106,10 +106,12 @@ class NoteTest {
         Note bodyOnly = Note.create(41L, null, doc(paragraph(text("Body"))));
         Note tableOnly = Note.create(41L, null, doc(table()));
         Note ruleOnly = Note.create(41L, null, doc(Map.of("type", "horizontalRule")));
+        Note imageOnly = Note.create(41L, null, doc(image("550e8400-e29b-41d4-a716-446655440000")));
 
         assertThat(bodyOnly.getContent()).isNotNull();
         assertThat(tableOnly.getContent()).isNotNull();
         assertThat(ruleOnly.getContent()).isNotNull();
+        assertThat(imageOnly.getContent()).isNotNull();
         assertThatThrownBy(() -> Note.create(41L, null, doc(paragraph())))
                 .isInstanceOf(IllegalArgumentException.class);
     }
@@ -197,6 +199,10 @@ class NoteTest {
 
     private static Map<String, Object> text(String value) {
         return Map.of("type", "text", "text", value);
+    }
+
+    private static Map<String, Object> image(String fileId) {
+        return Map.of("type", "image", "attrs", Map.of("fileId", fileId));
     }
 
     private static Map<String, Object> table() {
