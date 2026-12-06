@@ -624,22 +624,10 @@ export class NoteImageCoordinator {
       );
       if (!this.isCurrentEntry(entry)) return;
       const format = getFormatForFilename(selectedFile.name);
-      if (!sha256 || !format || !IMAGE_FORMATS.has(format)) {
+      const fileError = this.reselectedFileError(entry, selectedFile, sha256, format);
+      if (fileError) {
         entry.phase = 'needs-file';
-        entry.error = 'Choose a JPEG, PNG, WebP, or GIF image.';
-        this.releaseFinalizationSlot(entry);
-        this.publish();
-        return;
-      }
-      if (
-        entry.descriptor &&
-        (entry.descriptor.expectedSize !== selectedFile.size ||
-          entry.descriptor.expectedSha256.toLowerCase() !== sha256.toLowerCase() ||
-          getFormatForFilename(entry.descriptor.originalFilename) !== format)
-      ) {
-        entry.phase = 'needs-file';
-        entry.error =
-          'This file does not match the staged upload. Cancel it to start a new upload.';
+        entry.error = fileError;
         this.releaseFinalizationSlot(entry);
         this.publish();
         return;
@@ -675,6 +663,24 @@ export class NoteImageCoordinator {
       this.releaseFinalizationSlot(entry);
       this.publish();
     }
+  }
+
+  private reselectedFileError(
+    entry: InternalEntry,
+    selectedFile: File,
+    sha256: Awaited<ReturnType<NoteFileUploadQueue['hash']>>,
+    format: ReturnType<typeof getFormatForFilename>
+  ): string | null {
+    if (!sha256 || !format || !IMAGE_FORMATS.has(format))
+      return 'Choose a JPEG, PNG, WebP, or GIF image.';
+    if (
+      entry.descriptor &&
+      (entry.descriptor.expectedSize !== selectedFile.size ||
+        entry.descriptor.expectedSha256.toLowerCase() !== sha256.toLowerCase() ||
+        getFormatForFilename(entry.descriptor.originalFilename) !== format)
+    )
+      return 'This file does not match the staged upload. Cancel it to start a new upload.';
+    return null;
   }
 
   private canReselectFile(entry: InternalEntry | undefined): entry is InternalEntry {
