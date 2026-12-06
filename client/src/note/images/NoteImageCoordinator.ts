@@ -611,14 +611,7 @@ export class NoteImageCoordinator {
 
   async reselectFile(id: string, selectedFile: File): Promise<void> {
     const entry = this.entries.get(id);
-    if (
-      !entry ||
-      !entry.requiresFile ||
-      this.disposed ||
-      !this.isCurrentEntry(entry) ||
-      entry.mutation
-    )
-      return;
+    if (!this.canReselectFile(entry)) return;
     this.ensureFinalizationSlot(entry);
     entry.phase = 'hashing';
     entry.error = null;
@@ -682,6 +675,12 @@ export class NoteImageCoordinator {
       this.releaseFinalizationSlot(entry);
       this.publish();
     }
+  }
+
+  private canReselectFile(entry: InternalEntry | undefined): entry is InternalEntry {
+    return Boolean(
+      entry && entry.requiresFile && !this.disposed && this.isCurrentEntry(entry) && !entry.mutation
+    );
   }
 
   retry(id: string): void {
@@ -1307,124 +1306,148 @@ export class NoteImageCoordinator {
         entry.controller.signal
       );
       if (!this.isCurrentEntry(entry)) return;
-      if (
-        !isValidImageMutationReceipt(
-          response,
-          frozen.owner.noteId,
-          frozen.expectedVersion,
-          frozen.content
-        )
-      ) {
-        entry.phase = 'outcome-unknown';
-        entry.error =
-          'The server response did not confirm this exact image commit. Retry to reconcile it.';
-        entry.retryable = true;
-        this.saveLane.markImageMutationUnknown(frozen.owner);
-        this.publish();
-        return;
-      }
-      const newerNote = response.note.version > response.committedVersion;
-      const applied = newerNote
-        ? entry.adapter.applyAuthoritativeDocument(response.note.content, [
-            frozen.originalDocument,
-            frozen.content,
-          ])
-        : entry.adapter.applyCommittedInsertion(
-            entry.id,
-            frozen.owner.fileId!,
-            frozen.editorRevision,
-            frozen.originalDocument,
-            frozen.content,
-            frozen.content
-          );
-      if (applied !== 'applied') {
-        if (!this.saveLane.conflictImageMutation(frozen.owner, response.note)) {
-          this.saveLane.markImageMutationUnknown(frozen.owner);
-          entry.phase = 'outcome-unknown';
-          entry.error = 'The confirmed image change still needs reconciliation with this Note.';
-          entry.retryable = true;
-          this.publish();
-          return;
-        }
-        this.onNoteChanged?.(response.note);
-        entry.phase = 'failed';
-        entry.error = 'The Note changed while the image was being saved. Review the current Note.';
-        entry.retryable = false;
-        entry.mutation = null;
-        entry.file = null;
-        this.publish();
-        return;
-      }
-      if (!noteImageEditorDocumentMatches(entry.adapter.getDocument(), response.note.content)) {
-        this.saveLane.markImageMutationUnknown(frozen.owner);
-        entry.phase = 'outcome-unknown';
-        entry.error =
-          'The editor did not accept the confirmed image change. Retry to reconcile it.';
-        entry.retryable = true;
-        this.publish();
-        return;
-      }
-      this.onNoteChanged?.(response.note);
-      const committed = this.saveLane.completeImageMutation(
-        response.note,
-        response.committedVersion,
-        frozen.expectedVersion,
-        frozen.content,
-        frozen.owner
-      );
-      if (!committed) {
-        this.saveLane.conflictImageMutation(frozen.owner, response.note);
-        const lane = this.saveLane.snapshot();
-        if (lane.attachmentMutationBusy || lane.attachmentOutcomeUnknown) {
-          this.saveLane.markImageMutationUnknown(frozen.owner);
-          entry.phase = 'outcome-unknown';
-          entry.error = 'The confirmed image change still needs reconciliation with this Note.';
-          entry.retryable = true;
-        } else {
-          entry.phase = 'failed';
-          entry.error = newerNote
-            ? 'The image commit was confirmed, and a newer Note version needs conflict resolution.'
-            : 'The image commit was confirmed, but the Note needs conflict resolution.';
-          entry.retryable = false;
-          entry.mutation = null;
-          entry.file = null;
-        }
-        this.publish();
-        return;
-      }
-      entry.mutation = null;
-      entry.file = null;
-      entry.phase = 'attached';
-      entry.progress = 100;
-      entry.error = null;
-      entry.retryable = false;
-      this.publish();
+      this.reconcileFinalizeResponse(entry, frozen, response);
     } catch (error) {
       if (!this.isCurrentEntry(entry)) return;
-      const status = responseStatus(error);
-      if (status === 409) {
-        if (this.saveLane.conflictImageMutation(frozen.owner)) {
-          entry.phase = 'failed';
-          entry.error =
-            'The Note changed before this image commit. Load the current Note before retrying.';
-          entry.retryable = true;
-          entry.mutation = null;
-          entry.file = null;
-          this.releaseFinalizationSlot(entry);
-        } else {
-          this.saveLane.markImageMutationUnknown(frozen.owner);
-          entry.phase = 'outcome-unknown';
-          entry.error = 'The image commit result is unknown. Retry to check the same operation.';
-          entry.retryable = true;
-        }
-      } else {
-        this.saveLane.markImageMutationUnknown(frozen.owner);
-        entry.phase = 'outcome-unknown';
-        entry.error = 'The image commit result is unknown. Retry to check the same operation.';
-        entry.retryable = true;
-      }
-      this.publish();
+      this.handleFinalizeFailure(entry, frozen, error);
     }
+  }
+
+  private reconcileFinalizeResponse(
+    entry: InternalEntry,
+    frozen: FrozenImageMutation,
+    response: NoteImageMutationResponse
+  ): void {
+    if (
+      !isValidImageMutationReceipt(
+        response,
+        frozen.owner.noteId,
+        frozen.expectedVersion,
+        frozen.content
+      )
+    ) {
+      entry.phase = 'outcome-unknown';
+      entry.error =
+        'The server response did not confirm this exact image commit. Retry to reconcile it.';
+      entry.retryable = true;
+      this.saveLane.markImageMutationUnknown(frozen.owner);
+      this.publish();
+      return;
+    }
+    const newerNote = response.note.version > response.committedVersion;
+    const applied = newerNote
+      ? entry.adapter.applyAuthoritativeDocument(response.note.content, [
+          frozen.originalDocument,
+          frozen.content,
+        ])
+      : entry.adapter.applyCommittedInsertion(
+          entry.id,
+          frozen.owner.fileId!,
+          frozen.editorRevision,
+          frozen.originalDocument,
+          frozen.content,
+          frozen.content
+        );
+    if (applied !== 'applied') {
+      this.handleFinalizeDocumentConflict(entry, frozen, response.note);
+      return;
+    }
+    if (!noteImageEditorDocumentMatches(entry.adapter.getDocument(), response.note.content)) {
+      this.saveLane.markImageMutationUnknown(frozen.owner);
+      entry.phase = 'outcome-unknown';
+      entry.error = 'The editor did not accept the confirmed image change. Retry to reconcile it.';
+      entry.retryable = true;
+      this.publish();
+      return;
+    }
+    this.onNoteChanged?.(response.note);
+    const committed = this.saveLane.completeImageMutation(
+      response.note,
+      response.committedVersion,
+      frozen.expectedVersion,
+      frozen.content,
+      frozen.owner
+    );
+    if (!committed) {
+      this.handleFinalizeLaneConflict(entry, frozen, response.note, newerNote);
+      return;
+    }
+    entry.mutation = null;
+    entry.file = null;
+    entry.phase = 'attached';
+    entry.progress = 100;
+    entry.error = null;
+    entry.retryable = false;
+    this.publish();
+  }
+
+  private handleFinalizeDocumentConflict(
+    entry: InternalEntry,
+    frozen: FrozenImageMutation,
+    note: NoteDetail
+  ): void {
+    if (!this.saveLane.conflictImageMutation(frozen.owner, note)) {
+      this.saveLane.markImageMutationUnknown(frozen.owner);
+      entry.phase = 'outcome-unknown';
+      entry.error = 'The confirmed image change still needs reconciliation with this Note.';
+      entry.retryable = true;
+      this.publish();
+      return;
+    }
+    this.onNoteChanged?.(note);
+    entry.phase = 'failed';
+    entry.error = 'The Note changed while the image was being saved. Review the current Note.';
+    entry.retryable = false;
+    entry.mutation = null;
+    entry.file = null;
+    this.publish();
+  }
+
+  private handleFinalizeLaneConflict(
+    entry: InternalEntry,
+    frozen: FrozenImageMutation,
+    note: NoteDetail,
+    newerNote: boolean
+  ): void {
+    this.saveLane.conflictImageMutation(frozen.owner, note);
+    const lane = this.saveLane.snapshot();
+    if (lane.attachmentMutationBusy || lane.attachmentOutcomeUnknown) {
+      this.saveLane.markImageMutationUnknown(frozen.owner);
+      entry.phase = 'outcome-unknown';
+      entry.error = 'The confirmed image change still needs reconciliation with this Note.';
+      entry.retryable = true;
+    } else {
+      entry.phase = 'failed';
+      entry.error = newerNote
+        ? 'The image commit was confirmed, and a newer Note version needs conflict resolution.'
+        : 'The image commit was confirmed, but the Note needs conflict resolution.';
+      entry.retryable = false;
+      entry.mutation = null;
+      entry.file = null;
+    }
+    this.publish();
+  }
+
+  private handleFinalizeFailure(
+    entry: InternalEntry,
+    frozen: FrozenImageMutation,
+    error: unknown
+  ): void {
+    if (responseStatus(error) === 409 && this.saveLane.conflictImageMutation(frozen.owner)) {
+      entry.phase = 'failed';
+      entry.error =
+        'The Note changed before this image commit. Load the current Note before retrying.';
+      entry.retryable = true;
+      entry.mutation = null;
+      entry.file = null;
+      this.releaseFinalizationSlot(entry);
+    } else {
+      this.saveLane.markImageMutationUnknown(frozen.owner);
+      entry.phase = 'outcome-unknown';
+      entry.error = 'The image commit result is unknown. Retry to check the same operation.';
+      entry.retryable = true;
+    }
+    this.publish();
   }
 
   private async reconcileRecoveredFinalize(entry: InternalEntry): Promise<void> {
@@ -1534,124 +1557,7 @@ export class NoteImageCoordinator {
   private sendRemoval(pending: PendingRemoval): Promise<NoteImageMutationOutcome> {
     if (pending.running) return pending.running;
     pending.inFlight = true;
-    const operation = this.removalTail.then(async (): Promise<NoteImageMutationOutcome> => {
-      if (
-        !this.isCurrent() ||
-        pending.owner.generation !== this.generation ||
-        this.pendingRemoval !== pending
-      )
-        return { kind: 'stale' };
-      if (!this.saveLane.isImageMutationOwnerHeld(pending.owner)) {
-        return {
-          kind: 'outcome-unknown',
-          message: 'The image removal remains fenced. Retry after the Note mutation lane is ready.',
-        };
-      }
-      try {
-        const response = await this.transport.remove(
-          pending.target.id,
-          pending.key,
-          pending.target.version,
-          pending.candidate.proposedDocument,
-          pending.controller.signal
-        );
-        if (pending.owner.generation !== this.generation || this.pendingRemoval !== pending)
-          return { kind: 'stale' };
-        if (
-          !isValidImageMutationReceipt(
-            response,
-            pending.target.id,
-            pending.target.version,
-            pending.candidate.proposedDocument
-          )
-        ) {
-          this.saveLane.markImageMutationUnknown(pending.owner);
-          return {
-            kind: 'outcome-unknown',
-            message:
-              'The server response did not confirm this exact image removal. Retry to reconcile it.',
-          };
-        }
-
-        const applied = pending.adapter.applyAuthoritativeDocument(response.note.content, [
-          pending.candidate.originalDocument,
-          pending.candidate.proposedDocument,
-          response.note.content,
-        ]);
-        if (
-          applied !== 'applied' ||
-          !noteImageEditorDocumentMatches(pending.adapter.getDocument(), response.note.content)
-        ) {
-          this.onNoteChanged?.(response.note);
-          if (this.saveLane.conflictImageMutation(pending.owner, response.note)) {
-            this.pendingRemoval = null;
-            return {
-              kind: 'conflict',
-              latest: response.note,
-              committedVersion: response.committedVersion,
-            };
-          }
-          this.saveLane.markImageMutationUnknown(pending.owner);
-          return {
-            kind: 'outcome-unknown',
-            message: 'The confirmed image removal still needs reconciliation with this Note.',
-          };
-        }
-
-        this.onNoteChanged?.(response.note);
-        const committed = this.saveLane.completeImageMutation(
-          response.note,
-          response.committedVersion,
-          pending.target.version,
-          pending.candidate.proposedDocument,
-          pending.owner
-        );
-        if (!committed) {
-          this.saveLane.conflictImageMutation(pending.owner, response.note);
-          const lane = this.saveLane.snapshot();
-          if (lane.attachmentMutationBusy || lane.attachmentOutcomeUnknown) {
-            this.saveLane.markImageMutationUnknown(pending.owner);
-            return {
-              kind: 'outcome-unknown',
-              message: 'The confirmed image removal still needs reconciliation with this Note.',
-            };
-          }
-          this.pendingRemoval = null;
-          return {
-            kind: 'conflict',
-            latest: response.note,
-            committedVersion: response.committedVersion,
-          };
-        }
-        this.pendingRemoval = null;
-        return {
-          kind: 'committed',
-          committedVersion: response.committedVersion,
-          note: response.note,
-        };
-      } catch (error) {
-        if (pending.owner.generation !== this.generation || this.pendingRemoval !== pending)
-          return { kind: 'stale' };
-        const status = responseStatus(error);
-        if (status === 409) {
-          if (this.saveLane.conflictImageMutation(pending.owner)) {
-            this.pendingRemoval = null;
-            return { kind: 'conflict' };
-          }
-          this.saveLane.markImageMutationUnknown(pending.owner);
-          return {
-            kind: 'outcome-unknown',
-            message:
-              'The image removal result is unknown. Retry the same operation to reconcile it.',
-          };
-        }
-        this.saveLane.markImageMutationUnknown(pending.owner);
-        return {
-          kind: 'outcome-unknown',
-          message: 'The image removal result is unknown. Retry the same operation to reconcile it.',
-        };
-      }
-    });
+    const operation = this.removalTail.then(() => this.processRemoval(pending));
     pending.running = operation;
     this.removalTail = operation.then(
       () => undefined,
@@ -1666,6 +1572,134 @@ export class NoteImageCoordinator {
     };
     void operation.then(finish, finish);
     return operation;
+  }
+
+  private async processRemoval(pending: PendingRemoval): Promise<NoteImageMutationOutcome> {
+    if (!this.isCurrent() || !this.isCurrentRemoval(pending)) return { kind: 'stale' };
+    if (!this.saveLane.isImageMutationOwnerHeld(pending.owner)) {
+      return {
+        kind: 'outcome-unknown',
+        message: 'The image removal remains fenced. Retry after the Note mutation lane is ready.',
+      };
+    }
+    try {
+      const response = await this.transport.remove(
+        pending.target.id,
+        pending.key,
+        pending.target.version,
+        pending.candidate.proposedDocument,
+        pending.controller.signal
+      );
+      if (!this.isCurrentRemoval(pending)) return { kind: 'stale' };
+      return this.reconcileRemovalResponse(pending, response);
+    } catch (error) {
+      if (!this.isCurrentRemoval(pending)) return { kind: 'stale' };
+      return this.handleRemovalFailure(pending, error);
+    }
+  }
+
+  private isCurrentRemoval(pending: PendingRemoval): boolean {
+    return pending.owner.generation === this.generation && this.pendingRemoval === pending;
+  }
+
+  private reconcileRemovalResponse(
+    pending: PendingRemoval,
+    response: NoteImageMutationResponse
+  ): NoteImageMutationOutcome {
+    if (
+      !isValidImageMutationReceipt(
+        response,
+        pending.target.id,
+        pending.target.version,
+        pending.candidate.proposedDocument
+      )
+    ) {
+      this.saveLane.markImageMutationUnknown(pending.owner);
+      return {
+        kind: 'outcome-unknown',
+        message:
+          'The server response did not confirm this exact image removal. Retry to reconcile it.',
+      };
+    }
+    const applied = pending.adapter.applyAuthoritativeDocument(response.note.content, [
+      pending.candidate.originalDocument,
+      pending.candidate.proposedDocument,
+      response.note.content,
+    ]);
+    if (
+      applied !== 'applied' ||
+      !noteImageEditorDocumentMatches(pending.adapter.getDocument(), response.note.content)
+    ) {
+      return this.reconcileRemovalDocumentConflict(pending, response);
+    }
+    this.onNoteChanged?.(response.note);
+    const committed = this.saveLane.completeImageMutation(
+      response.note,
+      response.committedVersion,
+      pending.target.version,
+      pending.candidate.proposedDocument,
+      pending.owner
+    );
+    if (!committed) return this.reconcileRemovalLaneConflict(pending, response);
+    this.pendingRemoval = null;
+    return {
+      kind: 'committed',
+      committedVersion: response.committedVersion,
+      note: response.note,
+    };
+  }
+
+  private reconcileRemovalDocumentConflict(
+    pending: PendingRemoval,
+    response: NoteImageMutationResponse
+  ): NoteImageMutationOutcome {
+    this.onNoteChanged?.(response.note);
+    if (this.saveLane.conflictImageMutation(pending.owner, response.note)) {
+      this.pendingRemoval = null;
+      return {
+        kind: 'conflict',
+        latest: response.note,
+        committedVersion: response.committedVersion,
+      };
+    }
+    this.saveLane.markImageMutationUnknown(pending.owner);
+    return {
+      kind: 'outcome-unknown',
+      message: 'The confirmed image removal still needs reconciliation with this Note.',
+    };
+  }
+
+  private reconcileRemovalLaneConflict(
+    pending: PendingRemoval,
+    response: NoteImageMutationResponse
+  ): NoteImageMutationOutcome {
+    this.saveLane.conflictImageMutation(pending.owner, response.note);
+    const lane = this.saveLane.snapshot();
+    if (lane.attachmentMutationBusy || lane.attachmentOutcomeUnknown) {
+      this.saveLane.markImageMutationUnknown(pending.owner);
+      return {
+        kind: 'outcome-unknown',
+        message: 'The confirmed image removal still needs reconciliation with this Note.',
+      };
+    }
+    this.pendingRemoval = null;
+    return {
+      kind: 'conflict',
+      latest: response.note,
+      committedVersion: response.committedVersion,
+    };
+  }
+
+  private handleRemovalFailure(pending: PendingRemoval, error: unknown): NoteImageMutationOutcome {
+    if (responseStatus(error) === 409 && this.saveLane.conflictImageMutation(pending.owner)) {
+      this.pendingRemoval = null;
+      return { kind: 'conflict' };
+    }
+    this.saveLane.markImageMutationUnknown(pending.owner);
+    return {
+      kind: 'outcome-unknown',
+      message: 'The image removal result is unknown. Retry the same operation to reconcile it.',
+    };
   }
 
   private newOperationKey(): string {
