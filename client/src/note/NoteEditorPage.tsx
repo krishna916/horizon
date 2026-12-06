@@ -512,12 +512,15 @@ function ActiveNoteEditor({
             >
               <p className="text-sm font-medium">A newer version is available.</p>
               <p className="mt-1 text-sm text-muted-foreground">
-                Choose which version to keep. Your draft stays here until you confirm.
+                {snapshot.imageMutationConflictNeedsServer
+                  ? 'Load the latest version to reconcile the image change before saving again.'
+                  : 'Choose which version to keep. Your draft stays here until you confirm.'}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => setConflictChoice('keep-local')}
+                  disabled={snapshot.imageMutationConflictNeedsServer}
                   className="rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-muted"
                 >
                   Keep my version
@@ -618,7 +621,10 @@ function ActiveNoteEditor({
                     setConflictChoice(null);
                     void resolveConflict(choice);
                   }}
-                  disabled={snapshot.resolvingConflict}
+                  disabled={
+                    snapshot.resolvingConflict ||
+                    (conflictChoice === 'keep-local' && snapshot.imageMutationConflictNeedsServer)
+                  }
                   className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
                 >
                   Confirm

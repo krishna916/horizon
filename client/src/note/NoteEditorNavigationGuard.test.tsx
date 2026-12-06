@@ -139,6 +139,63 @@ describe('NoteEditorNavigationGuard', () => {
     await waitFor(() => expect(proceed).toHaveBeenCalledOnce());
   });
 
+  it('settles Wait for save after an image attempt while keeping an unknown mutation fenced', async () => {
+    blockerState.status = 'blocked';
+    const waitForImages = vi.fn(async () => undefined);
+    const flush = vi.fn(async () => undefined);
+    const view = render(
+      <NoteEditorNavigationGuard
+        canLeaveNow={() => false}
+        holdQueuedWritesForNavigation={noHold}
+        releaseQueuedWritesForNavigation={noHold}
+        getNavigationSaveStateNow={() => ({
+          writeInFlight: false,
+          outcomeUncertain: false,
+          hasUnsavedChanges: false,
+          persistedNoteId: 42,
+          imageMutationBusy: false,
+          imageOutcomeUnknown: true,
+          hasUnresolvedImages: true,
+        })}
+        persistedNoteIdNow={() => 42}
+        phase="saved"
+        writeInFlight={false}
+        outcomeUncertain={false}
+        flush={flush}
+        retry={vi.fn(async () => undefined)}
+        discardDraft={vi.fn()}
+        imageEntries={[
+          {
+            id: 'image-unknown',
+            filename: 'photo.png',
+            sizeBytes: 5,
+            phase: 'outcome-unknown',
+            progress: 100,
+            fileId: 'file-1',
+            error: 'The image result is unknown.',
+            retryable: true,
+            requiresFile: false,
+            placeholderVisible: false,
+          },
+        ]}
+        waitForImages={waitForImages}
+      >
+        <p>Editor</p>
+      </NoteEditorNavigationGuard>
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Wait for save' }));
+    });
+
+    expect(flush).toHaveBeenCalledOnce();
+    expect(waitForImages).toHaveBeenCalledOnce();
+    expect(blockerState.proceed).not.toHaveBeenCalled();
+    expect(screen.getByText(/may have completed/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Stay' })).toBeInTheDocument();
+    view.unmount();
+  });
+
   it('requires explicit confirmation before discarding failed attachment entries', () => {
     blockerState.status = 'blocked';
     const discardDraft = vi.fn();

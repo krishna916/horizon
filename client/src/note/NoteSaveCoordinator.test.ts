@@ -95,10 +95,12 @@ describe('NoteSaveCoordinator', () => {
     const fileId = '550e8400-e29b-41d4-a716-446655440000';
     const candidate = imageDocument(fileId);
     const owner = imageMutationOwner(7, fileId);
+    const get = vi.fn();
+    const update = vi.fn();
     const coordinator = new NoteSaveCoordinator({
       initialDraft: initial,
       initialNote: detail(7, 2, initial),
-      transport: { create: vi.fn(), update: vi.fn(), get: vi.fn() },
+      transport: { create: vi.fn(), update, get },
       onChange: vi.fn(),
     });
 
@@ -123,8 +125,12 @@ describe('NoteSaveCoordinator', () => {
       phase: 'conflict',
       persisted: { id: 7, version: 5 },
       draft: { title: 'Existing', content: candidate },
+      imageMutationConflictNeedsServer: true,
       imageMutationBusy: false,
     });
+    await coordinator.resolveConflict('keep-local');
+    expect(get).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
     coordinator.dispose();
   });
 

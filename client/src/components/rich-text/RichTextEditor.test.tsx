@@ -9,6 +9,30 @@ const initialDocument: RichTextDocument = {
 };
 
 describe('RichTextEditor', () => {
+  it('does not report content changes when editability changes', async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Task description" />
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText('Task description editor')).toBeInTheDocument()
+    );
+
+    rerender(
+      <RichTextEditor
+        value={initialDocument}
+        onChange={onChange}
+        ariaLabel="Task description"
+        disabled
+      />
+    );
+    rerender(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Task description" />
+    );
+
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('keeps the selection when equivalent parent content changes only key order', async () => {
     const onChange = vi.fn();
     const stored = {
@@ -131,7 +155,14 @@ describe('RichTextEditor', () => {
         externalReplacementKey={1}
       />
     );
-    await waitFor(() => expect(editor).toHaveTextContent('Server version'));
+    await waitFor(() =>
+      expect(screen.getByLabelText('Note content editor')).toHaveTextContent('Server version')
+    );
+    const replacedEditor = screen.getByLabelText('Note content editor');
+    fireEvent.keyDown(replacedEditor, { key: 'z', ctrlKey: true });
+    expect(replacedEditor).toHaveTextContent('Server version');
+    expect(replacedEditor).not.toHaveTextContent('Local edits');
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('toggles marks and block formatting and emits JSON documents', async () => {

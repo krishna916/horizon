@@ -57,7 +57,10 @@ export function NoteImagesSection({
           <li key={entry.id} className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">{entry.filename}</p>
-              <p className="text-xs text-muted-foreground" aria-live="polite">
+              <p
+                className="text-xs text-muted-foreground"
+                aria-live={entry.placeholderVisible ? 'off' : 'polite'}
+              >
                 {phaseLabel(entry.phase)}
                 {entry.phase === 'transferring' ? ` · ${entry.progress}%` : ''}
               </p>
@@ -103,7 +106,8 @@ export function NoteImagesSection({
                   />
                 </label>
               )}
-              {entry.retryable &&
+              {!entry.placeholderVisible &&
+                entry.retryable &&
                 (entry.phase === 'failed' || entry.phase === 'outcome-unknown') && (
                   <button
                     type="button"
@@ -114,16 +118,18 @@ export function NoteImagesSection({
                     Retry
                   </button>
                 )}
-              {entry.phase !== 'outcome-unknown' && entry.phase !== 'finalizing' && (
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => onCancel(entry.id)}
-                  className="text-muted-foreground underline disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-              )}
+              {!entry.placeholderVisible &&
+                entry.phase !== 'outcome-unknown' &&
+                entry.phase !== 'finalizing' && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onCancel(entry.id)}
+                    className="text-muted-foreground underline disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                )}
             </div>
           </li>
         ))}

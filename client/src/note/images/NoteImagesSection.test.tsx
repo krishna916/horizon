@@ -14,6 +14,7 @@ function entry(overrides: Partial<NoteImageEntry> = {}): NoteImageEntry {
     error: null,
     retryable: false,
     requiresFile: false,
+    placeholderVisible: false,
     ...overrides,
   };
 }
@@ -114,6 +115,15 @@ describe('NoteImagesSection', () => {
     expect(screen.getAllByRole('button', { name: 'Cancel' })).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(actions.onCancel).toHaveBeenCalledWith('failed');
+  });
+
+  it('keeps recovery actions on the mapped placeholder when it is still in the editor', () => {
+    renderSection([entry({ phase: 'failed', retryable: true, placeholderVisible: true })]);
+
+    const region = screen.getByRole('region', { name: 'Inline image uploads' });
+    expect(region.querySelector('p[aria-live="off"]')).toHaveTextContent('Upload failed');
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
   });
 
   it('disables available actions when the save lane is locked', () => {

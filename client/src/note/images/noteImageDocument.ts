@@ -14,6 +14,49 @@ export {
 };
 export type { RichTextDocument };
 
+/** Matches a committed Note document against editor JSON with one generated empty tail paragraph. */
+export function noteImageEditorDocumentMatches(
+  editorDocument: RichTextDocument | null,
+  committedDocument: RichTextDocument | null
+): boolean {
+  if (noteRichTextDocumentsEqual(editorDocument, committedDocument)) return true;
+  if (
+    editorDocument === null ||
+    editorDocument.type !== 'doc' ||
+    !Array.isArray(editorDocument.content) ||
+    editorDocument.content.length === 0
+  ) {
+    return false;
+  }
+
+  const trailingNode: unknown = editorDocument.content.at(-1);
+  if (!isEmptyTrailingParagraph(trailingNode)) return false;
+
+  return noteRichTextDocumentsEqual(
+    { ...editorDocument, content: editorDocument.content.slice(0, -1) } as RichTextDocument,
+    committedDocument
+  );
+}
+
+function isEmptyTrailingParagraph(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const node = value as Record<string, unknown>;
+  if (
+    node.type !== 'paragraph' ||
+    (node.content !== undefined && (!Array.isArray(node.content) || node.content.length > 0)) ||
+    Object.keys(node).some((key) => !['type', 'content', 'attrs'].includes(key))
+  ) {
+    return false;
+  }
+  return (
+    node.attrs === undefined ||
+    (typeof node.attrs === 'object' &&
+      node.attrs !== null &&
+      !Array.isArray(node.attrs) &&
+      Object.keys(node.attrs).length === 0)
+  );
+}
+
 /** Counts image nodes in a valid Note document without consulting File state. */
 export function imageReferenceCounts(
   document: RichTextDocument | null

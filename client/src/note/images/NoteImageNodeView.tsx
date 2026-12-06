@@ -25,8 +25,9 @@ export function NoteImageNodeView({
     () => ({
       ownerId: resourceContext?.ownerId ?? null,
       noteId: resourceContext?.noteId ?? null,
+      resources: resourceContext?.resources ?? null,
     }),
-    [resourceContext?.noteId, resourceContext?.ownerId]
+    [resourceContext?.noteId, resourceContext?.ownerId, resourceContext?.resources]
   );
   const subscribe = useCallback(
     (listener: () => void) =>
@@ -44,16 +45,19 @@ export function NoteImageNodeView({
     ref: setImageElement,
     snapshot,
     retry,
+    reportDecodeFailure,
   } = useNoteImageResource({
     ownerId: imageContext.ownerId,
     noteId,
     fileId,
     variant: 'original',
+    resources: imageContext.resources,
     enabled: fileId.length > 0,
   });
   const [descriptionDraft, setDescriptionDraft] = useState({ base: alt, value: alt });
   const [error, setError] = useState<string | null>(null);
   const description = descriptionDraft.base === alt ? descriptionDraft.value : alt;
+  const accessibleDescription = description || snapshot.filename || 'Inline image';
 
   function saveDescription() {
     if (description.length > 512 || hasControlCharacters(description)) {
@@ -71,21 +75,22 @@ export function NoteImageNodeView({
       data-note-image="true"
       className="my-4 flex max-w-full flex-col gap-2 rounded-md border border-border p-3"
       role="group"
-      aria-label={alt || 'Inline image'}
+      aria-label={accessibleDescription}
     >
       <div className="grid min-h-32 max-w-full place-items-center overflow-hidden rounded border border-border bg-muted/30 text-sm text-muted-foreground">
         {snapshot.status === 'ready' && snapshot.url ? (
           <img
             src={snapshot.url}
-            alt={alt}
-            aria-label={alt || 'Inline image'}
+            alt={accessibleDescription}
+            aria-label={accessibleDescription}
+            onError={reportDecodeFailure}
             className="max-h-[480px] max-w-full object-contain"
           />
         ) : snapshot.status === 'unavailable' ? (
           <div
             className="grid justify-items-center gap-2 p-3"
             role="img"
-            aria-label={alt || 'Inline image'}
+            aria-label={accessibleDescription}
           >
             <span>This image is unavailable.</span>
             <button
@@ -138,7 +143,11 @@ export function NoteImageNodeView({
           </details>
           <button
             type="button"
-            aria-label={`Remove inline image${alt ? `: ${alt}` : ''}`}
+            aria-label={
+              description || snapshot.filename
+                ? `Remove inline image: ${accessibleDescription}`
+                : 'Remove inline image'
+            }
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.preventDefault();

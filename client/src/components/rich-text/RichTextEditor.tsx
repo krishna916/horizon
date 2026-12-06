@@ -1,5 +1,6 @@
 import { EditorContent, useEditor } from '@tiptap/react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { history } from '@tiptap/pm/history';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ReactNode } from 'react';
 import { RichTextToolbar } from './RichTextToolbar';
 import {
@@ -23,6 +24,8 @@ import type {
   NoteImageResourceContextSource,
 } from '@/note/images/noteImageExtension';
 import { NoteImageRemovalDialog } from '@/note/images/NoteImageRemovalDialog';
+import type { NoteImageMutationOutcome } from '@/note/images/NoteImageCoordinator';
+import { getFormatForFilename } from '@/note/attachments/attachmentPolicy';
 
 interface RichTextEditorProps {
   readonly value: RichTextDocument | null;
@@ -36,7 +39,7 @@ interface RichTextEditorProps {
     readonly onConfirmRemoval?: (
       candidate: NoteImageRemovalCandidate,
       adapter: ReturnType<typeof createNoteImageEditorAdapter>
-    ) => Promise<RichTextDocument | null | undefined>;
+    ) => Promise<NoteImageMutationOutcome>;
   };
 }
 
@@ -54,6 +57,7 @@ function createNoteImagesContextBridge(initial: NoteImagesContext): NoteImagesCo
   let resourceContext: NoteImageResourceContext = {
     ownerId: initial?.ownerId ?? null,
     noteId: initial?.noteId ?? null,
+    resources: initial?.resources ?? null,
   };
   const listeners = new Set<() => void>();
   return {
@@ -70,10 +74,12 @@ function createNoteImagesContextBridge(initial: NoteImagesContext): NoteImagesCo
       const nextResourceContext = {
         ownerId: nextContext?.ownerId ?? null,
         noteId: nextContext?.noteId ?? null,
+        resources: nextContext?.resources ?? null,
       };
       if (
         resourceContext.ownerId !== nextResourceContext.ownerId ||
-        resourceContext.noteId !== nextResourceContext.noteId
+        resourceContext.noteId !== nextResourceContext.noteId ||
+        resourceContext.resources !== nextResourceContext.resources
       ) {
         resourceContext = nextResourceContext;
         for (const listener of listeners) listener();
@@ -98,10 +104,23 @@ export function RichTextEditor({
   const [removalBusy, setRemovalBusy] = useState(false);
   const [removalError, setRemovalError] = useState<string | null>(null);
   const [removalIsStale, setRemovalIsStale] = useState(false);
+  const [unresolvedRemoval, setUnresolvedRemoval] = useState<{
+    candidate: NoteImageRemovalCandidate;
+    message: string;
+  } | null>(null);
+  const [imageSelectionError, setImageSelectionError] = useState<string | null>(null);
+  const [clipboardCutError, setClipboardCutError] = useState<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const unresolvedRemovalStatus = useRef<HTMLDivElement>(null);
+  const retryUnknownRemovalButton = useRef<HTMLButtonElement>(null);
   const onChangeRef = useRef(onChange);
   const lastEmittedDocument = useRef<string | null>(null);
   const replacementKey = useRef(externalReplacementKey);
+  useEffect(() => {
+    if (!unresolvedRemoval) return;
+    if (removalBusy) unresolvedRemovalStatus.current?.focus();
+    else retryUnknownRemovalButton.current?.focus();
+  }, [removalBusy, unresolvedRemoval]);
   useLayoutEffect(() => {
     noteImagesBridge.update(noteImages, noteImagesEnabled);
   }, [noteImages, noteImagesBridge, noteImagesEnabled]);
@@ -112,7 +131,26 @@ export function RichTextEditor({
       extensions: getRichTextExtensions({
         noteImages: {
           mechanics,
-          getContext: () => noteImagesBridge.get() ?? { ownerId: null, noteId: null },
+          getContext: () => {
+            const context = noteImagesBridge.get();
+            return {
+              ...(context ?? {}),
+              ownerId: context?.ownerId ?? null,
+              noteId: context?.noteId ?? null,
+              onClipboardCutBlocked: () => {
+                setClipboardCutError(
+                  'Inline images cannot be cut to the clipboard yet. Use Delete and confirm image removal.'
+                );
+                context?.onClipboardCutBlocked?.();
+              },
+              onUnsupportedImageFiles: () => {
+                setImageSelectionError(
+                  'Choose a JPEG, PNG, WebP, or GIF image. Unsupported selections were skipped.'
+                );
+                context?.onUnsupportedImageFiles?.();
+              },
+            };
+          },
           resourceContextSource: noteImagesBridge,
         },
       }),
@@ -139,27 +177,39 @@ export function RichTextEditor({
         : normalizeRichTextDocument(document);
       lastEmittedDocument.current = JSON.stringify(next);
       onChangeRef.current(next);
+      setClipboardCutError(null);
+      if (noteImagesBridge.isEnabled()) noteImagesBridge.get()?.onEditorDocumentChanged?.();
     },
   });
+  const focusEditor = useCallback(() => editor?.commands.focus(), [editor]);
 
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
 
   useEffect(() => {
-    editor?.setEditable(!disabled);
+    editor?.setEditable(!disabled, false);
   }, [disabled, editor]);
 
   useEffect(() => {
     if (!editor) return;
     if (externalReplacementKey !== undefined) {
       if (replacementKey.current === externalReplacementKey) return;
-      replacementKey.current = externalReplacementKey;
       const replacement = documentForMode(value, noteImagesEnabled);
       if (JSON.stringify(editor.getJSON()) !== JSON.stringify(replacement)) {
         lastEmittedDocument.current = null;
-        editor.commands.setContent(replacement, { emitUpdate: false });
+        if (noteImagesEnabled && editorConfiguration.mechanics) {
+          const adapter = createNoteImageEditorAdapter(editor, editorConfiguration.mechanics);
+          if (adapter.applyAuthoritativeDocument(replacement, adapter.getDocument()) !== 'applied')
+            return;
+          noteImagesBridge.get()?.onEditorDocumentChanged?.();
+        } else {
+          editor.commands.setContent(replacement, { emitUpdate: false });
+          editor.unregisterPlugin('history');
+          editor.registerPlugin(history());
+        }
       }
+      replacementKey.current = externalReplacementKey;
       return;
     }
     const nextDocument = documentForMode(value, noteImagesEnabled);
@@ -169,35 +219,74 @@ export function RichTextEditor({
       return;
     }
     if (JSON.stringify(editor.getJSON()) !== serialized) {
-      editor.commands.setContent(nextDocument, { emitUpdate: false });
+      if (noteImagesEnabled && editorConfiguration.mechanics) {
+        const adapter = createNoteImageEditorAdapter(editor, editorConfiguration.mechanics);
+        if (adapter.applyAuthoritativeDocument(nextDocument, adapter.getDocument()) !== 'applied')
+          return;
+        noteImagesBridge.get()?.onEditorDocumentChanged?.();
+      } else {
+        editor.commands.setContent(nextDocument, { emitUpdate: false });
+      }
     }
-  }, [editor, externalReplacementKey, noteImagesEnabled, value]);
+  }, [
+    editor,
+    editorConfiguration.mechanics,
+    externalReplacementKey,
+    noteImagesBridge,
+    noteImagesEnabled,
+    value,
+  ]);
 
   async function confirmImageRemoval() {
     const candidate = removalCandidate;
+    if (!candidate) return;
+    await runImageRemoval(candidate, true);
+  }
+
+  async function retryUnknownImageRemoval() {
+    if (!unresolvedRemoval) return;
+    await runImageRemoval(unresolvedRemoval.candidate, false);
+  }
+
+  async function runImageRemoval(candidate: NoteImageRemovalCandidate, inDialog: boolean) {
     const callback = noteImagesBridge.get()?.onConfirmRemoval;
     const mechanics = editorConfiguration.mechanics;
-    if (!candidate || !callback || !mechanics) return;
+    if (!callback || !mechanics) return;
     setRemovalBusy(true);
     setRemovalError(null);
     try {
       const adapter = createNoteImageEditorAdapter(editor!, mechanics);
-      const committedDocument = await callback(candidate, adapter);
-      if (committedDocument === undefined) return;
-      const result = mechanics.applyConfirmedDocument(editor!, candidate, committedDocument);
-      if (result === 'applied') {
+      const outcome = await callback(candidate, adapter);
+      if (outcome.kind === 'committed') {
         setRemovalCandidate(null);
+        setUnresolvedRemoval(null);
         setRemovalIsStale(false);
-      } else if (result === 'stale') {
+      } else if (outcome.kind === 'stale') {
+        if (!inDialog) setRemovalCandidate(candidate);
+        setUnresolvedRemoval(null);
         setRemovalIsStale(true);
         setRemovalError(
-          'No image was removed. Review the current note and select the image again.'
+          'No image was removed. Review the current Note and select the image again.'
+        );
+      } else if (outcome.kind === 'outcome-unknown') {
+        setRemovalCandidate(null);
+        setRemovalIsStale(false);
+        setUnresolvedRemoval({ candidate, message: outcome.message });
+      } else if (outcome.kind === 'conflict') {
+        setRemovalCandidate(null);
+        setUnresolvedRemoval(null);
+        setRemovalIsStale(false);
+        setRemovalError(
+          'The Note changed during image removal. Load the current Note before continuing.'
         );
       } else {
-        setRemovalError('The server response did not match the confirmed image change.');
+        setRemovalCandidate(candidate);
+        setUnresolvedRemoval(null);
+        setRemovalIsStale(false);
+        setRemovalError(outcome.message);
       }
     } catch {
-      setRemovalError('The image change was not saved. Your note content is unchanged.');
+      setRemovalError('The image change was not saved. Your Note content is unchanged.');
     } finally {
       setRemovalBusy(false);
     }
@@ -208,6 +297,7 @@ export function RichTextEditor({
     setRemovalCandidate(null);
     setRemovalError(null);
     setRemovalIsStale(false);
+    setUnresolvedRemoval(null);
   }
 
   function chooseImageFiles() {
@@ -215,9 +305,16 @@ export function RichTextEditor({
   }
 
   function handleImageFilesSelected(event: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.currentTarget.files ?? []).filter((file) =>
-      file.type.startsWith('image/')
+    const selectedFiles = Array.from(event.currentTarget.files ?? []);
+    const files = selectedFiles.filter((file) =>
+      ['JPEG', 'PNG', 'WEBP', 'GIF'].includes(getFormatForFilename(file.name) ?? '')
     );
+    setImageSelectionError(
+      files.length < selectedFiles.length
+        ? 'Choose a JPEG, PNG, WebP, or GIF image. Unsupported selections were skipped.'
+        : null
+    );
+    setClipboardCutError(null);
     const context = noteImagesBridge.get();
     const mechanics = editorConfiguration.mechanics;
     const position = editor?.state.selection.from ?? 0;
@@ -259,9 +356,45 @@ export function RichTextEditor({
         error={removalError}
         stale={removalIsStale}
         canConfirm={noteImages?.onConfirmRemoval !== undefined}
+        canCancel={!unresolvedRemoval}
+        onDismissFocus={focusEditor}
         onConfirm={() => void confirmImageRemoval()}
         onCancel={cancelImageRemoval}
       />
+      {unresolvedRemoval && (
+        <div
+          ref={unresolvedRemovalStatus}
+          className="mt-3 flex flex-wrap items-center gap-2 text-sm"
+          role="alert"
+          tabIndex={-1}
+        >
+          <span>{unresolvedRemoval.message}</span>
+          <button
+            ref={retryUnknownRemovalButton}
+            type="button"
+            disabled={removalBusy}
+            onClick={() => void retryUnknownImageRemoval()}
+            className="rounded-md border border-border px-2 py-1 text-foreground disabled:opacity-50"
+          >
+            Retry image removal
+          </button>
+        </div>
+      )}
+      {removalError && !removalCandidate && !unresolvedRemoval && (
+        <p className="mt-3 text-sm text-destructive" role="alert">
+          {removalError}
+        </p>
+      )}
+      {imageSelectionError && (
+        <p className="mt-2 text-sm text-destructive" role="alert">
+          {imageSelectionError}
+        </p>
+      )}
+      {clipboardCutError && (
+        <p className="mt-2 text-sm text-muted-foreground" role="status">
+          {clipboardCutError}
+        </p>
+      )}
     </div>
   );
 }

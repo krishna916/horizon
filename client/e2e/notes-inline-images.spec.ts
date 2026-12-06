@@ -5,12 +5,28 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 
 const noteId = 79;
 const fileId = 'b7f95247-ae43-4826-961e-25b6a35b8c73';
+const secondaryFileIds = [
+  'c4e5c7af-822e-4e89-9d16-dacfc2711324',
+  '1649f801-828f-4f10-8a65-b4c026f73434',
+  '7c26ae01-00b8-47b1-95da-b9b0fa207a85',
+  '2a3c93f0-a433-431a-9ef0-3177c90134b1',
+  '6d265340-3507-48cc-a11e-27fab41cf764',
+];
+const attachmentFileId = '5049a506-2708-4b6b-9f83-5bc169e3a8d6';
 const tag = { id: 79, name: 'Research' };
 const time = '2026-12-05T12:00:00Z';
 const thumbnailPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1sAAAAASUVORK5CYII=',
   'base64'
 );
+
+function mockTags(selections: unknown) {
+  if (!Array.isArray(selections)) return [];
+  return selections.flatMap((selection: unknown) => {
+    if (typeof selection !== 'object' || selection === null || !('id' in selection)) return [];
+    return selection.id === tag.id ? [tag] : [];
+  });
+}
 
 type RichNode = {
   type: string;
@@ -86,32 +102,279 @@ async function pasteImageReference(
   }, reference);
 }
 
+async function dispatchImageClipboardEvent(page: Page, eventType: 'copy' | 'cut') {
+  const editor = page.locator('.tiptap').last();
+  await editor.click();
+  await page.keyboard.press('Control+A');
+  await editor.evaluate(
+    (element, { clipboardType, type }) => {
+      delete element.dataset.internalImageReference;
+      delete element.dataset.clipboardPrevented;
+      element.addEventListener(
+        type,
+        (event) => {
+          const clipboard = (event as ClipboardEvent).clipboardData;
+          element.dataset.internalImageReference = clipboard?.getData(clipboardType) ?? '';
+          element.dataset.clipboardPrevented = String(event.defaultPrevented);
+        },
+        { once: true }
+      );
+    },
+    { clipboardType: 'application/x-horizon-note-image+json', type: eventType }
+  );
+  await page.keyboard.press(eventType === 'copy' ? 'Control+C' : 'Control+X');
+  return editor.evaluate((element) => ({
+    prevented: element.dataset.clipboardPrevented === 'true',
+    internalReference: element.dataset.internalImageReference ?? '',
+    imageCount: element.querySelectorAll('[data-note-image]').length,
+  }));
+}
+
+async function pasteCopiedImageReference(
+  page: Page,
+  serializedReference: string
+): Promise<boolean> {
+  return page.evaluate((reference) => {
+    const editor = document.querySelector('.tiptap');
+    if (!editor) throw new Error('The rich text editor is missing.');
+    const data = new DataTransfer();
+    data.setData('application/x-horizon-note-image+json', reference);
+    data.setData('text/plain', 'Copied image');
+    const event = new ClipboardEvent('paste', {
+      clipboardData: data,
+      bubbles: true,
+      cancelable: true,
+    });
+    editor.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, serializedReference);
+}
+
+async function pasteImageBytesWithText(page: Page, imageBytes: Buffer): Promise<boolean> {
+  return page.evaluate(
+    (bytes) => {
+      const editor = document.querySelector('.tiptap');
+      if (!editor) throw new Error('The rich text editor is missing.');
+      const data = new DataTransfer();
+      data.items.add(
+        new File([new Uint8Array(bytes)], 'clipboard-proof.webp', { type: 'image/webp' })
+      );
+      data.setData('text/plain', 'Clipboard caption');
+      const event = new ClipboardEvent('paste', {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      });
+      editor.dispatchEvent(event);
+      return event.defaultPrevented;
+    },
+    [...imageBytes]
+  );
+}
+
+async function dropImageBytes(
+  page: Page,
+  imageBytes: Buffer
+): Promise<{
+  defaultPrevented: boolean;
+  fileCount: number;
+  itemCount: number;
+  types: string[];
+  placeholderCount: number;
+}> {
+  return page.evaluate(
+    (bytes) => {
+      const editor = document.querySelector('.tiptap');
+      if (!editor) throw new Error('The rich text editor is missing.');
+      const data = new DataTransfer();
+      data.items.add(
+        new File([new Uint8Array(bytes)], 'dropped-proof.webp', { type: 'image/webp' })
+      );
+      const target = Array.from(editor.querySelectorAll('p')).at(-1);
+      if (!target) throw new Error('The rich text editor has no drop target paragraph.');
+      const rect = target.getBoundingClientRect();
+      const event = new DragEvent('drop', {
+        dataTransfer: data,
+        clientX: Math.round(rect.left + Math.min(8, rect.width / 2)),
+        clientY: Math.round(rect.top + rect.height / 2),
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      return {
+        defaultPrevented: event.defaultPrevented,
+        fileCount: data.files.length,
+        itemCount: data.items.length,
+        types: Array.from(data.types),
+        placeholderCount: editor.querySelectorAll('[data-note-image-placeholder]').length,
+      };
+    },
+    [...imageBytes]
+  );
+}
+
+async function createNoteWithImage(
+  page: Page,
+  imageBytes: Buffer,
+  filename = 'browser-proof.webp'
+) {
+  const api = await installImageApi(page, imageBytes);
+  const host = nonLoopbackIPv4();
+  const e2ePort = process.env.PLAYWRIGHT_PORT ?? '5174';
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`http://${host}:${e2ePort}/notes/new`);
+  const editor = page.getByLabel('Note content editor');
+  await editor.click();
+  await page.keyboard.type('Browser recovery note');
+  await page.getByRole('button', { name: 'Insert image' }).click();
+  await page.getByLabel('Choose inline images').setInputFiles({
+    name: filename,
+    mimeType: 'image/webp',
+    buffer: imageBytes,
+  });
+  await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+  await expect(page.locator('[data-note-image]')).toHaveCount(1);
+  await expect.poll(() => api.finalizeBodies.length).toBe(1);
+  expect(api.patchBodies).toHaveLength(0);
+  return api;
+}
+
+async function createSavedTextNote(page: Page, imageBytes: Buffer) {
+  const api = await installImageApi(page, imageBytes);
+  const host = nonLoopbackIPv4();
+  const e2ePort = process.env.PLAYWRIGHT_PORT ?? '5174';
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`http://${host}:${e2ePort}/notes/new`);
+  await page.getByRole('textbox', { name: 'Note title' }).fill('Image resource proof');
+  await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+  return api;
+}
+
+async function expireSessionDuringImageCommit(
+  page: Page,
+  api: Awaited<ReturnType<typeof installImageApi>>,
+  imageBytes: Buffer,
+  width: number
+) {
+  const host = nonLoopbackIPv4();
+  const e2ePort = process.env.PLAYWRIGHT_PORT ?? '5174';
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto(`http://${host}:${e2ePort}/notes/new`);
+  const editor = page.getByLabel('Note content editor');
+  await editor.click();
+  await page.keyboard.type('Recover my verified image');
+  await page.getByRole('button', { name: 'Insert image' }).click();
+  api.expireNextFinalize();
+  await page.getByLabel('Choose inline images').setInputFiles({
+    name: 'recover-after-expiry.webp',
+    mimeType: 'image/webp',
+    buffer: imageBytes,
+  });
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+}
+
+async function signInAndOpenNotes(page: Page, userId: number) {
+  await page.getByLabel('Email address').fill(`inline-images-${userId}@example.test`);
+  await page.getByLabel('Password', { exact: true }).fill('inline-images-test-password');
+  await page.getByRole('button', { name: 'Sign In' }).click();
+  await page.getByRole('link', { name: 'Notes', exact: true }).click();
+}
+
 async function installImageApi(page: Page, imageBytes: Buffer) {
   const createBodies: Array<Record<string, unknown>> = [];
   const prepareBodies: Array<Record<string, unknown>> = [];
   const transferBodies: Buffer[] = [];
   const finalizeBodies: Array<Record<string, unknown>> = [];
+  const finalizeRequests: Array<{
+    key: string;
+    expectedVersion: string;
+    content: NoteDetail['content'];
+  }> = [];
   const patchBodies: Array<Record<string, unknown>> = [];
   const removalBodies: Array<Record<string, unknown>> = [];
+  const removalStatuses: number[] = [];
   const thumbnailReads: string[] = [];
   const originalReads: string[] = [];
+  const noteReads: NoteDetail[] = [];
+  const imageFileByName = new Map<string, string>();
+  const failTransferFileNames = new Set<string>();
+  const imageLifecycle = new Map<string, 'PREPARED' | 'VERIFIED' | 'CLAIMED'>();
+  let nextImageFileId = 0;
+  const attachmentBodies: Array<Record<string, unknown>> = [];
+  const attachmentTransferBodies: Buffer[] = [];
+  const attachmentFiles: Array<Record<string, unknown>> = [];
+  const removalRequests: Array<{
+    key: string;
+    expectedVersion: string;
+    content: NoteDetail['content'];
+  }> = [];
   let currentNote: NoteDetail | null = null;
-  let lifecycle: 'PREPARED' | 'VERIFIED' | 'CLAIMED' = 'PREPARED';
+  let trashedNote: NoteDetail | null = null;
   let failTransferOnce = false;
+  let failFinalizeResponseOnce = false;
+  let failRemovalAs: 'reject' | 'conflict' | 'unknown' | null = null;
+  let uncertainRemovalCommitted = false;
+  let currentUserId = 79;
+  let noteOwnerId: number | null = null;
+  let userVerificationCount = 0;
+  let sessionExpired = false;
+  let expireNextFinalize = false;
+  let invalidOriginalReads = 0;
+  const finalizeReceipts = new Map<
+    string,
+    {
+      readonly content: string;
+      readonly expectedVersion: string;
+      readonly committedVersion: number;
+    }
+  >();
+  const removalReceipts = new Map<
+    string,
+    {
+      readonly content: string;
+      readonly expectedVersion: string;
+      readonly committedVersion: number;
+    }
+  >();
   let holdCreate = false;
   let resolveCreateEntered: (() => void) | null = null;
   let releaseCreateResponse: (() => void) | null = null;
   const createEntered = new Promise<void>((resolve) => {
     resolveCreateEntered = resolve;
   });
+  let holdImageTransfer = false;
+  let resolveImageTransferEntered: (() => void) | null = null;
+  let releaseImageTransferResponse: (() => void) | null = null;
+  const imageTransferEntered = new Promise<void>((resolve) => {
+    resolveImageTransferEntered = resolve;
+  });
 
-  await page.route('**/api/v1/users/me', (route) =>
-    route.fulfill({
+  await page.route('**/api/v1/auth/login', async (route: Route) => {
+    sessionExpired = false;
+    await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ id: 79, email: 'inline-images@example.test' }),
-    })
-  );
+      body: JSON.stringify({
+        id: currentUserId,
+        email: `inline-images-${currentUserId}@example.test`,
+      }),
+    });
+  });
+  await page.route('**/api/v1/users/me', (route) => {
+    userVerificationCount += 1;
+    if (sessionExpired) {
+      return route.fulfill({ status: 401, contentType: 'application/problem+json', body: '{}' });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        id: currentUserId,
+        email: `inline-images-${currentUserId}@example.test`,
+      }),
+    });
+  });
   await page.route('**/api/v1/tags/suggestions**', (route) =>
     route.fulfill({
       status: 200,
@@ -147,7 +410,117 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ items: [] }),
+        body: JSON.stringify({ items: attachmentFiles }),
+      });
+      return;
+    }
+    if (path === `/api/v1/notes/${noteId}/files/prepare` && method === 'POST') {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      attachmentBodies.push(body);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          fileId: attachmentFileId,
+          lifecycle: 'PREPARED',
+          expiresAt: '2026-12-05T13:00:00Z',
+          attachedAt: null,
+          removedAt: null,
+        }),
+      });
+      return;
+    }
+    if (path === `/api/v1/notes/${noteId}/files/${attachmentFileId}/content` && method === 'PUT') {
+      attachmentTransferBodies.push(await request.postDataBuffer());
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          disposition: 'VERIFIED',
+          upload: {
+            fileId: attachmentFileId,
+            lifecycle: 'VERIFIED',
+            expiresAt: '2026-12-05T13:00:00Z',
+            attachedAt: null,
+            removedAt: null,
+          },
+        }),
+      });
+      return;
+    }
+    if (path === `/api/v1/notes/${noteId}/files/${attachmentFileId}/upload` && method === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          fileId: attachmentFileId,
+          lifecycle: 'VERIFIED',
+          expiresAt: '2026-12-05T13:00:00Z',
+          attachedAt: null,
+          removedAt: null,
+        }),
+      });
+      return;
+    }
+    if (
+      path === `/api/v1/notes/${noteId}/files/${attachmentFileId}/finalize` &&
+      method === 'POST' &&
+      currentNote
+    ) {
+      attachmentFiles.push({
+        fileId: attachmentFileId,
+        originalFilename: String(attachmentBodies[0]?.originalFilename ?? 'attachment.pdf'),
+        format: 'PDF',
+        sizeBytes: Number(attachmentBodies[0]?.expectedSize ?? 1),
+        attachedAt: time,
+      });
+      currentNote.attachmentCount = attachmentFiles.length;
+      currentNote.version += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(currentNote),
+      });
+      return;
+    }
+    if (path === `/api/v1/notes/${noteId}/archive` && method === 'POST' && currentNote) {
+      currentNote.archivedAt = time;
+      currentNote.version += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(currentNote),
+      });
+      return;
+    }
+    if (path === `/api/v1/notes/${noteId}/restore` && method === 'POST' && currentNote) {
+      currentNote.archivedAt = null;
+      currentNote.version += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(currentNote),
+      });
+      return;
+    }
+    if (path === `/api/v1/notes/${noteId}` && method === 'DELETE' && currentNote) {
+      const version = currentNote.version + 1;
+      trashedNote = { ...currentNote, version };
+      currentNote = null;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: noteId, version }),
+      });
+      return;
+    }
+    if (path === `/api/v1/notes/${noteId}/restore-deleted` && method === 'POST' && trashedNote) {
+      currentNote = { ...trashedNote, version: trashedNote.version + 1 };
+      trashedNote = null;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(currentNote),
       });
       return;
     }
@@ -165,7 +538,7 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
         id: noteId,
         title: typeof body.title === 'string' ? body.title : null,
         content: (body.content as NoteDetail['content']) ?? null,
-        tags: [tag],
+        tags: mockTags(body.tags),
         attachmentCount: 0,
         imageCount: countImages(body.content),
         version: body.creationIntent === 'FILE_FIRST' ? 0 : 1,
@@ -174,6 +547,7 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
         createdAt: time,
         updatedAt: time,
       };
+      noteOwnerId = currentUserId;
       await route.fulfill({
         status: 201,
         contentType: 'application/json',
@@ -182,7 +556,10 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       return;
     }
     if (path === '/api/v1/notes' && method === 'GET') {
-      const items = currentNote ? [{ ...currentNote, preview: currentNote.content }] : [];
+      const items =
+        currentNote && noteOwnerId === currentUserId
+          ? [{ ...currentNote, preview: currentNote.content }]
+          : [];
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -196,7 +573,12 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       });
       return;
     }
-    if (path === `/api/v1/notes/${noteId}` && method === 'GET' && currentNote) {
+    if (path === `/api/v1/notes/${noteId}` && method === 'GET') {
+      if (!currentNote || noteOwnerId !== currentUserId) {
+        await route.fulfill({ status: 404, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
+      noteReads.push(structuredClone(currentNote));
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -207,8 +589,13 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
     if (path === `/api/v1/notes/${noteId}` && method === 'PATCH' && currentNote) {
       const body = request.postDataJSON() as Record<string, unknown>;
       patchBodies.push(body);
+      if (Number(body.expectedVersion) !== currentNote.version) {
+        await route.fulfill({ status: 409, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
       if ('title' in body) currentNote.title = body.title as string | null;
       if ('content' in body) currentNote.content = body.content as NoteDetail['content'];
+      if ('tags' in body) currentNote.tags = mockTags(body.tags);
       currentNote.imageCount = countImages(currentNote.content);
       currentNote.version += 1;
       currentNote.updatedAt = time;
@@ -220,14 +607,21 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       return;
     }
     if (path === `/api/v1/notes/${noteId}/images/prepare` && method === 'POST') {
-      prepareBodies.push(request.postDataJSON() as Record<string, unknown>);
-      lifecycle = 'PREPARED';
+      const body = request.postDataJSON() as Record<string, unknown>;
+      prepareBodies.push(body);
+      const filename = String(body.originalFilename ?? '');
+      const imageId =
+        filename === 'inline-proof.webp'
+          ? fileId
+          : (secondaryFileIds[nextImageFileId++] ?? secondaryFileIds.at(-1)!);
+      imageFileByName.set(filename, imageId);
+      imageLifecycle.set(imageId, 'PREPARED');
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          fileId,
-          lifecycle,
+          fileId: imageId,
+          lifecycle: 'PREPARED',
           expiresAt: '2026-12-05T13:00:00Z',
           attachedAt: null,
           removedAt: null,
@@ -235,9 +629,21 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       });
       return;
     }
-    if (path === `/api/v1/notes/${noteId}/images/${fileId}/content` && method === 'PUT') {
+    const imageContentPath = path.match(
+      new RegExp(`^/api/v1/notes/${noteId}/images/([^/]+)/content$`)
+    );
+    if (imageContentPath && method === 'PUT') {
+      const imageId = imageContentPath[1];
       transferBodies.push(await request.postDataBuffer());
-      if (failTransferOnce) {
+      if (holdImageTransfer) {
+        holdImageTransfer = false;
+        resolveImageTransferEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseImageTransferResponse = resolve;
+        });
+      }
+      const selectedName = [...imageFileByName.entries()].find(([, id]) => id === imageId)?.[0];
+      if (failTransferOnce || (selectedName && failTransferFileNames.delete(selectedName))) {
         failTransferOnce = false;
         await route.fulfill({
           status: 200,
@@ -245,7 +651,7 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
           body: JSON.stringify({
             disposition: 'RETRYABLE_FAILURE',
             upload: {
-              fileId,
+              fileId: imageId,
               lifecycle: 'PREPARED',
               expiresAt: '2026-12-05T13:00:00Z',
               attachedAt: null,
@@ -255,15 +661,15 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
         });
         return;
       }
-      lifecycle = 'VERIFIED';
+      imageLifecycle.set(imageId, 'VERIFIED');
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
           disposition: 'VERIFIED',
           upload: {
-            fileId,
-            lifecycle,
+            fileId: imageId,
+            lifecycle: 'VERIFIED',
             expiresAt: '2026-12-05T13:00:00Z',
             attachedAt: null,
             removedAt: null,
@@ -272,70 +678,171 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       });
       return;
     }
-    if (path === `/api/v1/notes/${noteId}/images/${fileId}/upload` && method === 'GET') {
+    const imageUploadPath = path.match(
+      new RegExp(`^/api/v1/notes/${noteId}/images/([^/]+)/upload$`)
+    );
+    if (imageUploadPath && method === 'GET') {
+      const imageId = imageUploadPath[1];
+      const imageState = imageLifecycle.get(imageId) ?? 'PREPARED';
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          fileId,
-          lifecycle,
+          fileId: imageId,
+          lifecycle: imageState,
           expiresAt: '2026-12-05T13:00:00Z',
-          attachedAt: lifecycle === 'CLAIMED' ? time : null,
+          attachedAt: imageState === 'CLAIMED' ? time : null,
           removedAt: null,
         }),
       });
       return;
     }
-    if (
-      path === `/api/v1/notes/${noteId}/images/${fileId}/finalize` &&
-      method === 'POST' &&
-      currentNote
-    ) {
+    const imageFinalizePath = path.match(
+      new RegExp(`^/api/v1/notes/${noteId}/images/([^/]+)/finalize$`)
+    );
+    if (imageFinalizePath && method === 'POST' && currentNote) {
+      const imageId = imageFinalizePath[1];
       const body = request.postDataJSON() as { content: NoteDetail['content'] };
       finalizeBodies.push(body as Record<string, unknown>);
-      currentNote.content = body.content;
-      currentNote.imageCount = countImages(body.content);
-      currentNote.version += 1;
-      currentNote.updatedAt = time;
-      lifecycle = 'CLAIMED';
+      const key = request.headers()['idempotency-key'] ?? '';
+      const expectedVersion = request.headers()['x-expected-version'] ?? '';
+      const fingerprint = JSON.stringify(body.content);
+      finalizeRequests.push({ key, expectedVersion, content: body.content });
+      if (expireNextFinalize) {
+        expireNextFinalize = false;
+        sessionExpired = true;
+        await route.fulfill({ status: 401, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
+      const previous = finalizeReceipts.get(key);
+      if (previous) {
+        if (previous.content !== fingerprint || previous.expectedVersion !== expectedVersion) {
+          await route.fulfill({ status: 409, contentType: 'application/problem+json', body: '{}' });
+          return;
+        }
+      } else {
+        if (Number(expectedVersion) !== currentNote.version) {
+          await route.fulfill({ status: 409, contentType: 'application/problem+json', body: '{}' });
+          return;
+        }
+        currentNote.content = body.content;
+        currentNote.imageCount = countImages(body.content);
+        currentNote.version += 1;
+        currentNote.updatedAt = time;
+        imageLifecycle.set(imageId, 'CLAIMED');
+        finalizeReceipts.set(key, {
+          content: fingerprint,
+          expectedVersion,
+          committedVersion: currentNote.version,
+        });
+      }
+      const committedVersion = finalizeReceipts.get(key)!.committedVersion;
+      if (failFinalizeResponseOnce) {
+        failFinalizeResponseOnce = false;
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/problem+json',
+          body: JSON.stringify({ detail: 'The response was lost after commit.' }),
+        });
+        return;
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ committedVersion: currentNote.version, note: currentNote }),
+        body: JSON.stringify({ committedVersion, note: currentNote }),
       });
       return;
     }
     if (path === `/api/v1/notes/${noteId}/images/remove` && method === 'POST' && currentNote) {
       const body = request.postDataJSON() as { content: NoteDetail['content'] };
       removalBodies.push(body as Record<string, unknown>);
-      currentNote.content = body.content;
-      currentNote.imageCount = countImages(body.content);
-      currentNote.version += 1;
-      currentNote.updatedAt = time;
+      const key = request.headers()['idempotency-key'] ?? '';
+      const expectedVersion = request.headers()['x-expected-version'] ?? '';
+      removalRequests.push({ key, expectedVersion, content: body.content });
+      const fingerprint = JSON.stringify(body.content);
+      const previous = removalReceipts.get(key);
+      if (
+        previous &&
+        (previous.content !== fingerprint || previous.expectedVersion !== expectedVersion)
+      ) {
+        await route.fulfill({ status: 409, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
+      if (!previous && failRemovalAs === 'reject') {
+        failRemovalAs = null;
+        removalStatuses.push(422);
+        await route.fulfill({ status: 422, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
+      if (!previous && failRemovalAs === 'conflict') {
+        failRemovalAs = null;
+        removalStatuses.push(409);
+        await route.fulfill({ status: 409, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
+      if (!previous && Number(expectedVersion) !== currentNote.version) {
+        removalStatuses.push(409);
+        await route.fulfill({ status: 409, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
+      if (!previous) {
+        currentNote.content = body.content;
+        currentNote.imageCount = countImages(body.content);
+        currentNote.version += 1;
+        currentNote.updatedAt = time;
+        const receipt = {
+          content: fingerprint,
+          expectedVersion,
+          committedVersion: currentNote.version,
+        };
+        removalReceipts.set(key, receipt);
+        if (failRemovalAs === 'unknown') {
+          failRemovalAs = null;
+          uncertainRemovalCommitted = true;
+          removalStatuses.push(503);
+          await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+          return;
+        }
+      }
+      const committedVersion = removalReceipts.get(key)!.committedVersion;
+      removalStatuses.push(200);
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ committedVersion: currentNote.version, note: currentNote }),
+        body: JSON.stringify({ committedVersion, note: currentNote }),
       });
       return;
     }
-    if (path === `/api/v1/notes/${noteId}/images/${fileId}/content` && method === 'GET') {
-      originalReads.push(fileId);
+    const imageReadPath = path.match(
+      new RegExp(`^/api/v1/notes/${noteId}/images/([^/]+)/(content|thumbnail)$`)
+    );
+    if (
+      imageReadPath &&
+      method === 'GET' &&
+      currentNote &&
+      imageNodes(currentNote.content).some((node) => node.attrs?.fileId === imageReadPath[1])
+    ) {
+      const imageId = imageReadPath[1];
+      const variant = imageReadPath[2];
+      if (variant === 'content') originalReads.push(imageId);
+      else thumbnailReads.push(imageId);
+      const isInvalidOriginal = variant === 'content' && invalidOriginalReads > 0;
+      if (isInvalidOriginal) invalidOriginalReads -= 1;
       await route.fulfill({
         status: 200,
-        contentType: 'image/webp',
-        headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' },
-        body: imageBytes,
-      });
-      return;
-    }
-    if (path === `/api/v1/notes/${noteId}/images/${fileId}/thumbnail` && method === 'GET') {
-      thumbnailReads.push(fileId);
-      await route.fulfill({
-        status: 200,
-        contentType: 'image/png',
-        headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' },
-        body: thumbnailPng,
+        contentType: variant === 'content' ? 'image/webp' : 'image/png',
+        headers: {
+          'cache-control': 'private, no-store',
+          'x-content-type-options': 'nosniff',
+          ...(variant === 'content'
+            ? { 'content-disposition': 'inline; filename="server-original.webp"' }
+            : {}),
+        },
+        body: isInvalidOriginal
+          ? Buffer.from('not an image')
+          : variant === 'content'
+            ? imageBytes
+            : thumbnailPng,
       });
       return;
     }
@@ -348,11 +855,39 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
     prepareBodies,
     transferBodies,
     finalizeBodies,
+    finalizeRequests,
     patchBodies,
     removalBodies,
+    removalRequests,
+    removalStatuses,
     thumbnailReads,
     originalReads,
+    noteReads,
+    imageFileByName,
+    attachmentBodies,
+    attachmentTransferBodies,
+    attachmentFiles,
     failTransferOnce: () => (failTransferOnce = true),
+    failTransferForFilename: (filename: string) => failTransferFileNames.add(filename),
+    failFinalizeResponseOnce: () => (failFinalizeResponseOnce = true),
+    failNextRemoval: (failure: 'reject' | 'conflict' | 'unknown') => (failRemovalAs = failure),
+    wasUncertainRemovalCommitted: () => uncertainRemovalCommitted,
+    failNextOriginalDecode: () => (invalidOriginalReads += 1),
+    expireNextFinalize: () => (expireNextFinalize = true),
+    userVerificationCount: () => userVerificationCount,
+    holdNextImageTransfer: () => (holdImageTransfer = true),
+    waitForImageTransfer: () => imageTransferEntered,
+    releaseImageTransferResponse: () => {
+      releaseImageTransferResponse?.();
+      releaseImageTransferResponse = null;
+    },
+    changeServerDocument: (content: NoteDetail['content']) => {
+      if (!currentNote) throw new Error('The Note must exist before its server document changes.');
+      currentNote.content = content;
+      currentNote.imageCount = countImages(content);
+      currentNote.version += 1;
+    },
+    setUserId: (userId: number) => (currentUserId = userId),
     holdCreateResponse: () => (holdCreate = true),
     waitForCreateRequest: () => createEntered,
     releaseCreateResponse: () => {
@@ -400,22 +935,29 @@ for (const width of [1440, 768]) {
     const editorBeforeCreation = await editor.elementHandle();
 
     api.failTransferOnce();
+    api.failFinalizeResponseOnce();
     api.holdCreateResponse();
     await page.getByLabel('Choose inline images').setInputFiles({
       name: 'inline-proof.webp',
-      mimeType: 'image/webp',
+      mimeType: '',
       buffer: imageBytes,
     });
     await api.waitForCreateRequest();
     await expect(page.locator('[data-note-image-placeholder]')).toHaveCount(1);
+    await expect(page.locator('[data-note-image-placeholder]')).toContainText('inline-proof.webp');
     api.releaseCreateResponse();
     const uploads = page.getByRole('region', { name: 'Inline image uploads' });
-    await expect(uploads.getByRole('button', { name: 'Retry' })).toBeVisible();
+    const imagePlaceholder = page.locator('[data-note-image-placeholder]');
+    await expect(
+      imagePlaceholder.getByRole('button', { name: 'Retry image upload' })
+    ).toBeVisible();
     await expect(page.locator('[data-note-image-placeholder]')).toHaveCount(1);
     expect(api.transferBodies).toEqual([imageBytes]);
     expect(api.finalizeBodies).toHaveLength(0);
 
-    await uploads.getByRole('button', { name: 'Retry' }).click();
+    await imagePlaceholder.getByRole('button', { name: 'Retry image upload' }).click();
+    await expect(uploads.getByText('Checking save status')).toBeVisible();
+    await imagePlaceholder.getByRole('button', { name: 'Retry image upload' }).click();
     await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
     const editorAfterCreation = await page.getByLabel('Note content editor').elementHandle();
     expect(
@@ -440,7 +982,10 @@ for (const width of [1440, 768]) {
       expectedSha256: createHash('sha256').update(imageBytes).digest('hex'),
     });
     expect(api.transferBodies).toEqual([imageBytes, imageBytes]);
-    expect(api.finalizeBodies).toHaveLength(1);
+    expect(api.finalizeBodies).toHaveLength(2);
+    expect(api.finalizeRequests).toHaveLength(2);
+    expect(api.finalizeRequests[1]).toEqual(api.finalizeRequests[0]);
+    expect(api.finalizeBodies[1]).toEqual(api.finalizeBodies[0]);
     const finalizedImages = imageNodes(api.finalizeBodies[0].content);
     expect(finalizedImages).toHaveLength(1);
     expect(finalizedImages[0]).toMatchObject({
@@ -480,6 +1025,22 @@ for (const width of [1440, 768]) {
     await expect.poll(() => api.patchBodies.length).toBe(3);
     expect(imageNodes(api.patchBodies[2].content)).toHaveLength(2);
     expect(api.originalReads).toEqual([fileId]);
+    await page
+      .getByLabel('Note content editor')
+      .locator('p')
+      .last()
+      .click({ position: { x: 4, y: 4 } });
+    await page.keyboard.press('End');
+    expect(
+      await pasteImageReference(page, {
+        ownerId: 79,
+        noteId: String(noteId),
+        fileId,
+        alt: 'Research chart',
+      })
+    ).toBe(true);
+    await expect.poll(() => api.patchBodies.length).toBe(4);
+    expect(imageNodes(api.patchBodies[3].content)).toHaveLength(3);
     expect(
       await pasteImageReference(page, {
         ownerId: 99,
@@ -488,8 +1049,18 @@ for (const width of [1440, 768]) {
         alt: 'Foreign image',
       })
     ).toBe(false);
-    await expect(page.locator('[data-note-image]')).toHaveCount(2);
-    expect(api.patchBodies).toHaveLength(3);
+    await expect(page.locator('[data-note-image]')).toHaveCount(3);
+    expect(api.patchBodies).toHaveLength(4);
+    const copied = await dispatchImageClipboardEvent(page, 'copy');
+    expect(copied.internalReference, JSON.stringify(copied)).not.toBe('');
+    expect(JSON.parse(copied.internalReference)).toMatchObject({
+      version: 1,
+      ownerId: 79,
+      noteId: String(noteId),
+    });
+    const cut = await dispatchImageClipboardEvent(page, 'cut');
+    expect(cut.prevented).toBe(true);
+    expect(cut.imageCount).toBe(3);
     await page.screenshot({
       path: testInfo.outputPath(`inline-images-${width}x900-editor.png`),
       animations: 'disabled',
@@ -501,7 +1072,7 @@ for (const width of [1440, 768]) {
     await expect(cardImages).toHaveCount(2);
     await expect(cardImages.first()).toBeVisible();
     await expect(cardImages.nth(1)).toBeVisible();
-    await expect(page.getByLabel('2 inline images')).toBeVisible();
+    await expect(page.getByLabel('3 inline images')).toBeVisible();
     await expect.poll(() => api.thumbnailReads.length).toBe(1);
     await page.screenshot({
       path: testInfo.outputPath(`inline-images-${width}x900-card.png`),
@@ -519,31 +1090,481 @@ for (const width of [1440, 768]) {
     const removeButtons = page.getByRole('button', {
       name: 'Remove inline image: Research chart',
     });
-    await expect(removeButtons).toHaveCount(2);
+    await expect(removeButtons).toHaveCount(3);
     await expect(removeButtons.first()).toBeVisible();
     await expect(removeButtons.nth(1)).toBeVisible();
     await removeButtons.first().click();
     const confirmation = page.getByRole('dialog', { name: 'Remove inline image?' });
     await expect(confirmation).toBeVisible();
     await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await page.screenshot({
+      path: testInfo.outputPath(`inline-images-${width}x900-remove-dialog.png`),
+      animations: 'disabled',
+    });
     await page.keyboard.press('Escape');
     await expect(confirmation).toHaveCount(0);
-    await expect(page.locator('[data-note-image]')).toHaveCount(2);
+    await expect(page.locator('[data-note-image]')).toHaveCount(3);
 
     await removeButtons.first().click();
+    await expect(confirmation).toContainText(
+      'The image stays attached to this Note because another occurrence remains.'
+    );
     await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
     await expect.poll(() => api.removalBodies.length).toBe(1);
-    expect(imageNodes(api.removalBodies[0].content)).toHaveLength(1);
-    await expect(page.locator('[data-note-image]')).toHaveCount(1);
+    expect(imageNodes(api.removalBodies[0].content)).toHaveLength(2);
+    await expect(page.locator('[data-note-image]')).toHaveCount(2);
     expect(api.originalReads).toEqual([fileId, fileId]);
 
     await removeButtons.first().click();
+    await expect(confirmation).toContainText(
+      'The image stays attached to this Note because another occurrence remains.'
+    );
+    await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
+    await expect(page.locator('[data-note-image]')).toHaveCount(1);
+    expect(imageNodes(api.removalBodies[1].content)).toHaveLength(1);
+
+    await removeButtons.first().click();
+    await expect(confirmation).toContainText(
+      'Removing the last occurrence schedules the image file for cleanup.'
+    );
     await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
     await expect(page.locator('[data-note-image]')).toHaveCount(0);
-    expect(api.removalBodies).toHaveLength(2);
-    expect(imageNodes(api.removalBodies[1].content)).toHaveLength(0);
+    expect(api.removalBodies).toHaveLength(3);
+    expect(imageNodes(api.removalBodies[2].content)).toHaveLength(0);
     expect(JSON.stringify(api.currentNote()?.content)).toContain('Image note body');
     expect(api.originalReads).toEqual([fileId, fileId]);
     expect(api.thumbnailReads).toEqual([fileId]);
+
+    await page.getByLabel('Note content editor').click();
+    await page.keyboard.press('End');
+    expect(await pasteImageBytesWithText(page, imageBytes)).toBe(true);
+    await expect(page.locator('[data-note-image-placeholder]')).toContainText(
+      'clipboard-proof.webp'
+    );
+    await expect.poll(() => api.prepareBodies.length).toBe(2);
+    await expect.poll(() => api.finalizeBodies.length).toBe(3);
+    await expect(page.getByLabel('Note content editor')).toContainText('Clipboard caption');
+    expect(JSON.stringify(api.currentNote()?.content)).toContain('Clipboard caption');
+    expect(countImages(api.currentNote()?.content)).toBe(1);
+
+    await page.getByRole('button', { name: 'Archive', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
+    expect(api.currentNote()?.archivedAt).toBe(time);
+    await page.getByRole('button', { name: 'Restore from Archive' }).click();
+    await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeVisible();
+    expect(api.currentNote()?.archivedAt).toBeNull();
+    expect(countImages(api.currentNote()?.content)).toBe(1);
+
+    await page.getByRole('button', { name: 'More actions for Inline image proof' }).click();
+    await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+    const trashDialog = page.getByRole('alertdialog', { name: 'Move note to Trash?' });
+    await trashDialog.getByRole('button', { name: 'Move to Trash' }).click();
+    await expect(page).toHaveURL(/\/notes$/);
+    await expect(page.getByRole('region', { name: 'Note updates' })).toContainText(
+      `Note ${noteId} moved to Trash`
+    );
+    expect(api.currentNote()).toBeNull();
+    await page.getByRole('button', { name: `Undo Note ${noteId} delete` }).click();
+    await expect(page.getByRole('link', { name: /^Inline image proof/ })).toBeVisible();
+    expect(api.currentNote()?.archivedAt).toBeNull();
+    expect(api.currentNote()?.content).not.toBeNull();
+    expect(countImages(api.currentNote()?.content)).toBe(1);
+    expect(api.thumbnailReads).toHaveLength(1);
+    await page.getByRole('button', { name: 'Cards', exact: true }).click();
+    await expect.poll(() => api.thumbnailReads.length).toBeGreaterThan(1);
+  });
+}
+
+test('four-image retry releases shared upload permits for a concurrent attachment', async ({
+  page,
+}) => {
+  const imageBytes = await readFile(
+    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+  );
+  const api = await createNoteWithImage(page, imageBytes);
+  api.failTransferForFilename('image-A.webp');
+  const editor = page.getByLabel('Note content editor');
+  await editor.click();
+  await page.keyboard.press('Control+End');
+  await page.getByRole('button', { name: 'Insert image' }).click();
+  await page.getByLabel('Choose inline images').setInputFiles(
+    ['image-A.webp', 'image-B.webp', 'image-C.webp', 'image-D.webp'].map((name) => ({
+      name,
+      mimeType: 'image/webp',
+      buffer: imageBytes,
+    }))
+  );
+
+  const placeholders = page.locator('[data-note-image-placeholder]');
+  await expect(placeholders).toHaveCount(4);
+  const failedA = placeholders.filter({ hasText: 'image-A.webp' });
+  await expect(failedA.getByRole('button', { name: 'Retry image upload' })).toBeVisible();
+  await expect.poll(() => api.transferBodies.length).toBe(5);
+  await page.getByLabel('Choose note files').setInputFiles({
+    name: 'concurrent.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.7 concurrent upload'),
+  });
+  await expect.poll(() => api.attachmentTransferBodies.length).toBe(1);
+  await expect.poll(() => api.attachmentFiles.length).toBe(1);
+  expect(api.finalizeBodies).toHaveLength(1);
+
+  await failedA.getByRole('button', { name: 'Retry image upload' }).click();
+  await expect.poll(() => api.finalizeBodies.length).toBe(5);
+  await expect(placeholders).toHaveCount(0);
+  expect(api.transferBodies).toHaveLength(6);
+  expect(
+    api.finalizeBodies.map((body) => imageNodes(body.content).map((node) => node.attrs?.fileId))
+  ).toEqual([
+    [api.imageFileByName.get('browser-proof.webp')],
+    [api.imageFileByName.get('browser-proof.webp'), api.imageFileByName.get('image-A.webp')],
+    [
+      api.imageFileByName.get('browser-proof.webp'),
+      api.imageFileByName.get('image-A.webp'),
+      api.imageFileByName.get('image-B.webp'),
+    ],
+    [
+      api.imageFileByName.get('browser-proof.webp'),
+      api.imageFileByName.get('image-A.webp'),
+      api.imageFileByName.get('image-B.webp'),
+      api.imageFileByName.get('image-C.webp'),
+    ],
+    [
+      api.imageFileByName.get('browser-proof.webp'),
+      api.imageFileByName.get('image-A.webp'),
+      api.imageFileByName.get('image-B.webp'),
+      api.imageFileByName.get('image-C.webp'),
+      api.imageFileByName.get('image-D.webp'),
+    ],
+  ]);
+});
+
+test('mapped image upload progress exposes a working Cancel action', async ({ page }) => {
+  const imageBytes = await readFile(
+    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+  );
+  const api = await createSavedTextNote(page, imageBytes);
+  api.holdNextImageTransfer();
+  await page.getByLabel('Note content editor').click();
+  await page.keyboard.press('End');
+  await page.getByRole('button', { name: 'Insert image' }).click();
+  await page.getByLabel('Choose inline images').setInputFiles({
+    name: 'cancel-upload.webp',
+    mimeType: 'image/webp',
+    buffer: imageBytes,
+  });
+  await api.waitForImageTransfer();
+
+  const placeholder = page.locator('[data-note-image-placeholder]');
+  await expect(placeholder).toHaveAttribute(
+    'aria-label',
+    'Inline image upload: cancel-upload.webp'
+  );
+  await expect(placeholder.locator('progress')).toHaveAttribute(
+    'aria-label',
+    'Uploading cancel-upload.webp'
+  );
+  await placeholder.getByRole('button', { name: 'Cancel image upload' }).click();
+  await expect(placeholder).toHaveCount(0);
+  api.releaseImageTransferResponse();
+  await expect.poll(() => api.finalizeBodies.length).toBe(0);
+});
+
+test('a rejected image removal keeps the image and lane usable for a fresh confirmed retry', async ({
+  page,
+}) => {
+  const imageBytes = await readFile(
+    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+  );
+  const api = await createNoteWithImage(page, imageBytes);
+  api.failNextRemoval('reject');
+  await page.getByRole('button', { name: /Remove inline image/ }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Remove inline image?' });
+  await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
+  await expect(confirmation.getByRole('alert')).toBeVisible();
+  await expect(page.locator('[data-note-image]')).toHaveCount(1);
+
+  await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
+  await expect(page.locator('[data-note-image]')).toHaveCount(0);
+  expect(api.removalRequests).toHaveLength(2);
+  expect(api.removalRequests[0].key).not.toBe(api.removalRequests[1].key);
+  expect(api.removalRequests[0].content).toEqual(api.removalRequests[1].content);
+  expect(api.removalRequests[0].expectedVersion).toBe(api.removalRequests[1].expectedVersion);
+});
+
+test('an uncertain image removal replays the exact operation before applying it', async ({
+  page,
+}) => {
+  const imageBytes = await readFile(
+    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+  );
+  const api = await createNoteWithImage(page, imageBytes);
+  api.failNextRemoval('unknown');
+  await page.getByRole('button', { name: /Remove inline image/ }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Remove inline image?' });
+  await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
+  await expect(page.getByRole('alert')).toContainText('result is unknown');
+  await expect(page.getByRole('button', { name: 'Retry image removal' })).toBeVisible();
+  await expect(page.locator('[data-note-image]')).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Retry image removal' }).click();
+  await expect(page.locator('[data-note-image]')).toHaveCount(0);
+  expect(api.wasUncertainRemovalCommitted()).toBe(true);
+  expect(api.removalRequests).toHaveLength(2);
+  expect(api.removalRequests[1]).toEqual(api.removalRequests[0]);
+});
+
+test('a removal conflict loads the authoritative document without another removal prompt', async ({
+  page,
+}) => {
+  const imageBytes = await readFile(
+    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+  );
+  const api = await createNoteWithImage(page, imageBytes);
+  const patchesBeforeConflict = api.patchBodies.length;
+  const serverContent = {
+    type: 'doc' as const,
+    content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Server version without image' }] },
+    ],
+  };
+  api.changeServerDocument(serverContent);
+  api.failNextRemoval('conflict');
+
+  await page.getByRole('button', { name: /Remove inline image/ }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Remove inline image?' });
+  await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
+  await expect.poll(() => api.removalStatuses.length).toBe(1);
+  expect(api.removalStatuses).toEqual([409]);
+  expect(api.currentNote()?.content).toEqual(serverContent);
+  expect(api.patchBodies).toHaveLength(patchesBeforeConflict);
+  await expect(page.getByRole('region', { name: 'Version conflict' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Keep my version' })).toBeDisabled();
+  await expect(page.getByLabel('Note content editor')).toContainText('Browser recovery note');
+  await expect(page.locator('[data-note-image]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Load latest version' }).click();
+  const loadConfirmation = page.getByRole('dialog', { name: 'Load the latest version?' });
+  const noteReadsBeforeLoad = api.noteReads.length;
+  await loadConfirmation.getByRole('button', { name: 'Confirm' }).click();
+  await expect.poll(() => api.noteReads.length).toBe(noteReadsBeforeLoad + 1);
+  expect(api.noteReads.at(-1)?.content).toEqual(serverContent);
+  await expect(page.getByLabel('Note content editor')).toContainText(
+    'Server version without image'
+  );
+  await expect(page.locator('[data-note-image]')).toHaveCount(0);
+  expect(api.removalRequests).toHaveLength(1);
+  expect(imageNodes(api.currentNote()?.content)).toHaveLength(0);
+});
+
+test('browser copy, image paste, cut fallback, drop, and text history stay truthful', async ({
+  page,
+}) => {
+  const imageBytes = await readFile(
+    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+  );
+  const api = await createNoteWithImage(page, imageBytes);
+  const editor = page.getByLabel('Note content editor');
+  const textParagraph = editor.locator('p').filter({ hasText: 'Browser recovery note' }).last();
+  await textParagraph.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' editable');
+  await expect.poll(() => api.patchBodies.length).toBe(1);
+  await page.keyboard.press('Control+z');
+  await expect(editor).not.toContainText('editable');
+  await page.keyboard.press('Control+Shift+z');
+  await expect(editor).toContainText('editable');
+
+  const copied = await dispatchImageClipboardEvent(page, 'copy');
+  expect(JSON.parse(copied.internalReference)).toMatchObject({
+    ownerId: 79,
+    noteId: String(noteId),
+  });
+  await editor.locator('p').last().click();
+  await page.keyboard.press('End');
+  await expect
+    .poll(() =>
+      editor.evaluate((element) => {
+        const editorInstance = (
+          element as HTMLElement & { editor?: { state?: { selection?: { empty?: boolean } } } }
+        ).editor;
+        return editorInstance?.state?.selection?.empty ?? false;
+      })
+    )
+    .toBe(true);
+  expect(await pasteCopiedImageReference(page, copied.internalReference)).toBe(true);
+  await expect(page.locator('[data-note-image]')).toHaveCount(2);
+  expect((await editor.innerText()).match(/Browser recovery note/g)).toHaveLength(2);
+  const cut = await dispatchImageClipboardEvent(page, 'cut');
+  expect(cut.prevented).toBe(true);
+  await expect(page.getByText(/Inline images cannot be cut/)).toBeVisible();
+  await expect(page.locator('[data-note-image]')).toHaveCount(2);
+
+  await editor.locator('p').last().click();
+  await page.keyboard.press('End');
+  const drop = await dropImageBytes(page, imageBytes);
+  expect(drop, `synthetic drop state: ${JSON.stringify(drop)}`).toMatchObject({
+    defaultPrevented: true,
+    fileCount: 1,
+    itemCount: 1,
+  });
+  await expect.poll(() => api.prepareBodies.length).toBe(2);
+  await expect.poll(() => api.finalizeBodies.length).toBe(2);
+  await expect(page.locator('[data-note-image]')).toHaveCount(3);
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('[data-note-image]')).toHaveCount(3);
+});
+
+test('a decode failure exposes a retry and the safe server filename remains the alt fallback', async ({
+  page,
+}) => {
+  const imageBytes = await readFile(
+    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+  );
+  const api = await createSavedTextNote(page, imageBytes);
+  api.failNextOriginalDecode();
+  const editor = page.getByLabel('Note content editor');
+  await editor.click();
+  await page.getByRole('button', { name: 'Insert image' }).click();
+  await page.getByLabel('Choose inline images').setInputFiles({
+    name: 'safe-fallback.webp',
+    mimeType: 'image/webp',
+    buffer: imageBytes,
+  });
+  await expect(page.locator('[data-note-image]')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Retry image' })).toBeVisible();
+  await expect(page.locator('[data-note-image]')).toContainText('This image is unavailable.');
+  await page.getByRole('button', { name: 'Retry image' }).click();
+  await expect(page.locator('[data-note-image] img')).toBeVisible();
+  await expect(page.locator('[data-note-image] img')).toHaveAttribute(
+    'alt',
+    'server-original.webp'
+  );
+  expect(api.originalReads).toHaveLength(2);
+});
+
+test('Backspace and Delete confirm all affected image references before removing a selection', async ({
+  page,
+}) => {
+  const imageBytes = await readFile(
+    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+  );
+  const api = await createNoteWithImage(page, imageBytes);
+  await page
+    .getByLabel('Note content editor')
+    .locator('p')
+    .last()
+    .click({ position: { x: 4, y: 4 } });
+  await page.keyboard.press('End');
+  expect(
+    await pasteImageReference(page, {
+      ownerId: 79,
+      noteId: String(noteId),
+      fileId: api.imageFileByName.get('browser-proof.webp')!,
+      alt: 'Browser proof',
+    })
+  ).toBe(true);
+  await expect(page.locator('[data-note-image]')).toHaveCount(2);
+  const editor = page.getByLabel('Note content editor');
+  await editor.locator('p').first().click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Backspace');
+  const confirmation = page.getByRole('dialog', { name: 'Remove inline images?' });
+  await expect(confirmation).toContainText('This change removes 2 image occurrences');
+  await expect(confirmation).toContainText('Selected text will also be removed.');
+  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('[data-note-image]')).toHaveCount(2);
+
+  await editor.locator('p').first().click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Delete');
+  await expect(confirmation).toBeVisible();
+  await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
+  await expect(page.locator('[data-note-image]')).toHaveCount(0);
+  expect(api.removalBodies).toHaveLength(1);
+  expect(imageNodes(api.removalBodies[0].content)).toHaveLength(0);
+});
+
+for (const width of [1440, 768]) {
+  test(`same-user session resume replays the exact image operation at ${width}×900`, async ({
+    page,
+  }) => {
+    const imageBytes = await readFile(
+      new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    );
+    const api = await installImageApi(page, imageBytes);
+    await expireSessionDuringImageCommit(page, api, imageBytes, width);
+    const firstRequest = api.finalizeRequests[0];
+    const firstBody = api.finalizeBodies[0];
+    await signInAndOpenNotes(page, 79);
+    await page.getByRole('link', { name: 'Resume unsaved note' }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+    await expect(page.locator('[data-note-image]')).toHaveCount(1);
+    await expect.poll(() => api.finalizeRequests.length).toBe(2);
+    expect(api.finalizeRequests[1]).toEqual(firstRequest);
+    expect(api.finalizeBodies[1]).toEqual(firstBody);
+    expect(imageNodes(api.currentNote()?.content)).toHaveLength(1);
+  });
+
+  test(`a different verified owner cannot resume image recovery at ${width}×900`, async ({
+    page,
+  }) => {
+    const imageBytes = await readFile(
+      new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    );
+    const api = await installImageApi(page, imageBytes);
+    await expireSessionDuringImageCommit(page, api, imageBytes, width);
+    api.setUserId(80);
+
+    await signInAndOpenNotes(page, 80);
+    await expect(page.getByRole('link', { name: 'Resume unsaved note' })).toHaveCount(0);
+    await page.goto(
+      `http://${nonLoopbackIPv4()}:${process.env.PLAYWRIGHT_PORT ?? '5174'}/notes/${noteId}`
+    );
+
+    await expect(page.getByRole('heading', { name: 'Note unavailable' })).toBeVisible();
+    await expect(page.locator('[data-note-image]')).toHaveCount(0);
+    expect(api.finalizeRequests).toHaveLength(1);
+    expect(api.originalReads).toHaveLength(0);
+  });
+
+  test(`in-app navigation guard keeps unsaved note text at ${width}×900`, async ({ page }) => {
+    const imageBytes = await readFile(
+      new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    );
+    await createSavedTextNote(page, imageBytes);
+    await page.setViewportSize({ width, height: 900 });
+    const editor = page.getByLabel('Note content editor');
+    await editor.click();
+    await page.keyboard.type('Keep this unsaved browser text');
+
+    await page.getByRole('button', { name: 'Back to Notes' }).click();
+    const guard = page.getByRole('dialog');
+    await expect(guard).toContainText('Your note has unsaved changes');
+    await guard.getByRole('button', { name: 'Stay' }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+    await expect(editor).toContainText('Keep this unsaved browser text');
+  });
+
+  test(`beforeunload guard keeps the editor open at ${width}×900`, async ({ page }) => {
+    const imageBytes = await readFile(
+      new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    );
+    await createSavedTextNote(page, imageBytes);
+    await page.setViewportSize({ width, height: 900 });
+    const editor = page.getByLabel('Note content editor');
+    await editor.click();
+    await page.keyboard.type('Unsaved unload protection text');
+    await expect(editor).toContainText('Unsaved unload protection text');
+
+    const dialogPromise = page.waitForEvent('dialog');
+    await page.evaluate(() => window.setTimeout(() => window.location.reload(), 0));
+    const dialog = await dialogPromise;
+    expect(dialog.type()).toBe('beforeunload');
+    await dialog.dismiss();
+
+    await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+    await expect(editor).toContainText('Unsaved unload protection text');
   });
 }

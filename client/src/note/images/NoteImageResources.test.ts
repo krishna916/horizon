@@ -100,6 +100,33 @@ describe('NoteImageResources', () => {
     resources.dispose();
   });
 
+  it('notifies every mounted lease when a Note file is invalidated and rejects retry from that lease', async () => {
+    const load = vi.fn().mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+    const revokeObjectUrl = vi.fn();
+    const resources = new NoteImageResources({
+      createObjectUrl: () => 'blob:invalidated-image',
+      revokeObjectUrl,
+    });
+    const first = resources.acquire(request({ load }));
+    const second = resources.acquire(request({ load }));
+    const snapshots: string[] = [];
+    const unsubscribe = first.subscribe((snapshot) => snapshots.push(snapshot.status));
+    await vi.waitFor(() => expect(first.snapshot.status).toBe('ready'));
+
+    resources.invalidateFile(7, 42, '550e8400-e29b-41d4-a716-446655440000');
+
+    expect(first.snapshot).toEqual({ status: 'unavailable' });
+    expect(second.snapshot).toEqual({ status: 'unavailable' });
+    expect(snapshots).toContain('unavailable');
+    expect(revokeObjectUrl).toHaveBeenCalledWith('blob:invalidated-image');
+    first.retry();
+    expect(load).toHaveBeenCalledOnce();
+    unsubscribe();
+    first.release();
+    second.release();
+    resources.dispose();
+  });
+
   it('rejects unsafe media types and supports an explicit retry', async () => {
     const load = vi
       .fn()
@@ -112,6 +139,69 @@ describe('NoteImageResources', () => {
     lease.retry();
     await vi.waitFor(() => expect(lease.snapshot.status).toBe('ready'));
     lease.release();
+    resources.dispose();
+  });
+
+  it('invalidates a decoded resource through its lease and reloads it after an explicit retry', async () => {
+    const load = vi.fn().mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+    const resources = new NoteImageResources({ createObjectUrl: () => 'blob:decoded-again' });
+    const lease = resources.acquire(request({ load }));
+    await vi.waitFor(() => expect(lease.snapshot.status).toBe('ready'));
+
+    lease.reportDecodeFailure();
+
+    expect(lease.snapshot).toEqual({ status: 'unavailable' });
+    lease.retry();
+    await vi.waitFor(() => expect(lease.snapshot).toMatchObject({ status: 'ready' }));
+    expect(load).toHaveBeenCalledTimes(2);
+    lease.release();
+    resources.dispose();
+  });
+
+  it('keeps an aborted read slot until the request actually settles', async () => {
+    const pending = Array.from({ length: 4 }, () => deferred<Blob>());
+    let firstSignal: AbortSignal | undefined;
+    const loads = pending.map((item, index) =>
+      vi.fn((signal: AbortSignal) => {
+        if (index === 0) firstSignal = signal;
+        return item.promise;
+      })
+    );
+    const resources = new NoteImageResources({ maxActive: 3 });
+    const leases = loads.map((load, index) =>
+      resources.acquire(request({ fileId: `active-${index}`, load }))
+    );
+
+    expect(loads.slice(0, 3).every((load) => load.mock.calls.length === 1)).toBe(true);
+    expect(loads[3]).not.toHaveBeenCalled();
+    resources.invalidateFile(7, 42, 'active-0');
+
+    expect(firstSignal?.aborted).toBe(true);
+    expect(loads[3]).not.toHaveBeenCalled();
+    pending[0]!.reject(new Error('aborted read settled'));
+    await vi.waitFor(() => expect(loads[3]).toHaveBeenCalledOnce());
+
+    pending.slice(1).forEach((item, index) => {
+      item.resolve(new Blob([String(index)], { type: 'image/png' }));
+    });
+    pending[3]!.resolve(new Blob(['3'], { type: 'image/png' }));
+    leases.forEach((lease) => lease.release());
+    resources.dispose();
+  });
+
+  it('accepts a fresh lease after provider cleanup is replayed', async () => {
+    const resources = new NoteImageResources({ createObjectUrl: () => 'blob:replayed-resource' });
+    const first = resources.acquire(request());
+    resources.dispose();
+
+    expect(first.snapshot).toEqual({ status: 'unavailable' });
+
+    const load = vi.fn().mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+    const replayed = resources.acquire(request({ fileId: 'replayed-file', load }));
+    await vi.waitFor(() => expect(replayed.snapshot.status).toBe('ready'));
+
+    expect(load).toHaveBeenCalledOnce();
+    replayed.release();
     resources.dispose();
   });
 });

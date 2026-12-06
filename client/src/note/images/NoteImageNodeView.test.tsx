@@ -44,12 +44,31 @@ describe('NoteImageNodeView', () => {
       noteId: 42,
       fileId: '550e8400-e29b-41d4-a716-446655440000',
       variant: 'original',
+      resources: null,
       enabled: true,
     });
   });
 
+  it('uses only the safe response filename as the fallback when the user has no alt text', () => {
+    resource.useResource.mockReturnValue({
+      ref: resource.ref,
+      snapshot: { status: 'ready', url: 'blob:private-image', filename: 'safe map.png' },
+      retry: resource.retry,
+      reportDecodeFailure: vi.fn(),
+    });
+
+    render(
+      <NoteImageNodeView {...nodeViewProps('')} resourceContext={{ ownerId: 7, noteId: '42' }} />
+    );
+
+    expect(screen.getByRole('img', { name: 'safe map.png' })).toHaveAttribute(
+      'src',
+      'blob:private-image'
+    );
+  });
+
   it('updates its image resource when the persisted note identity becomes available', () => {
-    let context = { ownerId: 7, noteId: null as string | null };
+    let context = { ownerId: 7, noteId: null as string | null, resources: null };
     const listeners = new Set<() => void>();
     const resourceContextSource = {
       getSnapshot: () => context,
@@ -73,11 +92,12 @@ describe('NoteImageNodeView', () => {
       noteId: null,
       fileId: '550e8400-e29b-41d4-a716-446655440000',
       variant: 'original',
+      resources: null,
       enabled: true,
     });
 
     act(() => {
-      context = { ownerId: 7, noteId: '42' };
+      context = { ownerId: 7, noteId: '42', resources: null };
       for (const listener of listeners) listener();
     });
 
@@ -86,6 +106,7 @@ describe('NoteImageNodeView', () => {
       noteId: 42,
       fileId: '550e8400-e29b-41d4-a716-446655440000',
       variant: 'original',
+      resources: null,
       enabled: true,
     });
   });
@@ -111,6 +132,23 @@ describe('NoteImageNodeView', () => {
     expect(
       screen.getByRole('button', { name: 'Remove inline image: Unavailable map' })
     ).toBeInTheDocument();
+  });
+
+  it('reports a browser decode failure through its resource lease', () => {
+    const reportDecodeFailure = vi.fn();
+    resource.useResource.mockReturnValue({
+      ref: resource.ref,
+      snapshot: resource.snapshot,
+      retry: resource.retry,
+      reportDecodeFailure,
+    });
+
+    render(
+      <NoteImageNodeView {...nodeViewProps()} resourceContext={{ ownerId: 7, noteId: '42' }} />
+    );
+    fireEvent.error(screen.getByRole('img', { name: 'Mountain lake' }));
+
+    expect(reportDecodeFailure).toHaveBeenCalledOnce();
   });
 
   it('saves an edited alt description and rejects control characters', () => {

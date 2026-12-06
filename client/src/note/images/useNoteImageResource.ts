@@ -2,18 +2,20 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { getCurrentOwnerRevision, getCurrentSessionEpoch } from '@/user/session/sessionRuntime';
 import { noteImageApi } from './noteImageApi';
-import { noteImageResources } from './NoteImageResources';
 import type {
+  NoteImageResources,
   NoteImageResourceLease,
   NoteImageResourceSnapshot,
   NoteImageResourceVariant,
 } from './NoteImageResources';
+import { useNoteImageResources } from './NoteImageResourcesContext';
 
 interface UseNoteImageResourceOptions {
   readonly ownerId?: number | null;
   readonly noteId: number | null;
   readonly fileId: string;
   readonly variant: NoteImageResourceVariant;
+  readonly resources?: NoteImageResources | null;
   readonly enabled?: boolean;
 }
 
@@ -33,8 +35,11 @@ export function useNoteImageResource({
   noteId,
   fileId,
   variant,
+  resources,
   enabled = true,
 }: UseNoteImageResourceOptions) {
+  const workspaceResources = useNoteImageResources();
+  const resourceRegistry = resources ?? workspaceResources;
   const session = useAuthSession();
   const ownerId =
     requestedOwnerId === undefined ? (session.verifiedUserId ?? null) : requestedOwnerId;
@@ -65,8 +70,12 @@ export function useNoteImageResource({
     readonly key: string;
     readonly snapshot: NoteImageResourceSnapshot;
   }>({ key: snapshotKey, snapshot: { status: 'loading' } });
-  const snapshot =
-    snapshotState.key === snapshotKey ? snapshotState.snapshot : { status: 'loading' as const };
+  const [leaseGeneration, setLeaseGeneration] = useState(0);
+  const snapshot = !resourceRegistry
+    ? { status: 'unavailable' as const }
+    : snapshotState.key === snapshotKey
+      ? snapshotState.snapshot
+      : { status: 'loading' as const };
   const identityRef = useRef({ session, ownerId });
   const leaseRef = useRef<NoteImageResourceLease | null>(null);
 
@@ -90,6 +99,7 @@ export function useNoteImageResource({
     const current = identityRef.current;
     if (
       !enabled ||
+      !resourceRegistry ||
       !visible ||
       noteId === null ||
       !fileId ||
@@ -112,7 +122,7 @@ export function useNoteImageResource({
         getCurrentOwnerRevision() === ownerRevision
       );
     };
-    const lease = noteImageResources.acquire({
+    const lease = resourceRegistry.acquire({
       ownerId,
       epoch: sessionEpoch,
       noteId,
@@ -129,13 +139,20 @@ export function useNoteImageResource({
         if (!safeMimeType(typeof contentType === 'string' ? contentType : undefined, variant)) {
           throw new TypeError('The image response has an unsupported media type.');
         }
-        return response.data;
+        const disposition = response.headers['content-disposition'];
+        if (variant !== 'original') return response.data;
+        const filename = safeContentDispositionFilename(
+          typeof disposition === 'string' ? disposition : undefined
+        );
+        return { blob: response.data, ...(filename ? { filename } : {}) };
       },
     });
     leaseRef.current = lease;
-    const unsubscribe = lease.subscribe((next) =>
-      setSnapshotState({ key: snapshotKey, snapshot: next })
-    );
+    const unsubscribe = lease.subscribe((next, invalidated) => {
+      setSnapshotState({ key: snapshotKey, snapshot: next });
+      if (invalidated && isCurrentIdentity())
+        setLeaseGeneration((currentGeneration) => currentGeneration + 1);
+    });
     return () => {
       unsubscribe();
       lease.release();
@@ -144,8 +161,10 @@ export function useNoteImageResource({
   }, [
     enabled,
     fileId,
+    leaseGeneration,
     noteId,
     ownerId,
+    resourceRegistry,
     session.epoch,
     session.ownerRevision,
     session.phase,
@@ -158,6 +177,47 @@ export function useNoteImageResource({
   const retry = useCallback(() => {
     leaseRef.current?.retry();
   }, []);
+  const reportDecodeFailure = useCallback(() => {
+    leaseRef.current?.reportDecodeFailure();
+  }, []);
 
-  return { ref: setElement, snapshot, retry, visible };
+  return { ref: setElement, snapshot, retry, reportDecodeFailure, visible };
+}
+
+function safeContentDispositionFilename(header: string | undefined): string | undefined {
+  if (!header) return undefined;
+  const encodedMatch = /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/iu.exec(header);
+  const plainMatch = /(?:^|;)\s*filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/iu.exec(header);
+  let filename: string | undefined;
+  try {
+    if (encodedMatch?.[1]) filename = decodeURIComponent(encodedMatch[1].trim());
+    else if (plainMatch) {
+      const plainFilename = plainMatch[1] ?? plainMatch[2] ?? '';
+      if (plainFilename.includes('\\')) return undefined;
+      filename = plainFilename.trim();
+    }
+  } catch {
+    return undefined;
+  }
+  if (
+    !filename ||
+    filename.length > 255 ||
+    filename === '.' ||
+    filename === '..' ||
+    containsUnsafeFilenameCharacters(filename)
+  )
+    return undefined;
+  return filename;
+}
+
+function containsUnsafeFilenameCharacters(filename: string): boolean {
+  return Array.from(filename).some((character) => {
+    const codePoint = character.codePointAt(0) ?? 0;
+    return (
+      codePoint <= 0x1f ||
+      (codePoint >= 0x7f && codePoint <= 0x9f) ||
+      character === '/' ||
+      character === '\\'
+    );
+  });
 }

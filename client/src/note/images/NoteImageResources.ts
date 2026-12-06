@@ -1,36 +1,46 @@
 export type NoteImageResourceVariant = 'original' | 'thumbnail';
 
+export interface LoadedNoteImageResource {
+  readonly blob: Blob;
+  readonly filename?: string;
+}
+
 export interface NoteImageResourceRequest {
   readonly ownerId: number;
   readonly epoch: number;
   readonly noteId: number;
   readonly fileId: string;
   readonly variant: NoteImageResourceVariant;
-  readonly load: (signal: AbortSignal) => Promise<Blob>;
+  readonly load: (signal: AbortSignal) => Promise<Blob | LoadedNoteImageResource>;
 }
 
 export interface NoteImageResourceSnapshot {
   readonly status: 'loading' | 'ready' | 'unavailable';
   readonly url?: string;
+  readonly filename?: string;
 }
 
 export interface NoteImageResourceLease {
   readonly snapshot: NoteImageResourceSnapshot;
-  subscribe: (listener: (snapshot: NoteImageResourceSnapshot) => void) => () => void;
+  subscribe: (
+    listener: (snapshot: NoteImageResourceSnapshot, invalidated: boolean) => void
+  ) => () => void;
   retry: () => void;
+  reportDecodeFailure: () => void;
   release: () => void;
 }
 
 interface ResourceEntry {
   readonly key: string;
   readonly request: NoteImageResourceRequest;
-  readonly listeners: Set<(snapshot: NoteImageResourceSnapshot) => void>;
+  readonly listeners: Set<(snapshot: NoteImageResourceSnapshot, invalidated: boolean) => void>;
   refs: number;
   snapshot: NoteImageResourceSnapshot;
   controller: AbortController | null;
   queued: boolean;
   slotHeld: boolean;
   url: string | null;
+  retired: boolean;
 }
 
 export interface NoteImageResourcesOptions {
@@ -63,6 +73,10 @@ function validateBlob(blob: Blob, variant: NoteImageResourceVariant): boolean {
   );
 }
 
+function isLoadedResource(value: Blob | LoadedNoteImageResource): value is LoadedNoteImageResource {
+  return typeof value === 'object' && value !== null && 'blob' in value;
+}
+
 export class NoteImageResources {
   private readonly entries = new Map<string, ResourceEntry>();
   private readonly queue: ResourceEntry[] = [];
@@ -91,7 +105,8 @@ export class NoteImageResources {
   }
 
   acquire(request: NoteImageResourceRequest): NoteImageResourceLease {
-    if (this.disposed) throw new Error('Note image resources have been disposed.');
+    // A fresh lease can follow StrictMode's simulated effect cleanup on the same provider.
+    this.disposed = false;
     const key = resourceKey(request);
     let entry = this.entries.get(key);
     if (!entry) {
@@ -105,6 +120,7 @@ export class NoteImageResources {
         queued: false,
         slotHeld: false,
         url: null,
+        retired: false,
       };
       this.entries.set(key, entry);
     }
@@ -121,14 +137,34 @@ export class NoteImageResources {
       subscribe: (listener) => {
         if (released) return () => undefined;
         entry!.listeners.add(listener);
-        listener(entry!.snapshot);
+        listener(entry!.snapshot, entry!.retired);
         return () => entry!.listeners.delete(listener);
       },
       retry: () => {
-        if (released || entry!.refs === 0 || entry!.snapshot.status !== 'unavailable') return;
+        if (
+          released ||
+          entry!.retired ||
+          this.entries.get(entry!.key) !== entry ||
+          entry!.refs === 0 ||
+          entry!.snapshot.status !== 'unavailable'
+        )
+          return;
         entry!.snapshot = { status: 'loading' };
         this.notify(entry!);
         this.enqueue(entry!);
+      },
+      reportDecodeFailure: () => {
+        if (
+          released ||
+          entry!.retired ||
+          this.entries.get(entry!.key) !== entry ||
+          entry!.snapshot.status !== 'ready'
+        )
+          return;
+        if (entry!.url) this.revokeObjectUrl(entry!.url);
+        entry!.url = null;
+        entry!.snapshot = { status: 'unavailable' };
+        this.notify(entry!);
       },
       release: () => {
         if (released) return;
@@ -160,6 +196,10 @@ export class NoteImageResources {
         entry.request.noteId === noteId &&
         entry.request.fileId === fileId
     );
+  }
+
+  invalidateAll(): void {
+    this.invalidate(() => true);
   }
 
   dispose(): void {
@@ -194,13 +234,16 @@ export class NoteImageResources {
       this.notify(entry);
       void entry.request
         .load(controller.signal)
-        .then((blob) => {
+        .then((loaded) => {
           if (
             controller.signal.aborted ||
             entry.refs === 0 ||
             this.entries.get(entry.key) !== entry
           )
             return;
+          const hasMetadata = isLoadedResource(loaded);
+          const blob = hasMetadata ? loaded.blob : loaded;
+          const filename = hasMetadata ? safeDisplayFilename(loaded.filename) : undefined;
           if (!validateBlob(blob, entry.request.variant)) {
             entry.snapshot = { status: 'unavailable' };
             return;
@@ -215,7 +258,7 @@ export class NoteImageResources {
             return;
           }
           entry.url = url;
-          entry.snapshot = { status: 'ready', url };
+          entry.snapshot = { status: 'ready', url, ...(filename ? { filename } : {}) };
         })
         .catch(() => {
           if (!controller.signal.aborted && entry.refs > 0 && this.entries.get(entry.key) === entry)
@@ -240,9 +283,11 @@ export class NoteImageResources {
     }
     entry.controller?.abort();
     entry.controller = null;
-    this.releaseSlot(entry);
     if (entry.url) this.revokeObjectUrl(entry.url);
     entry.url = null;
+    entry.retired = true;
+    entry.snapshot = { status: 'unavailable' };
+    this.notify(entry);
     entry.listeners.clear();
     this.pump();
   }
@@ -260,8 +305,26 @@ export class NoteImageResources {
   }
 
   private notify(entry: ResourceEntry): void {
-    for (const listener of entry.listeners) listener(entry.snapshot);
+    for (const listener of entry.listeners) listener(entry.snapshot, entry.retired);
   }
 }
 
-export const noteImageResources = new NoteImageResources();
+function safeDisplayFilename(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const filename = value.trim();
+  if (filename.length === 0 || filename.length > 255 || containsUnsafeFilenameCharacters(filename))
+    return undefined;
+  return filename;
+}
+
+function containsUnsafeFilenameCharacters(filename: string): boolean {
+  return Array.from(filename).some((character) => {
+    const codePoint = character.codePointAt(0) ?? 0;
+    return (
+      codePoint <= 0x1f ||
+      (codePoint >= 0x7f && codePoint <= 0x9f) ||
+      character === '/' ||
+      character === '\\'
+    );
+  });
+}

@@ -14,7 +14,6 @@ import type {
 } from './attachments/attachmentMutation';
 import { createNoteRequestId } from './noteRequestId';
 import type { Tag } from '@/tag/types';
-import { noteRichTextDocumentsEqual } from '@/components/rich-text/richTextDocument';
 
 export type NoteSavePhase =
   'clean' | 'dirty' | 'saving' | 'saved' | 'failed' | 'conflict' | 'paused';
@@ -37,6 +36,7 @@ export interface NoteSaveSnapshot {
   attachmentMutationBusy: boolean;
   attachmentOutcomeUnknown: boolean;
   imageMutationBusy: boolean;
+  imageMutationConflictNeedsServer: boolean;
   replacementRevision: number;
   frozenCreateRequest?: { body: ReturnType<typeof normalizeNoteDraft>; key: string };
   frozenUpdateRequest?: FrozenNoteUpdate;
@@ -189,6 +189,7 @@ export class NoteSaveCoordinator {
   private attachmentOutcomeUnknown = false;
   private attachmentMutationOwner: NoteVersionedMutationOwner | null = null;
   private attachmentMutationPreparingOwner: NoteVersionedMutationOwner | null = null;
+  private imageMutationConflictNeedsServer = false;
   private generation = 0;
 
   constructor(options: NoteSaveCoordinatorOptions) {
@@ -335,6 +336,24 @@ export class NoteSaveCoordinator {
     return this.prepareVersionedMutation(owner);
   }
 
+  holdRecoveredImageMutation(owner: ImageMutationOwner): boolean {
+    if (
+      this.disposed ||
+      this.attachmentMutationOwner !== null ||
+      this.attachmentMutationPreparingOwner !== null ||
+      this.lifecycleHeld ||
+      this.lifecyclePreparing ||
+      this.persisted?.id !== owner.noteId
+    )
+      return false;
+    this.clearTimer();
+    this.attachmentMutationOwner = owner;
+    this.attachmentMutationHeld = true;
+    this.attachmentOutcomeUnknown = true;
+    this.publish();
+    return true;
+  }
+
   private async prepareVersionedMutation(
     owner: NoteVersionedMutationOwner
   ): Promise<NoteMutationTarget | null> {
@@ -426,12 +445,11 @@ export class NoteSaveCoordinator {
     )
       return false;
 
+    if (committedVersion !== expectedVersion + 1 || note.version < committedVersion) return false;
+
     const committedDraft = { ...this.draft, content: committedContent };
-    const mutationCommitted = committedVersion === expectedVersion + 1;
     const exactCommit =
-      mutationCommitted &&
-      note.version === committedVersion &&
-      noteDraftMatchesNote(committedDraft, note);
+      note.version === committedVersion && noteDraftMatchesNote(committedDraft, note);
 
     if (note.version >= this.persisted.version) {
       this.persisted = { id: note.id, version: note.version };
@@ -439,83 +457,47 @@ export class NoteSaveCoordinator {
       this.baseline = noteDraft(note);
       this.onServerReconciled?.(note);
     }
-    if (mutationCommitted) {
+    if (note.version === committedVersion) {
       this.draft = reconcileNoteDraftTags(committedDraft, committedDraft.tags ?? [], note.tags);
       this.localRevision += 1;
       this.confirmedRevision = exactCommit ? this.localRevision : this.confirmedRevision;
+    } else {
+      // Preserve the confirmed local candidate for conflict review, but require the user to
+      // load the latest Note before another save can be sent with its image references.
+      this.draft = reconcileNoteDraftTags(committedDraft, committedDraft.tags ?? [], note.tags);
+      this.localRevision += 1;
+      this.confirmedRevision = this.localRevision;
+      this.imageMutationConflictNeedsServer = true;
     }
     this.attachmentMutationHeld = false;
     this.attachmentOutcomeUnknown = false;
     this.attachmentMutationOwner = null;
+    if (note.version === committedVersion) this.imageMutationConflictNeedsServer = false;
     this.phase = exactCommit ? 'saved' : 'conflict';
     this.publish();
     return exactCommit;
   }
 
-  reconcileRecoveredImageMutation(
-    note: NoteDetail,
-    expectedVersion: number,
-    originalContent: NoteDraft['content'],
-    committedContent: NoteDraft['content'],
-    owner: ImageMutationOwner
-  ): 'committed' | 'unchanged' | 'conflict' {
-    if (this.disposed) return 'conflict';
-    const heldOwner = this.attachmentMutationOwner;
-    const matchingHeldImage =
-      this.attachmentMutationHeld &&
-      this.isImageMutationOwner(heldOwner) &&
-      heldOwner.id === owner.id &&
-      heldOwner.noteId === owner.noteId;
-    if (this.attachmentMutationHeld && !matchingHeldImage) return 'conflict';
-    const releaseRecoveredHold = () => {
-      if (!matchingHeldImage) return;
-      this.attachmentMutationHeld = false;
-      this.attachmentOutcomeUnknown = false;
-      this.attachmentMutationOwner = null;
-      this.attachmentMutationPreparing = false;
-      this.attachmentMutationPreparingOwner = null;
-    };
-    if (!this.persisted || this.persisted.id !== note.id) {
-      releaseRecoveredHold();
-      this.phase = 'conflict';
-      this.publish();
-      return 'conflict';
-    }
-    if (
-      note.version === expectedVersion + 1 &&
-      noteRichTextDocumentsEqual(note.content, committedContent)
-    ) {
-      releaseRecoveredHold();
-      this.persisted = { id: note.id, version: note.version };
-      this.baseline = noteDraft(note);
-      this.draft = noteDraft(note);
-      this.knownTags = [...note.tags];
+  conflictImageMutation(owner: ImageMutationOwner, latest?: NoteDetail): void {
+    if (this.disposed || !this.attachmentMutationHeld || this.attachmentMutationOwner !== owner)
+      return;
+
+    this.imageMutationConflictNeedsServer = latest === undefined;
+    if (latest && this.persisted?.id === latest.id && latest.version >= this.persisted.version) {
+      this.persisted = { id: latest.id, version: latest.version };
+      this.baseline = noteDraft(latest);
+      this.draft = noteDraft(latest);
+      this.knownTags = [...latest.tags];
       this.localRevision += 1;
       this.confirmedRevision = this.localRevision;
-      this.phase = 'saved';
-      this.outcomeUncertain = false;
-      this.onServerReconciled?.(note);
-      this.publish();
-      return 'committed';
+      this.replacementRevision += 1;
+      this.onServerReconciled?.(latest);
     }
-    if (
-      note.version === expectedVersion &&
-      noteRichTextDocumentsEqual(note.content, originalContent)
-    ) {
-      releaseRecoveredHold();
-      this.publish();
-      return 'unchanged';
-    }
-    releaseRecoveredHold();
-    if (note.version >= this.persisted.version) {
-      this.persisted = { id: note.id, version: note.version };
-      this.baseline = noteDraft(note);
-      this.knownTags = [...note.tags];
-      this.onServerReconciled?.(note);
-    }
+    this.attachmentMutationHeld = false;
+    this.attachmentOutcomeUnknown = false;
+    this.attachmentMutationOwner = null;
     this.phase = 'conflict';
     this.publish();
-    return 'conflict';
   }
 
   isImageMutationOwner(owner: NoteVersionedMutationOwner | null): owner is ImageMutationOwner {
@@ -539,6 +521,7 @@ export class NoteSaveCoordinator {
   }
 
   cancelImageMutation(owner: ImageMutationOwner): void {
+    this.imageMutationConflictNeedsServer = false;
     this.cancelVersionedMutation(owner);
   }
 
@@ -754,6 +737,7 @@ export class NoteSaveCoordinator {
 
   private async resolveConflictOnce(choice: 'keep-local' | 'load-server'): Promise<void> {
     if (this.disposed || this.paused || this.phase !== 'conflict' || !this.persisted) return;
+    if (choice === 'keep-local' && this.imageMutationConflictNeedsServer) return;
     if (this.inFlight) await this.inFlight;
     if (this.disposed || this.paused || this.phase !== 'conflict' || !this.persisted) return;
 
@@ -791,6 +775,7 @@ export class NoteSaveCoordinator {
       this.localRevision += 1;
       this.confirmedRevision = this.localRevision;
       this.replacementRevision += 1;
+      this.imageMutationConflictNeedsServer = false;
       this.phase = 'saved';
       this.onServerReconciled?.(latest);
       this.publish();
@@ -901,6 +886,7 @@ export class NoteSaveCoordinator {
       imageMutationBusy:
         this.isImageMutationOwner(this.attachmentMutationPreparingOwner) ||
         this.isImageMutationOwner(this.attachmentMutationOwner),
+      imageMutationConflictNeedsServer: this.imageMutationConflictNeedsServer,
       ...(this.pendingCreate
         ? {
             frozenCreateRequest: {

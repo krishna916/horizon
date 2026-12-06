@@ -33,10 +33,10 @@ vi.mock('@/user/session/sessionRuntime', () => ({
 }));
 
 vi.mock('./noteImageApi', () => ({ noteImageApi: state.api }));
-vi.mock('./NoteImageResources', () => ({ noteImageResources: state.resources }));
+vi.mock('./NoteImageResourcesContext', () => ({ useNoteImageResources: () => state.resources }));
 
 function createLease() {
-  const listeners = new Set<(snapshot: NoteImageResourceSnapshot) => void>();
+  const listeners = new Set<(snapshot: NoteImageResourceSnapshot, invalidated: boolean) => void>();
   const lease: NoteImageResourceLease = {
     snapshot: { status: 'loading' },
     subscribe: (listener) => {
@@ -44,12 +44,13 @@ function createLease() {
       return () => listeners.delete(listener);
     },
     retry: vi.fn(),
+    reportDecodeFailure: vi.fn(),
     release: vi.fn(),
   };
   return {
     lease,
     publish(snapshot: NoteImageResourceSnapshot) {
-      for (const listener of listeners) listener(snapshot);
+      for (const listener of listeners) listener(snapshot, false);
     },
   };
 }
@@ -102,7 +103,7 @@ describe('useNoteImageResource', () => {
       fileId: 'image-file',
       variant: 'original',
     });
-    await expect(request.load(new AbortController().signal)).resolves.toBe(blob);
+    await expect(request.load(new AbortController().signal)).resolves.toMatchObject({ blob });
     expect(state.api.getOriginal).toHaveBeenCalledWith(42, 'image-file', expect.any(AbortSignal));
 
     act(() => resource.publish({ status: 'ready', url: 'blob:private-image' }));
@@ -210,7 +211,9 @@ describe('useNoteImageResource', () => {
       act(() => result.current.ref(document.createElement('div')));
       await waitFor(() => expect(state.resources.acquire).toHaveBeenCalledOnce());
 
-      await expect(acquireRequest().load(new AbortController().signal)).resolves.toBe(blob);
+      await expect(acquireRequest().load(new AbortController().signal)).resolves.toMatchObject({
+        blob,
+      });
     }
   );
 
@@ -243,6 +246,35 @@ describe('useNoteImageResource', () => {
       'unsupported media type'
     );
   });
+
+  it.each([
+    ['inline; filename="safe map.png"', 'safe map.png'],
+    ['inline; filename="../private.png"', undefined],
+    ['inline; filename="bad\\r\\nname.png"', undefined],
+  ])(
+    'keeps only a safe original response filename from %s',
+    async (contentDisposition, filename) => {
+      const blob = new Blob(['image bytes'], { type: 'image/png' });
+      state.resources.acquire.mockReturnValue(createLease().lease);
+      state.api.getOriginal.mockResolvedValue({
+        headers: {
+          'content-type': 'image/png',
+          'content-disposition': contentDisposition,
+        },
+        data: blob,
+      });
+      const { result } = renderHook(() =>
+        useNoteImageResource({ ownerId: 7, noteId: 42, fileId: 'image-file', variant: 'original' })
+      );
+      act(() => result.current.ref(document.createElement('div')));
+      await waitFor(() => expect(state.resources.acquire).toHaveBeenCalledOnce());
+
+      const loaded = await acquireRequest().load(new AbortController().signal);
+      expect(loaded).toMatchObject({ blob });
+      if (filename) expect(loaded).toMatchObject({ filename });
+      else expect(loaded).not.toHaveProperty('filename');
+    }
+  );
 
   it('rejects a response that arrives after the session epoch changes', async () => {
     let resolveResponse!: (response: { headers: { 'content-type': string }; data: Blob }) => void;

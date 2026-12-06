@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AxiosResponse } from 'axios';
 import { useQueryClient } from '@tanstack/react-query';
-import type { RichTextDocument } from '@/components/rich-text/richTextDocument';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { getCurrentOwnerRevision, getCurrentSessionEpoch } from '@/user/session/sessionRuntime';
 import type { NoteSaveCoordinator, NoteSaveSnapshot } from '../NoteSaveCoordinator';
@@ -9,10 +8,12 @@ import type { NoteFileUploadQueue } from '../NoteFileUploadQueue';
 import type { NoteDetail } from '../types';
 import { noteImageApi } from './noteImageApi';
 import { NoteImageCoordinator } from './NoteImageCoordinator';
-import type { NoteImageEntry } from './NoteImageCoordinator';
+import { useNoteImageResources } from './NoteImageResourcesContext';
+import type { NoteImageEntry, NoteImageMutationOutcome } from './NoteImageCoordinator';
 import type { NoteImageRecoveryState } from './noteImageRecovery';
 import type { NoteImageEditorContext } from './noteImageExtension';
 import type { NoteImageEditorAdapter, NoteImageRemovalCandidate } from './noteImageMechanics';
+import { imageReferenceCounts } from './noteImageDocument';
 import { noteImageQueryKeys, setNoteDetailIfNewer } from '../queries';
 
 interface UseNoteImagesOptions {
@@ -66,6 +67,7 @@ export function useNoteImages({
   const queryClient = useQueryClient();
   const session = useAuthSession();
   const [runtime] = useState(() => createRuntime(session, ownerId));
+  const imageResources = useNoteImageResources();
   const identityRef = useRef(identity(session, ownerId));
   const recoveryRef = useRef<NoteImageRecoveryState | undefined>(recovery ?? undefined);
   const onRecoverySnapshotRef = useRef(onRecoverySnapshot);
@@ -146,6 +148,7 @@ export function useNoteImages({
   useEffect(() => {
     const nextIdentity = identity(session, ownerId);
     if (identityRef.current !== nextIdentity) {
+      imageResources?.invalidateAll();
       const canCapture = session.phase === 'verifying' || session.phase === 'retryable-error';
       if (canCapture) {
         const currentRecovery = coordinator.recoverySnapshot();
@@ -162,7 +165,7 @@ export function useNoteImages({
     if (session.phase === 'verified' && session.verifiedUserId === ownerId && adapterRef.current) {
       coordinator.restore(adapterRef.current, recoveryRef.current);
     }
-  }, [coordinator, ownerId, session]);
+  }, [coordinator, imageResources, ownerId, session]);
 
   const onImageFiles = useCallback(
     (files: readonly File[], position: number, adapter: NoteImageEditorAdapter) => {
@@ -171,9 +174,28 @@ export function useNoteImages({
     [coordinator]
   );
   const onConfirmRemoval = useCallback(
-    (candidate: NoteImageRemovalCandidate, adapter: NoteImageEditorAdapter) =>
-      coordinator.confirmRemoval(candidate, adapter),
-    [coordinator]
+    async (candidate: NoteImageRemovalCandidate, adapter: NoteImageEditorAdapter) => {
+      const outcome = await coordinator.confirmRemoval(candidate, adapter);
+      const affectedNoteId =
+        outcome.kind === 'committed'
+          ? outcome.note.id
+          : outcome.kind === 'conflict'
+            ? (outcome.latest?.id ?? saveLane.snapshot().persisted?.id)
+            : undefined;
+      if (
+        affectedNoteId !== undefined &&
+        (outcome.kind === 'committed' ||
+          (outcome.kind === 'conflict' && outcome.committedVersion !== undefined))
+      ) {
+        const remaining = imageReferenceCounts(candidate.proposedDocument);
+        for (const { fileId } of candidate.affectedImages) {
+          if ((remaining.get(fileId) ?? 0) === 0)
+            imageResources?.invalidateFile(ownerId, affectedNoteId, fileId);
+        }
+      }
+      return outcome;
+    },
+    [coordinator, imageResources, ownerId, saveLane]
   );
   const onEditorReady = useCallback(
     (adapter: NoteImageEditorAdapter) => {
@@ -183,6 +205,10 @@ export function useNoteImages({
     },
     [coordinator, ownerId, session.phase, session.verifiedUserId]
   );
+  const onEditorDocumentChanged = useCallback(() => {
+    if (!suppressRecoveryCallback.current)
+      onRecoverySnapshotRef.current?.(coordinator.recoverySnapshot());
+  }, [coordinator]);
   const retry = useCallback((id: string) => coordinator.retry(id), [coordinator]);
   const retryAll = useCallback(() => coordinator.retryAll(), [coordinator]);
   const cancel = useCallback((id: string) => coordinator.cancel(id), [coordinator]);
@@ -223,14 +249,16 @@ export function useNoteImages({
     readonly onConfirmRemoval: (
       candidate: NoteImageRemovalCandidate,
       adapter: NoteImageEditorAdapter
-    ) => Promise<RichTextDocument | null | undefined>;
+    ) => Promise<NoteImageMutationOutcome>;
     readonly onEditorReady: (adapter: NoteImageEditorAdapter) => void;
   } = {
     ownerId,
     noteId: saveSnapshot.persisted ? String(saveSnapshot.persisted.id) : null,
+    resources: imageResources,
     onImageFiles,
     onConfirmRemoval,
     onEditorReady,
+    onEditorDocumentChanged,
   };
 
   return {

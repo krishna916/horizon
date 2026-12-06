@@ -4,6 +4,7 @@ import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import {
   isSupportedNoteRichTextDocument,
+  noteImageEditorDocumentMatches,
   noteRichTextDocumentsEqual,
   normalizeNoteRichTextDocument,
   toNoteEditorDocument,
@@ -46,6 +47,10 @@ export interface NoteImageEditorAdapter {
   resolveAnchor: (placeholderId: string) => number | null;
   insertPlaceholder: (placeholderId: string, position: number) => void;
   removePlaceholder: (placeholderId: string) => void;
+  updatePlaceholder: (
+    placeholderId: string,
+    presentation: NoteImagePlaceholderPresentation
+  ) => void;
   buildInsertionCandidate: (
     placeholderId: string,
     fileId: string,
@@ -54,6 +59,7 @@ export interface NoteImageEditorAdapter {
   isCurrentRemovalCandidate: (candidate: NoteImageRemovalCandidate) => boolean;
   applyCommittedInsertion: (
     placeholderId: string,
+    fileId: string,
     expectedRevision: number,
     originalDocument: RichTextDocument | null,
     proposedDocument: RichTextDocument | null,
@@ -63,12 +69,28 @@ export interface NoteImageEditorAdapter {
     candidate: NoteImageRemovalCandidate,
     committedDocument: RichTextDocument | null
   ) => 'applied' | 'stale' | 'invalid';
+  applyAuthoritativeDocument: (
+    document: RichTextDocument | null,
+    expectedCurrentDocument?: RichTextDocument | null | readonly (RichTextDocument | null)[]
+  ) => 'applied' | 'stale' | 'invalid';
 }
 
 interface PlaceholderState {
   readonly decorations: DecorationSet;
   readonly nextOrder: number;
   readonly invalidatedIds: readonly string[];
+  readonly presentations: ReadonlyMap<string, NoteImagePlaceholderPresentation>;
+}
+
+export interface NoteImagePlaceholderPresentation {
+  readonly filename: string;
+  readonly phase: string;
+  readonly progress: number;
+  readonly error: string | null;
+  readonly retryable: boolean;
+  readonly cancelable: boolean;
+  readonly onRetry?: () => void;
+  readonly onCancel?: () => void;
 }
 
 interface RevisionState {
@@ -77,7 +99,21 @@ interface RevisionState {
 
 type PlaceholderAction =
   | { readonly type: 'add'; readonly id: string; readonly position: number }
+  | {
+      readonly type: 'update';
+      readonly id: string;
+      readonly presentation: NoteImagePlaceholderPresentation;
+    }
   | { readonly type: 'remove'; readonly id: string }
+  | {
+      readonly type: 'commit';
+      readonly id: string;
+      readonly relocations: readonly {
+        readonly id: string;
+        readonly position: number;
+        readonly order: number;
+      }[];
+    }
   | { readonly type: 'clear-invalidated' };
 
 interface ImageNodeLike {
@@ -92,6 +128,11 @@ export interface NoteImageMechanics {
   addPlaceholder: (editor: Editor, id: string, position: number) => void;
   insertPlaceholder: (editor: Editor, id: string, position: number) => void;
   removePlaceholder: (editor: Editor, id: string) => void;
+  updatePlaceholder: (
+    editor: Editor,
+    id: string,
+    presentation: NoteImagePlaceholderPresentation
+  ) => void;
   placeholdersAt: (editor: Editor) => NoteImagePlaceholder[];
   resolveAnchor: (editor: Editor, id: string) => number | null;
   captureAnchor: (editor: Editor) => NoteImageSelectionAnchor;
@@ -106,6 +147,7 @@ export interface NoteImageMechanics {
   applyCommittedInsertion: (
     editor: Editor,
     placeholderId: string,
+    fileId: string,
     expectedRevision: number,
     originalDocument: RichTextDocument | null,
     proposedDocument: RichTextDocument | null,
@@ -118,6 +160,11 @@ export interface NoteImageMechanics {
     editor: Editor,
     candidate: NoteImageRemovalCandidate,
     committedDocument: RichTextDocument | null
+  ) => 'applied' | 'stale' | 'invalid';
+  applyAuthoritativeDocument: (
+    editor: Editor,
+    document: RichTextDocument | null,
+    expectedCurrentDocument?: RichTextDocument | null | readonly (RichTextDocument | null)[]
   ) => 'applied' | 'stale' | 'invalid';
   resetHistory: (editor: Editor) => void;
 }
@@ -134,12 +181,15 @@ export function createNoteImageEditorAdapter(
       mechanics.insertPlaceholder(editor, placeholderId, position),
     removePlaceholder: (placeholderId: string) =>
       mechanics.removePlaceholder(editor, placeholderId),
+    updatePlaceholder: (placeholderId, presentation) =>
+      mechanics.updatePlaceholder(editor, placeholderId, presentation),
     buildInsertionCandidate: (placeholderId: string, fileId: string, alt?: string | null) =>
       mechanics.buildInsertionCandidate(editor, placeholderId, fileId, alt),
     isCurrentRemovalCandidate: (candidate: NoteImageRemovalCandidate) =>
       mechanics.isCurrentRemovalCandidate(editor, candidate),
     applyCommittedInsertion: (
       placeholderId: string,
+      fileId: string,
       expectedRevision: number,
       originalDocument: RichTextDocument | null,
       proposedDocument: RichTextDocument | null,
@@ -148,6 +198,7 @@ export function createNoteImageEditorAdapter(
       mechanics.applyCommittedInsertion(
         editor,
         placeholderId,
+        fileId,
         expectedRevision,
         originalDocument,
         proposedDocument,
@@ -157,6 +208,8 @@ export function createNoteImageEditorAdapter(
       candidate: NoteImageRemovalCandidate,
       committedDocument: RichTextDocument | null
     ) => mechanics.applyConfirmedDocument(editor, candidate, committedDocument),
+    applyAuthoritativeDocument: (document, expectedCurrentDocument) =>
+      mechanics.applyAuthoritativeDocument(editor, document, expectedCurrentDocument),
   };
   return Object.freeze(adapter);
 }
@@ -174,7 +227,12 @@ export function createNoteImageMechanics(
   const placeholders = new Plugin<PlaceholderState>({
     key: placeholderKey,
     state: {
-      init: () => ({ decorations: DecorationSet.empty, nextOrder: 0, invalidatedIds: [] }),
+      init: () => ({
+        decorations: DecorationSet.empty,
+        nextOrder: 0,
+        invalidatedIds: [],
+        presentations: new Map(),
+      }),
       apply(transaction, previous) {
         const removedIds: string[] = [];
         let decorations = previous.decorations.map(transaction.mapping, transaction.doc, {
@@ -183,6 +241,8 @@ export function createNoteImageMechanics(
           },
         });
         let nextOrder = previous.nextOrder;
+        const presentations = new Map(previous.presentations);
+        const relocatedIds = new Set<string>();
         const action = transaction.getMeta(placeholderKey) as PlaceholderAction | undefined;
         if (action?.type === 'add') {
           if (
@@ -190,15 +250,20 @@ export function createNoteImageMechanics(
             action.position >= 0 &&
             action.position <= transaction.doc.content.size
           ) {
-            const decoration = Decoration.widget(
+            const presentation: NoteImagePlaceholderPresentation = {
+              filename: 'Image',
+              phase: 'Waiting to upload',
+              progress: 0,
+              error: null,
+              retryable: false,
+              cancelable: false,
+            };
+            presentations.set(action.id, presentation);
+            const decoration = placeholderDecoration(
               action.position,
-              () => {
-                const element = document.createElement('span');
-                element.dataset.noteImagePlaceholder = action.id;
-                element.setAttribute('aria-hidden', 'true');
-                return element;
-              },
-              { id: action.id, order: nextOrder++, side: 1 }
+              action.id,
+              nextOrder++,
+              presentation
             );
             decorations = decorations.add(transaction.doc, [decoration]);
           }
@@ -206,13 +271,65 @@ export function createNoteImageMechanics(
           decorations = decorations.remove(
             decorations.find().filter((decoration) => decoration.spec.id === action.id)
           );
+          presentations.delete(action.id);
+        } else if (action?.type === 'commit') {
+          decorations = decorations.remove(
+            decorations
+              .find()
+              .filter(
+                (decoration) =>
+                  decoration.spec.id === action.id ||
+                  action.relocations.some((relocation) => relocation.id === decoration.spec.id)
+              )
+          );
+          presentations.delete(action.id);
+          for (const relocation of action.relocations) {
+            const presentation = presentations.get(relocation.id);
+            if (
+              !presentation ||
+              !Number.isInteger(relocation.position) ||
+              relocation.position < 0 ||
+              relocation.position > transaction.doc.content.size
+            )
+              continue;
+            decorations = decorations.add(transaction.doc, [
+              placeholderDecoration(
+                relocation.position,
+                relocation.id,
+                relocation.order,
+                presentation
+              ),
+            ]);
+            relocatedIds.add(relocation.id);
+          }
+        } else if (action?.type === 'update') {
+          presentations.set(action.id, action.presentation);
+          const current = decorations.find().find((decoration) => decoration.spec.id === action.id);
+          if (current) {
+            decorations = decorations
+              .remove([current])
+              .add(transaction.doc, [
+                placeholderDecoration(
+                  current.from,
+                  action.id,
+                  Number(current.spec.order),
+                  action.presentation
+                ),
+              ]);
+          }
+        }
+        for (const removedId of removedIds) {
+          if (!relocatedIds.has(removedId)) presentations.delete(removedId);
         }
 
         return {
           decorations,
           nextOrder,
           invalidatedIds:
-            action?.type === 'clear-invalidated' ? [] : [...previous.invalidatedIds, ...removedIds],
+            action?.type === 'clear-invalidated'
+              ? []
+              : [...previous.invalidatedIds, ...removedIds].filter((id) => !relocatedIds.has(id)),
+          presentations,
         };
       },
     },
@@ -220,6 +337,21 @@ export function createNoteImageMechanics(
       decorations(state) {
         return placeholderKey.getState(state)?.decorations ?? null;
       },
+    },
+    view: (view) => {
+      const refreshWidgets = () => {
+        const presentations = placeholderKey.getState(view.state)?.presentations;
+        if (!presentations) return;
+        for (const element of view.dom.querySelectorAll<HTMLElement>(
+          '[data-note-image-placeholder]'
+        )) {
+          const id = element.dataset.noteImagePlaceholder;
+          const presentation = id ? presentations.get(id) : undefined;
+          if (presentation) refreshPlaceholderElement(element, presentation);
+        }
+      };
+      refreshWidgets();
+      return { update: refreshWidgets };
     },
   });
 
@@ -271,6 +403,11 @@ export function createNoteImageMechanics(
     },
     removePlaceholder(editor, id) {
       editor.view.dispatch(editor.state.tr.setMeta(placeholderKey, { type: 'remove', id }));
+    },
+    updatePlaceholder(editor, id, presentation) {
+      editor.view.dispatch(
+        editor.state.tr.setMeta(placeholderKey, { type: 'update', id, presentation })
+      );
     },
     placeholdersAt(editor) {
       const state = placeholderKey.getState(editor.state);
@@ -327,6 +464,7 @@ export function createNoteImageMechanics(
     applyCommittedInsertion(
       editor,
       placeholderId,
+      fileId,
       expectedRevision,
       originalDocument,
       proposedDocument,
@@ -334,30 +472,60 @@ export function createNoteImageMechanics(
     ) {
       const activeRevision = revisionKey.getState(editor.state)?.revision ?? 0;
       const currentDocument = editor.state.doc.toJSON() as RichTextDocument;
-      if (
-        activeRevision !== expectedRevision ||
-        !noteRichTextDocumentsEqual(currentDocument, originalDocument) ||
-        this.resolveAnchor(editor, placeholderId) === null
-      ) {
+      const resolvedAnchor = this.resolveAnchor(editor, placeholderId);
+      const documentMatches = noteRichTextDocumentsEqual(currentDocument, originalDocument);
+      if (activeRevision !== expectedRevision || !documentMatches || resolvedAnchor === null) {
         return 'stale';
       }
+      if (!isCanonicalUuid(fileId)) return 'invalid';
+      let fileAlreadyExists = false;
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === 'image' && node.attrs.fileId === fileId) fileAlreadyExists = true;
+      });
+      if (fileAlreadyExists) return 'invalid';
+      const supported = isSupportedNoteRichTextDocument(committedDocument);
+      const documentsMatch = noteRichTextDocumentsEqual(proposedDocument, committedDocument);
+      if (!supported || !documentsMatch) return 'invalid';
+      const image = editor.schema.nodes.image?.create({ fileId });
+      if (!image) return 'invalid';
+      const insertion = editor.state.tr.insert(resolvedAnchor, image);
       if (
-        !isSupportedNoteRichTextDocument(committedDocument) ||
-        !noteRichTextDocumentsEqual(proposedDocument, committedDocument)
+        !noteImageEditorDocumentMatches(
+          insertion.doc.toJSON() as RichTextDocument,
+          committedDocument
+        )
+      )
+        return 'invalid';
+      let mappedAnchor: number | null = null;
+      insertion.doc.descendants((node, position) => {
+        if (node.type.name === 'image' && node.attrs.fileId === fileId)
+          mappedAnchor = position + node.nodeSize;
+      });
+      if (mappedAnchor === null) return 'invalid';
+      const relocations = (placeholderKey.getState(editor.state)?.decorations.find() ?? [])
+        .filter(
+          (decoration) => decoration.spec.id !== placeholderId && decoration.from === resolvedAnchor
+        )
+        .flatMap((decoration) => {
+          const id = decoration.spec.id;
+          return typeof id === 'string'
+            ? [{ id, position: mappedAnchor, order: Number(decoration.spec.order) }]
+            : [];
+        });
+      const transaction = insertion
+        .setMeta(commitKey, commitCapability)
+        .setMeta('preventUpdate', true)
+        .setMeta('addToHistory', false)
+        .setMeta(placeholderKey, { type: 'commit', id: placeholderId, relocations });
+      editor.view.dispatch(transaction);
+      if (
+        !noteImageEditorDocumentMatches(
+          editor.state.doc.toJSON() as RichTextDocument,
+          committedDocument
+        )
       ) {
         return 'invalid';
       }
-      const replacement = editor.schema.nodeFromJSON(toNoteEditorDocument(committedDocument));
-      const oldContent = editor.state.doc.content;
-      const start = oldContent.findDiffStart(replacement.content);
-      const end = oldContent.findDiffEnd(replacement.content);
-      if (start === null || end === null) return 'invalid';
-      const transaction = editor.state.tr
-        .replaceWith(start, end.a, replacement.content.cut(start, end.b))
-        .setMeta(commitKey, commitCapability)
-        .setMeta('addToHistory', false)
-        .setMeta(placeholderKey, { type: 'remove', id: placeholderId });
-      editor.view.dispatch(transaction);
       resetHistory(editor);
       return 'applied';
     },
@@ -394,26 +562,67 @@ export function createNoteImageMechanics(
         return 'invalid';
       }
 
-      const replacement = editor.schema.nodeFromJSON(toNoteEditorDocument(committedDocument));
+      const result = this.applyAuthoritativeDocument(
+        editor,
+        committedDocument,
+        candidate.originalDocument
+      );
+      if (result !== 'applied') return result;
+      pendingCandidate = null;
+      return 'applied';
+    },
+    applyAuthoritativeDocument(editor, authoritativeDocument, expectedCurrentDocument) {
+      if (!isSupportedNoteRichTextDocument(authoritativeDocument)) return 'invalid';
+      const currentDocument = editor.state.doc.toJSON() as RichTextDocument;
+      const expectedDocuments = Array.isArray(expectedCurrentDocument)
+        ? expectedCurrentDocument
+        : expectedCurrentDocument === undefined
+          ? null
+          : [expectedCurrentDocument];
+      if (
+        expectedDocuments &&
+        !expectedDocuments.some((expected) => noteRichTextDocumentsEqual(currentDocument, expected))
+      )
+        return 'stale';
+
+      const replacement = editor.schema.nodeFromJSON(toNoteEditorDocument(authoritativeDocument));
       const oldContent = editor.state.doc.content;
       const start = oldContent.findDiffStart(replacement.content);
       const end = oldContent.findDiffEnd(replacement.content);
-      if (start === null || end === null) {
-        pendingCandidate = null;
-        return 'invalid';
+      if (start !== null && end !== null) {
+        // Repeated identical image nodes can make the prefix/suffix diff ranges overlap.
+        const diffRangeIsValid = start <= end.a && start <= end.b;
+        const transaction = editor.state.tr
+          .replaceWith(
+            diffRangeIsValid ? start : 0,
+            diffRangeIsValid ? end.a : oldContent.size,
+            diffRangeIsValid ? replacement.content.cut(start, end.b) : replacement.content
+          )
+          .setMeta(commitKey, commitCapability)
+          .setMeta('preventUpdate', true)
+          .setMeta('addToHistory', false);
+        editor.view.dispatch(transaction);
       }
-      // Repeated identical image nodes can make the prefix/suffix diff ranges overlap.
-      const diffRangeIsValid = start <= end.a && start <= end.b;
-      const transaction = editor.state.tr
-        .replaceWith(
-          diffRangeIsValid ? start : 0,
-          diffRangeIsValid ? end.a : oldContent.size,
-          diffRangeIsValid ? replacement.content.cut(start, end.b) : replacement.content
+      if (
+        !noteImageEditorDocumentMatches(
+          editor.state.doc.toJSON() as RichTextDocument,
+          authoritativeDocument
         )
-        .setMeta(commitKey, commitCapability)
-        .setMeta('addToHistory', false);
-      editor.view.dispatch(transaction);
-      pendingCandidate = null;
+      ) {
+        const fullReplacement = editor.state.tr
+          .replaceWith(0, editor.state.doc.content.size, replacement.content)
+          .setMeta(commitKey, commitCapability)
+          .setMeta('preventUpdate', true)
+          .setMeta('addToHistory', false);
+        editor.view.dispatch(fullReplacement);
+        if (
+          !noteImageEditorDocumentMatches(
+            editor.state.doc.toJSON() as RichTextDocument,
+            authoritativeDocument
+          )
+        )
+          return 'invalid';
+      }
       resetHistory(editor);
       return 'applied';
     },
@@ -424,6 +633,113 @@ export function createNoteImageMechanics(
     editor.unregisterPlugin('history');
     editor.registerPlugin(history());
   }
+}
+
+function placeholderDecoration(
+  position: number,
+  id: string,
+  order: number,
+  presentation: NoteImagePlaceholderPresentation
+) {
+  return Decoration.widget(
+    position,
+    () => {
+      const element = document.createElement('span');
+      element.dataset.noteImagePlaceholder = id;
+      element.contentEditable = 'false';
+      element.setAttribute('role', 'group');
+      element.className =
+        'mx-1 inline-flex max-w-full flex-wrap items-center gap-2 rounded border border-border bg-muted/30 px-2 py-1 align-middle text-xs';
+      const status = document.createElement('span');
+      status.dataset.placeholderStatus = 'true';
+      status.tabIndex = -1;
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      element.append(status);
+      refreshPlaceholderElement(element, presentation);
+      return element;
+    },
+    { id, order, key: id, side: 1 }
+  );
+}
+
+const placeholderActions = new WeakMap<HTMLButtonElement, () => void>();
+
+function refreshPlaceholderElement(
+  element: HTMLElement,
+  presentation: NoteImagePlaceholderPresentation
+): void {
+  element.setAttribute('aria-label', `Inline image upload: ${presentation.filename}`);
+  const status = element.querySelector<HTMLElement>('[data-placeholder-status="true"]');
+  if (!status) return;
+  status.textContent = `${presentation.filename} · ${presentation.phase}${
+    presentation.phase === 'Uploading' ? ` · ${presentation.progress}%` : ''
+  }${presentation.error ? ` · ${presentation.error}` : ''}`;
+
+  const showProgress = presentation.phase === 'Uploading';
+  let progress = element.querySelector<HTMLProgressElement>('progress');
+  if (showProgress && !progress) {
+    progress = document.createElement('progress');
+    progress.max = 100;
+    element.insertBefore(progress, element.querySelector('button'));
+  } else if (!showProgress && progress) {
+    progress.remove();
+    progress = null;
+  }
+  if (progress) {
+    progress.value = Math.min(100, Math.max(0, presentation.progress));
+    progress.setAttribute('aria-label', `Uploading ${presentation.filename}`);
+  }
+
+  updatePlaceholderButton(
+    element,
+    'retry',
+    'Retry image upload',
+    presentation.retryable ? presentation.onRetry : undefined,
+    status
+  );
+  updatePlaceholderButton(
+    element,
+    'cancel',
+    'Cancel image upload',
+    presentation.cancelable ? presentation.onCancel : undefined,
+    status
+  );
+}
+
+function updatePlaceholderButton(
+  element: HTMLElement,
+  actionName: 'retry' | 'cancel',
+  label: string,
+  action: (() => void) | undefined,
+  status: HTMLElement
+): void {
+  let button = element.querySelector<HTMLButtonElement>(
+    `[data-placeholder-action="${actionName}"]`
+  );
+  if (!action) {
+    if (button) {
+      const wasFocused = document.activeElement === button;
+      button.remove();
+      if (wasFocused) status.focus();
+    }
+    return;
+  }
+  if (!button) {
+    button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.placeholderAction = actionName;
+    button.textContent = label;
+    button.className = 'font-medium underline';
+    button.addEventListener('mousedown', (event) => event.preventDefault());
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      placeholderActions.get(button!)?.();
+    });
+    element.append(button);
+  }
+  placeholderActions.set(button, action);
 }
 
 function createRemovalCandidate(

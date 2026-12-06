@@ -1,9 +1,17 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Editor } from '@tiptap/core';
+import { NodeSelection } from '@tiptap/pm/state';
 import { describe, expect, it, vi } from 'vitest';
 import { RichTextEditor } from '@/components/rich-text/RichTextEditor';
+import { getRichTextExtensions } from '@/components/rich-text/richTextExtensions';
 import type { RichTextDocument } from '@/components/rich-text/richTextDocument';
+import type { NoteImageMutationOutcome } from './NoteImageCoordinator';
 import { NOTE_IMAGE_CLIPBOARD_TYPE } from './noteImageExtension';
-import type { NoteImageRemovalCandidate } from './noteImageMechanics';
+import {
+  createNoteImageMechanics,
+  type NoteImageEditorAdapter,
+  type NoteImageRemovalCandidate,
+} from './noteImageMechanics';
 
 vi.mock('./useNoteImageResource', () => ({
   useNoteImageResource: () => ({
@@ -27,8 +35,9 @@ function noteImageOptions(
   overrides: Partial<{
     onImageFiles: (files: readonly File[], position: number) => void;
     onConfirmRemoval: (
-      candidate: NoteImageRemovalCandidate
-    ) => Promise<RichTextDocument | null | undefined>;
+      candidate: NoteImageRemovalCandidate,
+      adapter: NoteImageEditorAdapter
+    ) => Promise<NoteImageMutationOutcome>;
   }> = {}
 ) {
   return {
@@ -58,6 +67,44 @@ function clipboardData(values: Record<string, string>, files: File[] = []) {
     getData: (type: string) => values[type] ?? '',
     setData: vi.fn(),
   };
+}
+
+function selectImage(editor: Editor) {
+  let imagePosition = -1;
+  editor.state.doc.descendants((node, position) => {
+    if (node.type.name === 'image') {
+      imagePosition = position;
+      return false;
+    }
+    return true;
+  });
+  if (imagePosition < 0) throw new Error('The test document has no inline image.');
+  editor.view.dispatch(
+    editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, imagePosition))
+  );
+}
+
+function createClipboardEditor(onClipboardCutBlocked: () => void) {
+  const element = document.createElement('div');
+  document.body.appendChild(element);
+  const editor = new Editor({
+    element,
+    extensions: getRichTextExtensions({
+      noteImages: {
+        mechanics: createNoteImageMechanics(),
+        getContext: () => ({ ownerId: 12, noteId: '42', onClipboardCutBlocked }),
+      },
+    }),
+    content: NOTE_CONTENT,
+  });
+  return { editor, element };
+}
+
+function dispatchClipboardEvent(editor: Editor, type: 'copy' | 'cut', dataTransfer: DataTransfer) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', { value: dataTransfer });
+  editor.view.dom.dispatchEvent(event);
+  return event;
 }
 
 describe('Note-only inline image editor', () => {
@@ -110,10 +157,123 @@ describe('Note-only inline image editor', () => {
     );
   });
 
+  it('admits a supported image filename when the browser reports an empty MIME type', () => {
+    const onImageFiles = vi.fn();
+    const file = new File(['png bytes'], 'photo.png', { type: '' });
+    render(
+      <RichTextEditor
+        value={null}
+        onChange={vi.fn()}
+        ariaLabel="Note content"
+        noteImages={noteImageOptions({ onImageFiles })}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Choose inline images'), {
+      target: { files: [file] },
+    });
+
+    expect(onImageFiles).toHaveBeenCalledWith(
+      [file],
+      expect.any(Number),
+      expect.objectContaining({ buildInsertionCandidate: expect.any(Function) })
+    );
+  });
+
+  it('rejects an unsupported image extension even when the browser reports an allowed MIME type', async () => {
+    const onImageFiles = vi.fn();
+    const file = new File(['svg bytes'], 'drawing.svg', { type: 'image/png' });
+    render(
+      <RichTextEditor
+        value={null}
+        onChange={vi.fn()}
+        ariaLabel="Note content"
+        noteImages={noteImageOptions({ onImageFiles })}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Choose inline images'), {
+      target: { files: [file] },
+    });
+
+    expect(onImageFiles).not.toHaveBeenCalled();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Choose a JPEG, PNG, WebP, or GIF image.'
+    );
+  });
+
+  it('explains when an unsupported file is rejected instead of silently ignoring it', async () => {
+    const onImageFiles = vi.fn();
+    const file = new File(['notes'], 'readme.txt', { type: 'text/plain' });
+    render(
+      <RichTextEditor
+        value={null}
+        onChange={vi.fn()}
+        ariaLabel="Note content"
+        noteImages={noteImageOptions({ onImageFiles })}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Choose inline images'), {
+      target: { files: [file] },
+    });
+
+    expect(onImageFiles).not.toHaveBeenCalled();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Choose a JPEG, PNG, WebP, or GIF image.'
+    );
+  });
+
+  it('keeps an uncertain removal fenced and exposes retry outside the confirmation dialog', async () => {
+    const onChange = vi.fn();
+    const confirmed = vi.fn(async () => ({
+      kind: 'outcome-unknown' as const,
+      message: 'The image removal result is unknown. Retry to check the same request.',
+    }));
+    render(
+      <RichTextEditor
+        value={NOTE_CONTENT}
+        onChange={onChange}
+        ariaLabel="Note content"
+        noteImages={noteImageOptions({ onConfirmRemoval: confirmed })}
+      />
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove inline image: A mountain' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Remove inline image?' });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('result is unknown');
+    expect(dialog).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry image removal' })).toHaveFocus();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('captures a deletion and applies the document only after the server callback succeeds', async () => {
     const onChange = vi.fn();
     const confirmed = vi.fn(
-      async (candidate: NoteImageRemovalCandidate) => candidate.proposedDocument
+      async (candidate: NoteImageRemovalCandidate, adapter: NoteImageEditorAdapter) => {
+        expect(
+          adapter.applyAuthoritativeDocument(candidate.proposedDocument, candidate.originalDocument)
+        ).toBe('applied');
+        return {
+          kind: 'committed' as const,
+          committedVersion: 4,
+          note: {
+            id: 42,
+            title: null,
+            content: candidate.proposedDocument,
+            tags: [],
+            attachmentCount: 0,
+            imageCount: 0,
+            version: 4,
+            inbox: false,
+            archivedAt: null,
+            createdAt: '2026-12-05T00:00:00Z',
+            updatedAt: '2026-12-05T00:00:00Z',
+          },
+        };
+      }
     );
     render(
       <RichTextEditor
@@ -127,15 +287,27 @@ describe('Note-only inline image editor', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Remove inline image: A mountain' }));
     const dialog = await screen.findByRole('dialog', { name: 'Remove inline image?' });
     expect(dialog).toHaveTextContent('removes 1 image occurrence');
+    expect(dialog).toHaveTextContent(
+      'Removing the last occurrence schedules the image file for cleanup.'
+    );
+    const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+    const confirm = within(dialog).getByRole('button', { name: 'Confirm removal' });
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(confirm).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(confirm).toHaveFocus();
     expect(onChange).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
     await waitFor(() => expect(confirmed).toHaveBeenCalledOnce());
-    await waitFor(() => expect(onChange).toHaveBeenCalledOnce());
     expect(confirmed.mock.calls[0]?.[0].affectedImages).toEqual([
       { fileId: IMAGE_ID, removedOccurrences: 1 },
     ]);
-    expect(imageCount(onChange.mock.calls[0]?.[0] as RichTextDocument)).toBe(0);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('img', { name: 'A mountain' })).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -158,7 +330,30 @@ describe('Note-only inline image editor', () => {
       ],
     };
     const onChange = vi.fn();
-    const confirmed = vi.fn(async () => committedDocument);
+    const confirmed = vi.fn(
+      async (_candidate: NoteImageRemovalCandidate, adapter: NoteImageEditorAdapter) => {
+        expect(adapter.applyAuthoritativeDocument(committedDocument, duplicateDocument)).toBe(
+          'applied'
+        );
+        return {
+          kind: 'committed' as const,
+          committedVersion: 4,
+          note: {
+            id: 42,
+            title: null,
+            content: committedDocument,
+            tags: [],
+            attachmentCount: 0,
+            imageCount: 1,
+            version: 4,
+            inbox: false,
+            archivedAt: null,
+            createdAt: '2026-12-05T00:00:00Z',
+            updatedAt: '2026-12-05T00:00:00Z',
+          },
+        };
+      }
+    );
     render(
       <RichTextEditor
         value={duplicateDocument}
@@ -170,14 +365,16 @@ describe('Note-only inline image editor', () => {
 
     expect(await screen.findAllByRole('img', { name: 'A mountain' })).toHaveLength(2);
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove inline image: A mountain' })[0]!);
-    expect(await screen.findByRole('dialog', { name: 'Remove inline image?' })).toHaveTextContent(
-      'removes 1 image occurrence'
+    const dialog = await screen.findByRole('dialog', { name: 'Remove inline image?' });
+    expect(dialog).toHaveTextContent('removes 1 image occurrence');
+    expect(dialog).toHaveTextContent(
+      'The image stays attached to this Note because another occurrence remains.'
     );
     fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
 
     await waitFor(() => expect(confirmed).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(imageCount(onChange.mock.calls.at(-1)?.[0] as RichTextDocument)).toBe(1);
+    expect(onChange).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getAllByRole('img', { name: 'A mountain' })).toHaveLength(1));
   });
 
@@ -201,7 +398,9 @@ describe('Note-only inline image editor', () => {
     fireEvent.click(removeButton);
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Your note content is unchanged');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The image change was not saved. Your Note content is unchanged.'
+    );
     expect(imageCount(NOTE_CONTENT)).toBe(1);
     expect(onChange).not.toHaveBeenCalled();
 
@@ -307,5 +506,43 @@ describe('Note-only inline image editor', () => {
     expect(
       emptyEditor.querySelector('img[src^="https://outside.invalid/"]')
     ).not.toBeInTheDocument();
+  });
+
+  it('copies the selected image reference and blocks cutting inline images', () => {
+    const onClipboardCutBlocked = vi.fn();
+    const { editor, element } = createClipboardEditor(onClipboardCutBlocked);
+    const values = new Map<string, string>();
+    const transfer = {
+      files: [],
+      items: [],
+      types: [],
+      clearData: (type?: string) => {
+        if (type) values.delete(type);
+        else values.clear();
+      },
+      getData: (type: string) => values.get(type) ?? '',
+      setData: (type: string, value: string) => values.set(type, value),
+    } as unknown as DataTransfer;
+
+    try {
+      selectImage(editor);
+      dispatchClipboardEvent(editor, 'copy', transfer);
+      expect(JSON.parse(values.get(NOTE_IMAGE_CLIPBOARD_TYPE) ?? '')).toMatchObject({
+        version: 1,
+        ownerId: 12,
+        noteId: '42',
+        slice: {
+          content: [{ type: 'image', attrs: { fileId: IMAGE_ID, alt: 'A mountain' } }],
+        },
+      });
+
+      selectImage(editor);
+      const cutEvent = dispatchClipboardEvent(editor, 'cut', transfer);
+      expect(cutEvent.defaultPrevented).toBe(true);
+      expect(onClipboardCutBlocked).toHaveBeenCalledOnce();
+    } finally {
+      editor.destroy();
+      element.remove();
+    }
   });
 });

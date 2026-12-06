@@ -1,6 +1,7 @@
 import { Editor, Extension, Node } from '@tiptap/core';
 import { StarterKit } from '@tiptap/starter-kit';
 import { undo } from '@tiptap/pm/history';
+import { Plugin } from '@tiptap/pm/state';
 import type { JSONContent } from '@tiptap/core';
 import { describe, expect, it } from 'vitest';
 import {
@@ -11,6 +12,8 @@ import {
 
 const FIRST = '6117d451-3242-4ad7-8a5f-0befbd67a101';
 const SECOND = '6117d451-3242-4ad7-8a5f-0befbd67a102';
+const THIRD = '6117d451-3242-4ad7-8a5f-0befbd67a103';
+const FOURTH = '6117d451-3242-4ad7-8a5f-0befbd67a104';
 
 const ImageNode = Node.create({
   name: 'image',
@@ -26,13 +29,30 @@ const ImageNode = Node.create({
 
 function makeEditor(
   content: JSONContent,
-  onRemovalRequested?: (candidate: NoteImageRemovalCandidate) => void
+  onRemovalRequested?: (candidate: NoteImageRemovalCandidate) => void,
+  appendTrailingParagraph: 'empty' | 'unexpected' | null = null
 ) {
   const mechanics = createNoteImageMechanics({ onRemovalRequested });
   const mechanicsExtension = Extension.create({
     name: 'noteImageMechanicsTest',
     addProseMirrorPlugins() {
-      return [mechanics.placeholders, mechanics.revision, mechanics.transactionGuard];
+      const plugins = [mechanics.placeholders, mechanics.revision, mechanics.transactionGuard];
+      if (appendTrailingParagraph === null) return plugins;
+      return [
+        ...plugins,
+        new Plugin({
+          appendTransaction: (_transactions, _oldState, state) => {
+            if (state.doc.lastChild?.type.name !== 'image') return null;
+            const paragraph = state.schema.nodes.paragraph;
+            if (!paragraph) throw new Error('The test editor requires a paragraph node.');
+            const content =
+              appendTrailingParagraph === 'unexpected'
+                ? state.schema.text('unexpected')
+                : undefined;
+            return state.tr.insert(state.doc.content.size, paragraph.create(null, content));
+          },
+        }),
+      ];
     },
   });
   const editor = new Editor({
@@ -67,6 +87,49 @@ describe('note image editor mechanics', () => {
       expect(mechanics.resolveAnchor(editor, 'second')).toBe(4);
     } finally {
       editor.destroy();
+    }
+  });
+
+  it('keeps co-located image uploads in selection order through successive commits', () => {
+    const fileIds = [FIRST, SECOND, THIRD, FOURTH];
+    const placeholderIds = ['upload-a', 'upload-b', 'upload-c', 'upload-d'];
+
+    for (const position of [1, 3, 5]) {
+      const { editor, mechanics } = makeEditor({
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'abcd' }] }],
+      });
+      try {
+        const adapter = createNoteImageEditorAdapter(editor, mechanics);
+        placeholderIds.forEach((id) => adapter.insertPlaceholder(id, position));
+
+        for (let index = 0; index < fileIds.length; index += 1) {
+          const fileId = fileIds[index]!;
+          const placeholderId = placeholderIds[index]!;
+          const original = adapter.getDocument();
+          const revision = adapter.captureAnchor().revision;
+          const proposed = adapter.buildInsertionCandidate(placeholderId, fileId);
+          expect(proposed, `position ${position}, upload ${placeholderId}`).not.toBeNull();
+          expect(
+            adapter.applyCommittedInsertion(
+              placeholderId,
+              fileId,
+              revision,
+              original,
+              proposed,
+              proposed
+            )
+          ).toBe('applied');
+        }
+
+        const committedFileIds: unknown[] = [];
+        editor.state.doc.descendants((node) => {
+          if (node.type.name === 'image') committedFileIds.push(node.attrs.fileId);
+        });
+        expect(committedFileIds, `paragraph insertion position ${position}`).toEqual(fileIds);
+      } finally {
+        editor.destroy();
+      }
     }
   });
 
@@ -111,6 +174,134 @@ describe('note image editor mechanics', () => {
       expect(editor.state.selection.from).toBe(beforeReset);
       expect(mechanics.placeholdersAt(editor).map(({ id }) => id)).toEqual(['keep-a', 'keep-b']);
       expect(undo(editor.state, (transaction) => editor.view.dispatch(transaction))).toBe(false);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it('applies an authoritative server replacement without allowing undo to restore detached images', () => {
+    const { editor, mechanics } = makeEditor({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'local text' }] },
+        { type: 'image', attrs: { fileId: FIRST, alt: 'local image' } },
+      ],
+    });
+    try {
+      const adapter = createNoteImageEditorAdapter(editor, mechanics);
+      editor.view.dispatch(editor.state.tr.insertText(' edit', 6));
+      const authoritative: JSONContent = {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'server text' }] }],
+      };
+
+      expect(adapter.applyAuthoritativeDocument(authoritative)).toBe('applied');
+      expect(editor.getJSON()).toEqual(authoritative);
+      expect(undo(editor.state, (transaction) => editor.view.dispatch(transaction))).toBe(false);
+      expect(countImages(editor)).toBe(0);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it('accepts the editor empty trailing paragraph after an exact image commit', () => {
+    const { editor, mechanics } = makeEditor(
+      {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'saved text' }] }],
+      },
+      undefined,
+      'empty'
+    );
+    try {
+      const adapter = createNoteImageEditorAdapter(editor, mechanics);
+      const original = adapter.getDocument();
+      adapter.insertPlaceholder('image-upload', editor.state.doc.content.size);
+      const revision = adapter.captureAnchor().revision;
+      const proposed = adapter.buildInsertionCandidate('image-upload', FIRST);
+
+      expect(proposed).toEqual({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'saved text' }] },
+          { type: 'image', attrs: { fileId: FIRST } },
+        ],
+      });
+      expect(
+        adapter.applyCommittedInsertion(
+          'image-upload',
+          FIRST,
+          revision,
+          original,
+          proposed,
+          proposed
+        )
+      ).toBe('applied');
+      expect(editor.state.doc.lastChild?.type.name).toBe('paragraph');
+      expect(editor.state.doc.lastChild?.content.size).toBe(0);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it('rejects editor changes beyond the empty trailing paragraph after an image commit', () => {
+    const { editor, mechanics } = makeEditor(
+      {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'saved text' }] }],
+      },
+      undefined,
+      'unexpected'
+    );
+    try {
+      const adapter = createNoteImageEditorAdapter(editor, mechanics);
+      const original = adapter.getDocument();
+      adapter.insertPlaceholder('image-upload', editor.state.doc.content.size);
+      const revision = adapter.captureAnchor().revision;
+      const proposed = adapter.buildInsertionCandidate('image-upload', FIRST);
+
+      expect(
+        adapter.applyCommittedInsertion(
+          'image-upload',
+          FIRST,
+          revision,
+          original,
+          proposed,
+          proposed
+        )
+      ).toBe('invalid');
+      expect(editor.state.doc.lastChild?.textContent).toBe('unexpected');
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it('accepts an editor empty trailing paragraph after authoritative image reconciliation', () => {
+    const { editor, mechanics } = makeEditor(
+      {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'saved text' }] },
+          { type: 'image', attrs: { fileId: FIRST } },
+          { type: 'image', attrs: { fileId: SECOND } },
+        ],
+      },
+      undefined,
+      'empty'
+    );
+    try {
+      const adapter = createNoteImageEditorAdapter(editor, mechanics);
+      const authoritative: JSONContent = {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'saved text' }] },
+          { type: 'image', attrs: { fileId: FIRST } },
+        ],
+      };
+
+      expect(adapter.applyAuthoritativeDocument(authoritative)).toBe('applied');
+      expect(editor.state.doc.lastChild?.type.name).toBe('paragraph');
+      expect(editor.state.doc.lastChild?.content.size).toBe(0);
     } finally {
       editor.destroy();
     }

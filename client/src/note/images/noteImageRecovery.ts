@@ -20,6 +20,7 @@ export interface NoteImageRecoveryStage {
   readonly uploadKey: string | null;
   readonly descriptor: NoteUploadDescriptor | null;
   readonly anchor: NoteImageSelectionAnchor;
+  readonly placementMissing?: boolean;
   readonly editorDocument: RichTextDocument;
   readonly mutation?: NoteImageRecoveryMutation;
 }
@@ -99,6 +100,7 @@ export function cloneNoteImageRecoveryState(
         }
       : null,
     anchor: { from: stage.anchor.from, to: stage.anchor.to, revision: stage.anchor.revision },
+    ...(stage.placementMissing ? { placementMissing: true } : {}),
     editorDocument: cloneDocument(stage.editorDocument) ?? { type: 'doc', content: [] },
     ...(stage.mutation
       ? {
