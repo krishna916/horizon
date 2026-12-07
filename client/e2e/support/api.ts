@@ -1,4 +1,5 @@
 import type { APIRequestContext } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 
 export interface CreateTaskInput {
   title: string;
@@ -38,7 +39,10 @@ export function createApi(request: APIRequestContext) {
     },
 
     async createNote(input: { title?: string | null; content?: unknown }): Promise<CreatedNote> {
-      const response = await request.post('/api/v1/notes', { data: input });
+      const response = await request.post('/api/v1/notes', {
+        data: input,
+        headers: { 'Idempotency-Key': randomUUID() },
+      });
       if (response.status() !== 201) {
         throw new Error(`Creating Note failed: HTTP ${response.status()} ${await response.text()}`);
       }
