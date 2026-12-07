@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: start-story-catalogue
+expected_outcome: |
+  Produces a draft catalogue YAML for issue #18 with IDs AC-18.1..AC-18.6 taken from the issue's
+  Acceptance criteria, a proposed e2e/any level per criterion with reasons for borderline ones,
+  notes that the #103 framework is not installed yet (no client/e2e/catalog), does not build harness
+  code, and asks the user to approve the levels before committing.

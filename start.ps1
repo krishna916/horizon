@@ -8,6 +8,13 @@ Push-Location "$PSScriptRoot/server"
 docker compose up -d
 Pop-Location
 
+# Local S3 defaults (match server/compose.yaml); values already set win
+if (-not $env:AWS_ACCESS_KEY_ID) { $env:AWS_ACCESS_KEY_ID = 'horizon-local-access' }
+if (-not $env:AWS_SECRET_ACCESS_KEY) { $env:AWS_SECRET_ACCESS_KEY = 'horizon-local-secret-only' }
+if (-not $env:HORIZON_S3_ENDPOINT) { $env:HORIZON_S3_ENDPOINT = 'http://127.0.0.1:8333' }
+if (-not $env:HORIZON_S3_PATH_STYLE_ACCESS) { $env:HORIZON_S3_PATH_STYLE_ACCESS = 'true' }
+if (-not $env:HORIZON_S3_BUCKET) { $env:HORIZON_S3_BUCKET = 'horizon-files' }
+
 # 2. Start Backend API
 Write-Host "Starting backend Spring Boot application in a new window (http://localhost:8081)..." -ForegroundColor Yellow
 Start-Process powershell -ArgumentList "-NoExit", "-Command", ".\mvnw.cmd spring-boot:run" -WorkingDirectory "$PSScriptRoot/server"

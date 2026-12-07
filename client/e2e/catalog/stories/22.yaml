@@ -1,0 +1,23 @@
+issue: 22
+title: '[Tasks] Manage lightweight checklist items with optional due dates'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-22.1
+    text: 'Create two checklist entries, reload, and see both with stable order and titles.'
+    level: e2e
+  - id: AC-22.2
+    text: 'Rename, remove and (if approved) reorder entries; changes survive reload and only touch their parent task.'
+    level: e2e
+  - id: AC-22.3
+    text: 'Toggle completion and reopening directly; completion timestamps are saved/cleared immediately.'
+    level: e2e
+  - id: AC-22.4
+    text: 'Optional checklist due date round-trips and remains separate from parent due date.'
+    level: e2e
+  - id: AC-22.5
+    text: 'Task completion does not overwrite checklist completion; archived/deleted task rules consistently apply to its checklist.'
+    level: e2e
+  - id: AC-22.6
+    text: "Access via another user's task or checklist ID is rejected as inaccessible (404); integration and UI tests cover all operations."
+    level: e2e

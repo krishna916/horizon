@@ -13,9 +13,12 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "verify": "npm run lint && npm run format:check && npm run test:coverage && node scripts/assert-coverage.test.mjs && npm run build && node scripts/assert-coverage.mjs",
+    "verify": "npm run lint && npm run format:check && npm run test:coverage && node scripts/assert-coverage.test.mjs && npm run build && node scripts/assert-coverage.mjs && npm run e2e:coverage:test && npm run e2e:coverage -- --gate",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "test:e2e:real": "playwright test -c playwright.real.config.ts",
+    "e2e:coverage": "node scripts/e2e-coverage/cli.mjs",
+    "e2e:coverage:test": "node --test scripts/e2e-coverage/*.test.mjs",
     "test:e2e:install": "playwright install --with-deps chromium"
   },
   "dependencies": {
@@ -73,7 +76,8 @@
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.59.2",
     "vite": "^8.0.12",
-    "vitest": "^2.1.8"
+    "vitest": "^2.1.8",
+    "yaml": "^2.9.1"
   },
   "overrides": {
     "@tanstack/history": "1.162.3"

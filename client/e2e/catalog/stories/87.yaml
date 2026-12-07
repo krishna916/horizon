@@ -1,0 +1,22 @@
+issue: 87
+title: '[Bug] Signing out with unsaved Note edits skips the decision dialog'
+snapshotAt: 2026-12-06
+criteria:
+  - id: BUG-87.1
+    text: 'On an existing saved Note (e.g. Note 7), typing a title change then immediately clicking Sign out (before 900 ms) opens the unsaved-changes sign-out dialog, not `/login`.'
+    level: e2e
+  - id: BUG-87.2
+    text: 'Before a user chooses an action, the sign-out API is not invoked and no previously unsent PATCH is dispatched, even if the dialog stays open for more than 900 ms.'
+    level: e2e
+  - id: BUG-87.3
+    text: 'Choosing Discard unsent changes and sign out cancels queued writes, signs out once, does not restash the discarded draft, and the original server Note/title remains unchanged after same-user re-login and reload.'
+    level: e2e
+  - id: BUG-87.4
+    text: 'Choosing Stay keeps the edit and allows normal autosave to resume. Choosing Wait for save and sign out navigates only after a confirmed save.'
+    level: e2e
+  - id: BUG-87.5
+    text: 'If a PATCH was already dispatched, show the existing in-flight/uncertain-save wording and two-step sign-out-anyway path; never label that issued write as discardable.'
+    level: any
+  - id: BUG-87.6
+    text: 'The same behavior works for title and rich-text body edits, without regressions to `/notes/new`, navigation guards or authenticated session isolation.'
+    level: e2e

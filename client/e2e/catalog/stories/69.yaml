@@ -1,0 +1,38 @@
+issue: 69
+title: '[Notes] Establish owner-scoped Note model, migration and core API'
+epic: 4
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-69.1
+    text: 'An authenticated owner can create, list, read and update only owned undeleted Notes; missing, foreign and deleted resources are indistinguishable 404 and never appear in collection counts.'
+    level: e2e
+  - id: AC-69.2
+    text: 'Title-only, body-only, intentionally inserted table-only and horizontalRule-only creates succeed; untouched/whitespace/empty-document/tag-only requests create no Note or Tag.'
+    level: e2e
+  - id: AC-69.3
+    text: 'Nullable title and content normalize as agreed without synthetic title; existing Note may become empty without deletion or archival.'
+    level: e2e
+  - id: AC-69.4
+    text: 'File/image binaries do not enter JSONB; malformed/unsafe/oversized content is rejected with safe RFC 9457 Problem Details and no partial persistence.'
+    level: e2e
+  - id: AC-69.5
+    text: 'All POSTs require Idempotency-Key UUID; identical retries/concurrent duplicate submissions persist exactly one Note; conflicting key reuse returns 409; failed create rolls back request claim.'
+    level: e2e
+  - id: AC-69.6
+    text: 'All PATCHes require expectedVersion; stale updates/races return 409, no partial writes; explicit null and missing-field semantics work; no-op does not bump version or updatedAt.'
+    level: e2e
+  - id: AC-69.7
+    text: 'Active/Archived list queries are owner-scoped, sorted and paginated on server with defaults (page 0,size 30,max 100); inbox=true can appear in Active; invalid query values return 400.'
+    level: e2e
+  - id: AC-69.8
+    text: 'Both Active/Archived counts are accurate, owner-safe, exclude deleted Notes and do not depend on the current page.'
+    level: e2e
+  - id: AC-69.9
+    text: 'List DTO contains only bounded, ordered structured preview; detail DTO retains full content. Six-block, 520-character, 16-KiB and large-page tests pass.'
+    level: any
+  - id: AC-69.10
+    text: 'Tests include two-owner isolation, deleted/archived fixtures, concurrent creation and update, malformed JSON, boundary limits, consistent Problem Details and PostgreSQL schema validation.'
+    level: any
+  - id: AC-69.11
+    text: 'Full repository backend verification succeeds (or exact environmental blockers are reported), with no unapproved production code outside Notes.'
+    level: any

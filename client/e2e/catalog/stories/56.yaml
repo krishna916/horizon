@@ -1,0 +1,23 @@
+issue: 56
+title: '[Tags] Establish owner-scoped Tag aggregate and persistence'
+epic: 8
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-56.1
+    text: 'Schema and entity align; application/schema validation succeeds.'
+    level: any
+  - id: AC-56.2
+    text: '`Horizon`, `horizon`, and `HORIZON` cannot coexist as separate Tag records for the same user.'
+    level: e2e
+  - id: AC-56.3
+    text: 'Two different users may each have their own `Horizon` tag.'
+    level: e2e
+  - id: AC-56.4
+    text: 'Database uniqueness remains correct under concurrent creation attempts.'
+    level: any
+  - id: AC-56.5
+    text: 'Unreferenced Tags remain persisted; no automatic cleanup.'
+    level: e2e
+  - id: AC-56.6
+    text: 'Migration/integration tests and normal backend quality gates pass.'
+    level: any

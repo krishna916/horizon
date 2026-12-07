@@ -1,0 +1,29 @@
+issue: 72
+title: '[Notes] Integrate shared Tags and cross-workspace consistency'
+epic: 4
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-72.1
+    text: 'Existing Tags from Tasks are suggested/reused in Notes and vice versa.'
+    level: e2e
+  - id: AC-72.2
+    text: 'On `/notes/new`, applying/removing tags alone only stages local draft choices: no Note POST, shared Tag create/resolve API call, Tag row or Note–Tag association. Leaving a tag-only draft discards the selections.'
+    level: e2e
+  - id: AC-72.3
+    text: "First meaningful title/body (and later image/file content via #79/#78) creates exactly one Note with staged tags in the same atomic operation, using #69's idempotency semantics. Failed/retried/conflicting requests do not leave partial associations or duplicate Notes/Tags."
+    level: e2e
+  - id: AC-72.4
+    text: 'Editing tags on an already-persisted Note saves normally through the Note-owned contract; deletion of the last association does not delete the shared Tag.'
+    level: e2e
+  - id: AC-72.5
+    text: 'Users can assign/remove multiple Tags with stable owner scope and transactional consistency.'
+    level: e2e
+  - id: AC-72.6
+    text: 'Case variants do not create duplicate Tag entities; unused Tags persist.'
+    level: e2e
+  - id: AC-72.7
+    text: 'Notes and Tasks remain independent and share Tags only through approved module contracts.'
+    level: any
+  - id: AC-72.8
+    text: 'Cross-workspace tests pass; Epic #8 can be reviewed for completion.'
+    level: any

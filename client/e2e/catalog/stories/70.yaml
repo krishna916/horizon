@@ -1,0 +1,29 @@
+issue: 70
+title: '[Notes] Implement card/list browsing and direct full-page navigation'
+epic: 4
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-70.1
+    text: 'Users can browse in cards or list, open a Note directly in full page, and return to their originating browse context.'
+    level: any
+  - id: AC-70.2
+    text: 'Direct `/notes/{id}` navigation works for owned Notes.'
+    level: e2e
+  - id: AC-70.3
+    text: 'Loading, empty, errors and inaccessible IDs do not leak prior-owner content.'
+    level: e2e
+  - id: AC-70.4
+    text: 'Both browsing modes and direct full-page navigation follow approved #68 baseline.'
+    level: any
+  - id: AC-70.5
+    text: 'Untitled Notes display consistently in both browsing modes without modifying stored Note titles.'
+    level: any
+  - id: AC-70.6
+    text: 'Card preview faithfully represents the leading bounded text/structured content; long content truncates and short notes remain compact; keyboard order follows the defined sort order.'
+    level: any
+  - id: AC-70.7
+    text: 'Cards is the initial default; after switching to List, browser refresh/reopening Notes restores List for that same user; another account on the device uses its own preference. Works with blocked storage.'
+    level: e2e
+  - id: AC-70.8
+    text: 'Browser and frontend tests pass.'
+    level: any

@@ -1,0 +1,23 @@
+issue: 16
+title: '[Tasks] Establish Task aggregate, persistence, identity and secured CRUD APIs'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-16.1
+    text: 'A valid title-only request persists and returns an ID, stable readable key, and `inbox=false`; optional metadata round-trips.'
+    level: e2e
+  - id: AC-16.2
+    text: 'Empty/blank title is rejected with the standard validation response, without creating a task.'
+    level: e2e
+  - id: AC-16.3
+    text: 'Fetch, update, and list work for the owning user; update changes `updated_at` and does not mutate immutable ID/key/created timestamp.'
+    level: e2e
+  - id: AC-16.4
+    text: 'A second user cannot read or edit the task and cannot discover it in listings (404 for individual inaccessible IDs).'
+    level: e2e
+  - id: AC-16.5
+    text: 'Key uniqueness and stability survive concurrent creates and reloads; allocation policy is recorded.'
+    level: any
+  - id: AC-16.6
+    text: 'PostgreSQL Testcontainers migration/repository tests and authenticated API integration tests pass.'
+    level: any

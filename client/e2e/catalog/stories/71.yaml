@@ -1,0 +1,35 @@
+issue: 71
+title: '[Notes] Create and edit rich-text Notes with reliable autosave'
+epic: 4
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-71.1
+    text: 'A Note is not created on opening an untouched blank editor, including when the UI renders a title placeholder or `Untitled note` fallback.'
+    level: e2e
+  - id: AC-71.2
+    text: 'Meaningful title-only or body-only edits create/update one owned Note and survive navigation/reload after confirmed save; saving a body-only Note does not populate a synthetic title.'
+    level: e2e
+  - id: AC-71.3
+    text: 'Save errors are visible and recoverable; failed data is never falsely reported as saved.'
+    level: any
+  - id: AC-71.4
+    text: 'On optimistic-locking `409 Conflict`, autosave pauses; the newest local draft remains intact in memory and the user explicitly chooses Keep my version or Load latest version. No automatic merge or silent overwrite occurs.'
+    level: e2e
+  - id: AC-71.5
+    text: 'Later local changes are not overwritten by stale responses.'
+    level: any
+  - id: AC-71.6
+    text: 'Direct full-page new/edit flow is verified, including returning to the originating Card/List view and safe handling of unsaved edits.'
+    level: e2e
+  - id: AC-71.7
+    source: policy
+    text: 'Include test coverage for `409`, no automatic overwrite, edits made while paused, repeated conflict and each resolution action.'
+    level: any
+  - id: AC-71.8
+    source: policy
+    text: 'Test session-expiry/relogin to same owner, mismatch/other owner, explicit logout, and expired session with unsaved new Note.'
+    level: e2e
+  - id: AC-71.9
+    source: policy
+    text: 'Test in-flight save races around session expiry/relogin.'
+    level: any

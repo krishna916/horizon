@@ -1,0 +1,23 @@
+issue: 17
+title: '[Tasks] Render persisted task list with Active, Completed and Archived sections'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-17.1
+    text: 'Task rows load from authenticated API, never hard-coded mock data.'
+    level: e2e
+  - id: AC-17.2
+    text: 'Active incomplete tasks appear in Active; completed-today tasks in Completed; archived/deleted tasks are not incorrectly shown.'
+    level: e2e
+  - id: AC-17.3
+    text: 'Each visible row shows title and `TASK-N` key, plus only its present metadata; descriptions are absent.'
+    level: any
+  - id: AC-17.4
+    text: 'Empty task collection state is handled.'
+    level: e2e
+  - id: AC-17.5
+    text: 'React Testing Library tests cover section classification, row metadata, empty/error states; no unauthorized data is shown.'
+    level: any
+  - id: AC-17.6
+    text: 'Loading and network failure/retry states are handled.'
+    level: any

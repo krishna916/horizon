@@ -1,0 +1,37 @@
+issue: 43
+title: Harden cross-tab authentication session synchronization
+epic: 32
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-43.1
+    source: policy
+    text: 'Register returns the new account and a valid SESSION cookie that authenticates /users/me; duplicate or invalid registration does not switch identity.'
+    level: e2e
+  - id: AC-43.2
+    source: policy
+    text: "With A's tasks visible in tab A, a successful login, registration or logout in tab B makes tab A hide all A-private content before its /users/me resolves, then show only B's data (or Login after logout)."
+    level: e2e
+  - id: AC-43.3
+    source: policy
+    text: 'A tab that misses or delays the storage event notices the changed session marker when it becomes visible or focused.'
+    level: any
+  - id: AC-43.4
+    source: policy
+    text: 'A 401 redirects to Login with no private content; network or 5xx failures leave a hidden, retryable shell; localStorage failures do not crash login, logout or registration.'
+    level: any
+  - id: AC-43.5
+    source: policy
+    text: "Rapid session changes or late /users/me and Task responses cannot revive A's content or poison B's caches; failed auth operations do not broadcast."
+    level: any
+  - id: AC-43.6
+    source: policy
+    text: 'A dirty task draft is hidden during verification, restored on same-owner confirmation and discarded on a different owner; no old-owner save, undo, retry or blocker is actionable under B.'
+    level: any
+  - id: AC-43.7
+    source: policy
+    text: 'After B is verified, valid routes persist and an inaccessible selected task (confirmed 404) is replaced with /tasks, for full-page and query-parameter side-panel routes.'
+    level: e2e
+  - id: AC-43.8
+    source: policy
+    text: 'A 5xx while verifying the route retains it and offers Retry.'
+    level: any

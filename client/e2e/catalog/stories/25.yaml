@@ -1,0 +1,20 @@
+issue: 25
+title: '[Tasks] Add completed-history and archived visibility switches with collapsible sections'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-25.1
+    text: "By default only Active and today's completions are visible; old completions and archived entries do not appear."
+    level: e2e
+  - id: AC-25.2
+    text: 'Turning on Completed history reveals prior completions without affecting archived visibility.'
+    level: e2e
+  - id: AC-25.3
+    text: 'Turning on Archived tasks reveals them, including archived completed tasks, without duplicating rows in Completed.'
+    level: e2e
+  - id: AC-25.4
+    text: 'Every section independently collapses and expands while counts and persisted task facts remain unchanged.'
+    level: any
+  - id: AC-25.5
+    text: 'Date-boundary integration tests include completed just before/after midnight in the agreed timezone; UI tests cover independent switches, collapse and navigation persistence rules.'
+    level: any

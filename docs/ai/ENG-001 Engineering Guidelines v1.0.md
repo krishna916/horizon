@@ -757,6 +757,8 @@ Examples:
 AuthenticationCapture → InboxCreate TaskSearch
 ```
 
+Real-backend Playwright tests (`client/e2e/real/`, run against Spring, PostgreSQL and SeaweedFS) are reserved for acceptance criteria catalogued at the `e2e` level and for cross-feature journeys in `client/e2e/catalog`. Every other criterion is proven at the lowest level that can prove it. Catalogue format, level rule and coverage gate: see the `e2e-coverage` skill (`.agents/skills/e2e-coverage/SKILL.md`).
+
 ---
 
 ## Coverage Philosophy

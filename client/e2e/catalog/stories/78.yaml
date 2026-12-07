@@ -1,0 +1,22 @@
+issue: 78
+title: '[Notes] Upload, manage and download Note-owned attachments securely'
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-78.1
+    text: 'A Note can have multiple allowed attachments.'
+    level: e2e
+  - id: AC-78.2
+    text: 'Another owner or unrelated Note cannot list/access/download/remove files.'
+    level: e2e
+  - id: AC-78.3
+    text: 'Note creation precedes first upload; content/metadata survive partial upload failures.'
+    level: any
+  - id: AC-78.4
+    text: 'Destructive removal requires confirmation and is coordinated with successful Note save + durable cleanup.'
+    level: e2e
+  - id: AC-78.5
+    text: 'Full-page Note editor works reliably; Note card/list indicators are updated after attachment changes as agreed in #68; no public or presigned access.'
+    level: e2e
+  - id: AC-78.6
+    text: 'Each upload has independent success/failure and Retry.'
+    level: any

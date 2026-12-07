@@ -930,7 +930,7 @@ for (const width of [1440, 768]) {
     page,
   }, testInfo) => {
     const imageBytes = await readFile(
-      new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+      new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
     );
     const api = await installImageApi(page, imageBytes);
     const viewport = { width, height: 900 };
@@ -1275,7 +1275,7 @@ for (const width of [1440, 768]) {
 
 test('mocked API archive, trash, and restore preserve an image-only Note', async ({ page }) => {
   const imageBytes = await readFile(
-    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
   );
   const api = await createNoteWithImage(page, imageBytes, 'image-only.webp', '');
   const imageOnlyFileId = api.imageFileByName.get('image-only.webp')!;
@@ -1338,7 +1338,7 @@ test('four-image retry releases shared upload permits for a concurrent attachmen
   page,
 }) => {
   const imageBytes = await readFile(
-    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
   );
   const api = await createNoteWithImage(page, imageBytes);
   api.failTransferForFilename('image-A.webp');
@@ -1400,7 +1400,7 @@ test('four-image retry releases shared upload permits for a concurrent attachmen
 
 test('mapped image upload progress exposes a working Cancel action', async ({ page }) => {
   const imageBytes = await readFile(
-    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
   );
   const api = await createSavedTextNote(page, imageBytes);
   api.holdNextImageTransfer();
@@ -1433,7 +1433,7 @@ test('a non-conflict image removal error remains uncertain and retries the same 
   page,
 }) => {
   const imageBytes = await readFile(
-    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
   );
   const api = await createNoteWithImage(page, imageBytes);
   api.failNextRemoval('reject');
@@ -1454,7 +1454,7 @@ test('an uncertain image removal replays the exact operation before applying it'
   page,
 }) => {
   const imageBytes = await readFile(
-    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
   );
   const api = await createNoteWithImage(page, imageBytes);
   api.failNextRemoval('unknown');
@@ -1476,7 +1476,7 @@ test('a removal conflict loads the authoritative document without another remova
   page,
 }) => {
   const imageBytes = await readFile(
-    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
   );
   const api = await createNoteWithImage(page, imageBytes);
   const patchesBeforeConflict = api.patchBodies.length;
@@ -1518,7 +1518,7 @@ test('browser copy, image paste, cut fallback, drop, and text history stay truth
   page,
 }) => {
   const imageBytes = await readFile(
-    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
   );
   const api = await createNoteWithImage(page, imageBytes);
   const editor = page.getByLabel('Note content editor');
@@ -1576,7 +1576,7 @@ test('a decode failure exposes a retry and the safe server filename remains the 
   page,
 }) => {
   const imageBytes = await readFile(
-    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
   );
   const api = await createSavedTextNote(page, imageBytes);
   api.failNextOriginalDecode();
@@ -1604,7 +1604,7 @@ test('a malformed thumbnail response falls back without fetching the original im
   page,
 }) => {
   const imageBytes = await readFile(
-    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
   );
   const api = await createNoteWithImage(page, imageBytes);
   const originalImage = page.locator('[data-note-image] img').first();
@@ -1630,7 +1630,7 @@ test('Backspace and Delete confirm all affected image references before removing
   page,
 }) => {
   const imageBytes = await readFile(
-    new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
   );
   const api = await createNoteWithImage(page, imageBytes);
   await page
@@ -1673,7 +1673,7 @@ for (const width of [1440, 768]) {
     page,
   }) => {
     const imageBytes = await readFile(
-      new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+      new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
     );
     const api = await installImageApi(page, imageBytes);
     await expireSessionDuringImageCommit(page, api, imageBytes, width);
@@ -1694,7 +1694,7 @@ for (const width of [1440, 768]) {
     page,
   }) => {
     const imageBytes = await readFile(
-      new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+      new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
     );
     const api = await installImageApi(page, imageBytes);
     await expireSessionDuringImageCommit(page, api, imageBytes, width);
@@ -1714,7 +1714,7 @@ for (const width of [1440, 768]) {
 
   test(`in-app navigation guard keeps unsaved note text at ${width}×900`, async ({ page }) => {
     const imageBytes = await readFile(
-      new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+      new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
     );
     await createSavedTextNote(page, imageBytes);
     await page.setViewportSize({ width, height: 900 });
@@ -1733,7 +1733,7 @@ for (const width of [1440, 768]) {
 
   test(`beforeunload guard keeps the editor open at ${width}×900`, async ({ page }) => {
     const imageBytes = await readFile(
-      new URL('../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+      new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
     );
     await createSavedTextNote(page, imageBytes);
     await page.setViewportSize({ width, height: 900 });

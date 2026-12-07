@@ -1,0 +1,23 @@
+issue: 23
+title: '[Tasks] Archive, restore and soft-delete tasks through row and detail actions'
+epic: 2
+snapshotAt: 2026-12-06
+criteria:
+  - id: AC-23.1
+    text: 'Archiving unfinished task moves it out of Active; restoring returns it to Active.'
+    level: e2e
+  - id: AC-23.2
+    text: 'Archiving completed task preserves its timestamp; restoring returns it to Completed or hides it according to completed-history visibility.'
+    level: e2e
+  - id: AC-23.3
+    text: 'Delete is recoverable through the underlying soft-delete data contract, never permanent in Task UI; deleted tasks disappear from Task lists.'
+    level: e2e
+  - id: AC-23.4
+    text: 'Invalid or other-user transitions cannot mutate tasks; 404 for inaccessible IDs.'
+    level: e2e
+  - id: AC-23.5
+    text: 'Menu and header actions work independently of row navigation, update Query state and handle failures.'
+    level: any
+  - id: AC-23.6
+    text: 'Postgres integration tests and UI tests cover archive/restore/delete and lifecycle precedence; verify data remains suitable for common Trash recovery.'
+    level: any
