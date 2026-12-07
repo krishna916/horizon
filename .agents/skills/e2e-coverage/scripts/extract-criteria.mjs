@@ -4,6 +4,7 @@
 // Output is a DRAFT: levels are left as `TODO` for the agent to propose and the user to approve.
 
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const HEADING = /^#{1,6}\s+(.*)$/;
 const CHECKBOX = /^\s*[-*]\s+\[[ xX]\]\s+(.*)$/;
@@ -73,7 +74,7 @@ export function toYaml(story) {
   return out.join('\n') + '\n';
 }
 
-const isMain = import.meta.url === `file://${process.argv[1]}`;
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const dateIdx = process.argv.indexOf('--date');
   const date = dateIdx > -1 ? process.argv[dateIdx + 1] : undefined;

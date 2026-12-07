@@ -9,12 +9,13 @@ export default defineConfig({
   globalSetup: './e2e/support/global-setup.ts',
   fullyParallel: true,
   forbidOnly: isCi,
-  retries: isCi ? 2 : 0,
+  // No retries: a retried pass would hide flakiness the required-check promotion relies on.
+  retries: 0,
   workers: isCi ? 1 : undefined,
   reporter: isCi ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: `http://localhost:${e2ePort}`,
-    trace: 'on-first-retry',
+    trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
   projects: [
@@ -29,7 +30,9 @@ export default defineConfig({
     ...(isCi
       ? [
           {
-            command: 'java -Duser.timezone=UTC -jar ../server/target/horizon-0.0.1-SNAPSHOT.jar',
+            command: 'java -Duser.timezone=UTC -jar target/horizon-0.0.1-SNAPSHOT.jar',
+            // Run from server/ so relative paths such as ./data/file-staging land there.
+            cwd: '../server',
             url: readinessUrl,
             reuseExistingServer: false,
             timeout: 120_000,

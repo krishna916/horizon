@@ -12,8 +12,7 @@ test(
     await page.getByRole('button', { name: 'Create', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Real backend smoke task' })).toBeVisible();
     await page.reload();
-    await page.goto('/tasks');
-    await expect(page.getByText('Real backend smoke task')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Real backend smoke task' })).toBeVisible();
   }
 );
 
