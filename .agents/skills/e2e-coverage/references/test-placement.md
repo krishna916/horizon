@@ -13,6 +13,8 @@
 - Seed data through `api`, never SQL and never test-only backend endpoints. Ownership = authorization keeps each test's data private, so tests run fully parallel with no cleanup.
 - Assert what the user sees (roles, labels, text) and, where it proves the criterion, the HTTP result (e.g. `404` for another user's resource).
 - Use web-first assertions; no fixed sleeps. A test that needs retries to pass is a bug to fix.
+- Markers are read statically. A skip decided at runtime (`test.skip(cond, ...)` inside a test body or `beforeEach`) cannot be seen by the coverage script, so such a test still counts as covering. Prefer the declaration forms (`test.skip(`, `test.describe.skip(`, `skipIf`) when a test is disabled, and do not leave runtime-skipped tests carrying criterion tags.
+- Tags go in the options object of the test or `test.describe` they belong to; a describe-level tag covers every test in the block. A tag or `// @covers` that binds to nothing fails the gate.
 - Prove persistence by reloading or navigating away and back, not by trusting the optimistic UI.
 
 ## Faked suite — `client/e2e/mocked/`

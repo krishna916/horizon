@@ -47,6 +47,19 @@ export function loadCatalog(dir) {
         errors.push(`Malformed ID ${id || '(missing)'} in ${source}`);
         continue;
       }
+      const [, prefix, issueNumber] = /^(AC|BUG)-(\d+)\./.exec(id);
+      if (Number(issueNumber) !== Number(story.issue)) {
+        errors.push(`ID ${id} in ${source} does not match the story's issue ${story.issue}`);
+        continue;
+      }
+      const isBug = /^\s*\[bug\]/i.test(String(story.title ?? ''));
+      if ((prefix === 'BUG') !== isBug) {
+        errors.push(
+          `ID ${id} in ${source} must use the ${isBug ? 'BUG' : 'AC'}- prefix` +
+            ` (story title ${isBug ? 'starts with' : 'does not start with'} [Bug])`
+        );
+        continue;
+      }
       if (!retired && !LEVELS.has(criterion.level)) {
         errors.push(`Criterion ${id} in ${source} needs level e2e or any`);
         continue;

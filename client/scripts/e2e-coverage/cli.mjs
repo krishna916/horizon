@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { loadCatalog } from './catalog.mjs';
 import { evaluateGate } from './gate.mjs';
 import { renderMarkdown } from './report.mjs';
-import { scanMarkers } from './scan.mjs';
+import { ScanError, scanMarkers } from './scan.mjs';
 import { computeStatus } from './status.mjs';
 
 const clientDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -28,12 +28,23 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-const markers = scanMarkers([
-  { dir: path.join(clientDir, 'e2e/real'), kind: 'real' },
-  { dir: path.join(clientDir, 'e2e/mocked'), kind: 'other' },
-  { dir: path.join(clientDir, 'src'), kind: 'other' },
-  { dir: path.join(repoDir, 'server/src/test'), kind: 'other' },
-]).map((marker) => ({ ...marker, file: path.relative(clientDir, marker.file) }));
+let markers;
+try {
+  markers = scanMarkers([
+    { dir: path.join(clientDir, 'e2e/real'), kind: 'real' },
+    { dir: path.join(clientDir, 'e2e/mocked'), kind: 'other' },
+    { dir: path.join(clientDir, 'src'), kind: 'other' },
+    { dir: path.join(repoDir, 'server/src/test'), kind: 'other' },
+  ]).map((marker) => ({ ...marker, file: path.relative(clientDir, marker.file) }));
+} catch (error) {
+  if (!(error instanceof ScanError)) throw error;
+  console.error(
+    error.problems
+      .map((problem) => `Unbound marker: ${path.relative(clientDir, problem)}`)
+      .join('\n')
+  );
+  process.exit(1);
+}
 
 const statuses = computeStatus(entries, markers);
 const baseline = existsSync(baselineFile)
