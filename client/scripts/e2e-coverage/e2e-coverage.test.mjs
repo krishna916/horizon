@@ -408,6 +408,72 @@ it.each([1])('h', () => {});
     );
   });
 
+  test('a quote inside a regex literal does not hide a later @covers', () => {
+    const markers = scan({
+      'a.test.tsx': `it('x', () => {
+  expect(screen.getByText(/can't save/i)).toBeVisible();
+});
+// @covers AC-71.1
+it('y', () => {});
+`,
+      'b.test.ts': `const r = /"/;
+// @covers AC-71.2
+it('z', () => {});
+`,
+    });
+    assert.deepEqual(markers.map((marker) => marker.id).sort(), ['AC-71.1', 'AC-71.2']);
+  });
+
+  test('an apostrophe in JSX text does not hide a later @covers', () => {
+    const markers = scan({
+      'a.test.tsx': `render(<p>Don't lose it</p>);
+// @covers AC-71.3
+it('y', () => {});
+`,
+    });
+    assert.deepEqual(
+      markers.map((marker) => marker.id),
+      ['AC-71.3']
+    );
+  });
+
+  test('regex quotes and JSX apostrophes before a tagged describe do not break tag binding', () => {
+    const markers = scan({
+      'a.spec.tsx': `const quote = /"/;
+const view = <p>Don't</p>;
+test.describe('group', { tag: '@AC-71.4' }, () => {
+  test('one', async () => {
+    await expect(page.getByText(/can't/)).toBeVisible();
+  });
+});
+test.describe.skip('off', { tag: ['@AC-71.5'] }, () => {
+  test('two', async () => {});
+});
+`,
+    });
+    assert.deepEqual(
+      markers.map((marker) => [marker.id, marker.skipped]),
+      [
+        ['AC-71.4', false],
+        ['AC-71.5', true],
+      ]
+    );
+  });
+
+  test('test.step and test.use are not treated as declarations', () => {
+    const markers = scan({
+      'a.spec.ts': `test('x', { tag: ['@AC-8.2'] }, async () => {
+  await test.step('inner', async () => {});
+});
+test.use({ locale: 'en' });
+`,
+    });
+    assert.deepEqual(
+      markers.map((marker) => marker.id),
+      ['AC-8.2']
+    );
+  });
+
   test('a runtime test.skip(condition) call is not a declaration', () => {
     const markers = scan({
       'a.spec.ts': `test('x', { tag: ['@AC-8.1'] }, async ({ page }) => {
