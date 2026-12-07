@@ -37,3 +37,19 @@ export async function registerUser(
   if (!sessionCookie) throw new Error(`Registering ${email} did not return a SESSION cookie`);
   return { email, password, sessionCookie };
 }
+
+/** Logs in through the public API and returns the SESSION cookie from the response. */
+export async function loginUser(
+  request: APIRequestContext,
+  email: string,
+  password: string
+): Promise<Cookie> {
+  const response = await request.post('/api/v1/auth/login', { data: { email, password } });
+  if (response.status() !== 200) {
+    throw new Error(`Logging in ${email} failed: HTTP ${response.status()} ${await response.text()}`);
+  }
+  const { cookies } = await request.storageState();
+  const sessionCookie = cookies.find((cookie) => cookie.name === 'SESSION');
+  if (!sessionCookie) throw new Error(`Logging in ${email} did not return a SESSION cookie`);
+  return sessionCookie;
+}

@@ -11,6 +11,7 @@
   - `api` — typed helpers bound to that user (`createTask`, and more as backfill adds them) that call the real REST API.
   - For a second user (ownership checks), call `registerUser(ctx.request)` from `support/users.ts` in a new browser context.
 - Seed data through `api`, never SQL and never test-only backend endpoints. Ownership = authorization keeps each test's data private, so tests run fully parallel with no cleanup.
+- Interception that only delays a real request (`page.route` → wait → `route.continue()`, see `e2e/support/network.ts`) is allowed when a criterion is about what the UI shows *before* a response arrives; `route.fulfill()`/`route.abort()` are never used in the real suite. Session expiry is simulated with `expireSession` (real server-side logout), never a test-only endpoint.
 - Assert what the user sees (roles, labels, text) and, where it proves the criterion, the HTTP result (e.g. `404` for another user's resource).
 - Use web-first assertions; no fixed sleeps. A test that needs retries to pass is a bug to fix.
 - Markers are read statically. A skip decided at runtime (`test.skip(cond, ...)` inside a test body or `beforeEach`) cannot be seen by the coverage script, so such a test still counts as covering. Prefer the declaration forms (`test.skip(`, `test.describe.skip(`, `skipIf`) when a test is disabled, and do not leave runtime-skipped tests carrying criterion tags.
