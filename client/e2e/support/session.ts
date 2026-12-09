@@ -3,7 +3,9 @@ import type { BrowserContext } from '@playwright/test';
 
 /** Invalidates the page's current SESSION on the server while retaining its browser cookie. */
 export async function expireSession(context: BrowserContext, baseURL: string): Promise<void> {
-  const sessionCookie = (await context.cookies(baseURL)).find((cookie) => cookie.name === 'SESSION');
+  const sessionCookie = (await context.cookies(baseURL)).find(
+    (cookie) => cookie.name === 'SESSION'
+  );
   if (!sessionCookie) throw new Error('The page context does not have a SESSION cookie');
 
   const logoutRequest = await request.newContext({

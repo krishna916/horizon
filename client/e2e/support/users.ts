@@ -46,7 +46,9 @@ export async function loginUser(
 ): Promise<Cookie> {
   const response = await request.post('/api/v1/auth/login', { data: { email, password } });
   if (response.status() !== 200) {
-    throw new Error(`Logging in ${email} failed: HTTP ${response.status()} ${await response.text()}`);
+    throw new Error(
+      `Logging in ${email} failed: HTTP ${response.status()} ${await response.text()}`
+    );
   }
   const { cookies } = await request.storageState();
   const sessionCookie = cookies.find((cookie) => cookie.name === 'SESSION');
