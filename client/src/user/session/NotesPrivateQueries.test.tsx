@@ -114,6 +114,7 @@ describe('Notes private session queries', () => {
     ).toBeUndefined();
   });
 
+  // @covers AC-43.5
   it('cancels a pending Notes request and discards owner data on account switch', async () => {
     const queryClient = renderSession();
     await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));

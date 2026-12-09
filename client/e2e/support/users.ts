@@ -12,7 +12,7 @@ export interface RegisteredUser {
 }
 
 /** Unique per run, worker process and call, so tests never share or reuse a user. */
-function nextEmail(label?: string): string {
+export function nextEmail(label?: string): string {
   const workerIndex = process.env.TEST_WORKER_INDEX ?? '0';
   sequence += 1;
   const suffix = label ? `-${label.replace(/[^a-z0-9]/gi, '').toLowerCase()}` : '';
@@ -36,4 +36,22 @@ export async function registerUser(
   const sessionCookie = cookies.find((cookie) => cookie.name === 'SESSION');
   if (!sessionCookie) throw new Error(`Registering ${email} did not return a SESSION cookie`);
   return { email, password, sessionCookie };
+}
+
+/** Logs in through the public API and returns the SESSION cookie from the response. */
+export async function loginUser(
+  request: APIRequestContext,
+  email: string,
+  password: string
+): Promise<Cookie> {
+  const response = await request.post('/api/v1/auth/login', { data: { email, password } });
+  if (response.status() !== 200) {
+    throw new Error(
+      `Logging in ${email} failed: HTTP ${response.status()} ${await response.text()}`
+    );
+  }
+  const { cookies } = await request.storageState();
+  const sessionCookie = cookies.find((cookie) => cookie.name === 'SESSION');
+  if (!sessionCookie) throw new Error(`Logging in ${email} did not return a SESSION cookie`);
+  return sessionCookie;
 }

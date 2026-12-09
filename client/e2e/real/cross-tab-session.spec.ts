@@ -1,0 +1,175 @@
+import { randomUUID } from 'node:crypto';
+import { request as playwrightRequest, type Page } from '@playwright/test';
+import { createApi } from '../support/api';
+import { expect, test } from '../support/fixtures';
+import { holdRequest } from '../support/network';
+import { nextEmail, registerUser } from '../support/users';
+import { expireSession } from '../support/session';
+
+test(
+  'registration authenticates the new account; duplicate or invalid sign-up keeps the current identity',
+  { tag: ['@AC-43.1'] },
+  async ({ page, owner }) => {
+    const me = await page.request.get('/api/v1/users/me');
+    expect(me.status()).toBe(200);
+    expect((await me.json()).email).toBe(owner.email);
+
+    const duplicate = await page.request.post('/api/v1/auth/register', {
+      data: { email: owner.email, password: 'Another-pass-1' },
+    });
+    expect(duplicate.status()).toBe(409);
+
+    const invalid = await page.request.post('/api/v1/auth/register', {
+      data: { email: 'not-an-email', password: 'x' },
+    });
+    expect(invalid.status()).toBe(400);
+
+    const stillMe = await page.request.get('/api/v1/users/me');
+    expect((await stillMe.json()).email).toBe(owner.email);
+
+    await page.goto('/tasks');
+    await expect(page).toHaveURL(/\/tasks$/);
+    await expect(page.getByRole('heading', { name: 'Active' })).toBeVisible();
+  }
+);
+
+test('expireSession invalidates the page session on the server', async ({
+  page,
+  owner,
+  baseURL,
+}) => {
+  void owner;
+  await expireSession(page.context(), baseURL!);
+  expect((await page.request.get('/api/v1/users/me')).status()).toBe(401);
+});
+
+// AC-43.2 / AC-43.7: two tabs share one browser context (one cookie jar), so an auth change in
+// tab B reaches tab A only through the app's own cross-tab session marker, as in a real browser.
+async function seedOtherOwner(baseURL: string | undefined, label: string) {
+  if (!baseURL) throw new Error('The real e2e baseURL is required to seed another owner');
+  const context = await playwrightRequest.newContext({ baseURL });
+  try {
+    const other = await registerUser(context, { label });
+    await createApi(context).createTask({ title: 'B task' });
+    return other;
+  } finally {
+    await context.dispose();
+  }
+}
+
+async function signInAs(page: Page, user: { email: string; password: string }) {
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByRole('textbox', { name: 'Password' }).fill(user.password);
+  await page.getByRole('button', { name: 'Sign In' }).click();
+  await expect(page).not.toHaveURL(/\/login$/);
+}
+
+async function registerAs(page: Page, email: string, password: string) {
+  await page.goto('/register');
+  await page.getByLabel('Email Address').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByLabel('Confirm Password').fill(password);
+  await page.locator('#agreeTerms-checkbox').check();
+  await page.getByRole('button', { name: 'Create Account' }).click();
+  await expect(page).not.toHaveURL(/\/register$/);
+}
+
+test.describe('cross-tab account switch hides the previous owner', { tag: ['@AC-43.2'] }, () => {
+  test('login in another tab hides A before /users/me resolves, then shows only B', async ({
+    page: tabA,
+    api,
+    baseURL,
+  }) => {
+    await api.createTask({ title: 'A private task' });
+    const other = await seedOtherOwner(baseURL, 'cross-tab-login');
+    await tabA.goto('/tasks');
+    await expect(tabA.getByText('A private task').first()).toBeVisible();
+    const tabB = await tabA.context().newPage();
+
+    const hold = await holdRequest(tabA, '**/api/v1/users/me');
+    try {
+      await signInAs(tabB, other);
+      await hold.seen;
+      // While verifying, the app keeps the old tree mounted but hidden (same contract as the faked suite).
+      await expect(tabA.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'true');
+      await expect(tabA.getByText('A private task').first()).toBeHidden();
+    } finally {
+      hold.released();
+    }
+    await expect(tabA.getByText('B task').first()).toBeVisible();
+    await expect(tabA.getByText('A private task')).toHaveCount(0);
+  });
+
+  test('registration in another tab hides A before /users/me resolves, then shows only the new account', async ({
+    page: tabA,
+    api,
+  }) => {
+    await api.createTask({ title: 'A private task' });
+    await tabA.goto('/tasks');
+    await expect(tabA.getByText('A private task').first()).toBeVisible();
+    const tabB = await tabA.context().newPage();
+    const email = nextEmail('cross-tab-register');
+
+    const hold = await holdRequest(tabA, '**/api/v1/users/me');
+    try {
+      await registerAs(tabB, email, `Pw-${randomUUID()}`);
+      await hold.seen;
+      // While verifying, the app keeps the old tree mounted but hidden (same contract as the faked suite).
+      await expect(tabA.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'true');
+      await expect(tabA.getByText('A private task').first()).toBeHidden();
+    } finally {
+      hold.released();
+    }
+    await expect(tabA.getByText(email).first()).toBeVisible();
+    await expect(tabA.getByText('A private task')).toHaveCount(0);
+  });
+
+  test('logout in another tab hides A and shows Login', async ({ page: tabA, api }) => {
+    await api.createTask({ title: 'A private task' });
+    await tabA.goto('/tasks');
+    await expect(tabA.getByText('A private task').first()).toBeVisible();
+    const tabB = await tabA.context().newPage();
+    await tabB.goto('/tasks');
+    await expect(tabB.getByRole('button', { name: 'Sign out' })).toBeVisible();
+
+    await tabB.getByRole('button', { name: 'Sign out' }).click();
+    await expect(tabA).toHaveURL(/\/login$/);
+    await expect(tabA.getByText('A private task')).toHaveCount(0);
+  });
+});
+
+test.describe('routes after a cross-tab account switch', { tag: ['@AC-43.7'] }, () => {
+  for (const shape of ['full-page', 'side-panel'] as const) {
+    test(`replaces A's inaccessible ${shape} task route with /tasks once B is verified`, async ({
+      page: tabA,
+      api,
+      baseURL,
+    }) => {
+      const task = await api.createTask({ title: 'A private task' });
+      const other = await seedOtherOwner(baseURL, `cross-tab-${shape}`);
+      await tabA.goto(shape === 'full-page' ? `/tasks/${task.id}` : `/tasks?task=${task.id}`);
+      await expect(tabA.getByText('A private task').first()).toBeVisible();
+
+      await signInAs(await tabA.context().newPage(), other);
+      await expect(tabA).toHaveURL(/\/tasks$/);
+      await expect(tabA.getByText('B task').first()).toBeVisible();
+      await expect(tabA.getByText('A private task')).toHaveCount(0);
+    });
+  }
+
+  test('keeps a route the new owner can access', async ({ page: tabA, owner, baseURL }) => {
+    void owner;
+    const other = await seedOtherOwner(baseURL, 'cross-tab-valid-route');
+    await tabA.goto('/notes');
+    await expect(
+      tabA.getByRole('main').getByRole('heading', { name: 'Notes', exact: true })
+    ).toBeVisible();
+
+    const tabB = await tabA.context().newPage();
+    await signInAs(tabB, other);
+    await expect(tabB.getByText(other.email).first()).toBeVisible();
+    await expect(tabA.getByText(other.email).first()).toBeVisible();
+    await expect(tabA).toHaveURL(/\/notes$/);
+  });
+});

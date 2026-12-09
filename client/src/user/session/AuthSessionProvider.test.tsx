@@ -139,6 +139,7 @@ describe('AuthSessionProvider', () => {
     expect(screen.getByTestId('user')).toHaveTextContent('3');
   });
 
+  // @covers AC-43.4
   it('keeps network failures retryable and restores only a verified account', async () => {
     vi.mocked(userApi.getCurrentUser)
       .mockResolvedValueOnce(user(1))
@@ -220,6 +221,7 @@ describe('AuthSessionProvider', () => {
     });
   });
 
+  // @covers AC-43.5
   it('ignores a stale current-user 401 after local login and allows a fresh B verification', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValueOnce(user(1)).mockResolvedValueOnce(user(8));
     const harness = renderSession();
@@ -245,6 +247,7 @@ describe('AuthSessionProvider', () => {
     await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('8'));
   });
 
+  // @covers AC-43.3
   it('still verifies on focus when storage cannot be read', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
     renderSession();

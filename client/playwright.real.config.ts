@@ -11,7 +11,10 @@ export default defineConfig({
   forbidOnly: isCi,
   // No retries: a retried pass would hide flakiness the required-check promotion relies on.
   retries: 0,
-  workers: isCi ? 1 : undefined,
+  // Locally, more headless browsers than this exhaust dev-machine memory alongside the app stack.
+  workers: isCi ? 1 : 3,
+  // The real backend answers slower than faked routes; slow-but-successful responses are out of scope pre-launch.
+  expect: { timeout: 10_000 },
   reporter: isCi ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: `http://localhost:${e2ePort}`,
@@ -40,9 +43,10 @@ export default defineConfig({
         ]
       : []),
     {
-      command: `npm run dev -- --host 0.0.0.0 --port ${e2ePort} --strictPort`,
+      command: `npx vite build && npx vite preview --host 0.0.0.0 --port ${e2ePort} --strictPort`,
       url: `http://localhost:${e2ePort}`,
       reuseExistingServer: false,
+      timeout: 180_000,
     },
   ],
 });

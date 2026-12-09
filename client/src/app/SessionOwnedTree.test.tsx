@@ -29,6 +29,7 @@ describe('SessionOwnedTree', () => {
     } as Awaited<ReturnType<typeof userApi.getCurrentUser>>);
   });
 
+  // @covers AC-43.6
   it('preserves a draft after same-owner verification and discards it after an owner switch', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(

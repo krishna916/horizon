@@ -361,6 +361,7 @@ describe('TaskDetailSurface', () => {
     expect(screen.queryByLabelText('Title')).not.toBeInTheDocument();
   });
 
+  // @covers AC-43.6
   it('preserves a dirty field draft while the current owner is being reverified', async () => {
     getSpy.mockResolvedValue(response(detail(7, 'Draft survives revalidation')) as never);
     const { Wrapper } = createWrapper();

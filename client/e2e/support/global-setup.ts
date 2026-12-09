@@ -2,7 +2,6 @@ const readinessUrl = 'http://localhost:8081/actuator/health/readiness';
 
 /** Fails fast with an actionable message when the local backend stack is not running. */
 export default async function globalSetup() {
-  if (process.env.CI) return;
   try {
     const response = await fetch(readinessUrl, { signal: AbortSignal.timeout(5_000) });
     if (!response.ok) throw new Error(`readiness returned HTTP ${response.status}`);

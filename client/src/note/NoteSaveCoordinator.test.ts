@@ -180,6 +180,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.7
   it('keeps a local draft in conflict when the readable Note has changed remotely', async () => {
     const initial = { title: 'Existing', content: null };
     const local = { title: 'Local draft', content: null };
@@ -465,6 +466,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.9
   it('marks a restored frozen create uncertain and replays its exact key and body before newer edits', async () => {
     vi.useFakeTimers();
     const originalDraft = { title: 'Original title', content: null };
@@ -504,6 +506,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.9
   it('does not replay an uncertain frozen create when the live owner gate rejects dispatch', async () => {
     const create = vi.fn();
     const coordinator = new NoteSaveCoordinator({
@@ -531,6 +534,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.9
   it('reconciles a previously issued PATCH after same-owner recovery', async () => {
     const original = { title: 'Existing', content: null };
     const local = { title: 'Existing', content: textDocument('In flight') };
@@ -1080,6 +1084,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.3
   it('keeps an unchanged-version update retryable without retrying automatically', async () => {
     vi.useFakeTimers();
     const initial: NoteDraft = { title: 'Existing', content: null };
@@ -1133,6 +1138,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.3
   it('reuses the frozen idempotency key and body when retrying a failed create', async () => {
     vi.useFakeTimers();
     const first = { title: 'First', content: null };
@@ -1170,6 +1176,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.5
   it('serializes a newer edit after an in-flight update using its returned version', async () => {
     vi.useFakeTimers();
     const initial = { title: 'Existing', content: null };
@@ -1264,6 +1271,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.7
   it('pauses autosave after 409 and keeps edits made while conflicted local', async () => {
     vi.useFakeTimers();
     const initial = { title: 'Existing', content: null };
@@ -1372,6 +1380,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.7
   it('keeps edits made during confirmed Load latest and remains in conflict', async () => {
     const old = { title: 'Old', content: null };
     const firstLocal = { title: 'First local', content: textDocument('Local') };
@@ -1402,6 +1411,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.7
   it('keeps the draft and returns to conflict after a repeated Keep my version conflict', async () => {
     vi.useFakeTimers();
     const initial = { title: 'Existing', content: null };
@@ -1972,6 +1982,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-71.5
   it('does not adopt remote text after a stale attachment mutation', async () => {
     const initial = { title: 'My draft', content: null };
     const coordinator = new NoteSaveCoordinator({
