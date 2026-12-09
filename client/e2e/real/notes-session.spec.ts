@@ -1,7 +1,8 @@
 import { request as playwrightRequest } from '@playwright/test';
 import { createApi } from '../support/api';
 import { expect, test, type Owner } from '../support/fixtures';
-import { loginUser } from '../support/users';
+import { expireSession } from '../support/session';
+import { loginUser, registerUser } from '../support/users';
 
 function watchWrites(page: import('@playwright/test').Page, noteId: number) {
   const counts = { patches: 0, logouts: 0 };
@@ -32,6 +33,28 @@ async function signInThroughUi(
   await page.getByRole('textbox', { name: 'Password' }).fill(owner.password);
   await page.getByRole('button', { name: 'Sign In' }).click();
   await expect(page).not.toHaveURL(/\/login$/);
+  // A changed URL can precede the rendered shell; wait for in-app navigation to be usable.
+  await expect(page.getByRole('link', { name: 'Notes', exact: true })).toBeVisible();
+}
+
+async function navigateToNotesWorkspace(page: import('@playwright/test').Page): Promise<void> {
+  await page.getByRole('link', { name: 'Notes', exact: true }).click();
+  await expect(page).toHaveURL(/\/notes\/?$/);
+  await expect(
+    page.getByRole('main').getByRole('heading', { name: 'Notes', exact: true })
+  ).toBeVisible();
+}
+
+async function installAndPauseClock(page: import('@playwright/test').Page): Promise<void> {
+  await page.clock.install();
+  const pauseAt = await page.evaluate(() => Date.now() + 1_000);
+  await page.clock.pauseAt(pauseAt);
+}
+
+async function resumeRecoveredDraft(page: import('@playwright/test').Page): Promise<void> {
+  await navigateToNotesWorkspace(page);
+  await expect(page.getByText('You have an unsaved note draft.')).toBeVisible();
+  await page.getByRole('link', { name: 'Resume unsaved note' }).click();
 }
 
 async function readNoteWithFreshOwnerSession(
@@ -110,9 +133,8 @@ test('discards an unsent saved-Note edit before signing out', { tag: ['@BUG-87.3
   expect(counts.patches).toBe(0);
   await signInThroughUi(page, owner);
   await page.goto(`/notes/${seeded.id}`);
-  await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(
-    'Original saved title'
-  );
+  const reloadedTitle = page.getByRole('textbox', { name: 'Note title' });
+  await expect(reloadedTitle).toHaveValue('Original saved title');
 
   const persisted = await readNoteWithFreshOwnerSession(seeded.id, owner, baseURL);
   expect(persisted.status).toBe(200);
@@ -198,9 +220,8 @@ test('waits for a real Note save response before signing out', { tag: ['@BUG-87.
 
   await signInThroughUi(page, owner);
   await page.goto(`/notes/${seeded.id}`);
-  await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(
-    'Saved before sign out'
-  );
+  const reloadedTitle = page.getByRole('textbox', { name: 'Note title' });
+  await expect(reloadedTitle).toHaveValue('Saved before sign out');
   const persisted = await readNoteWithFreshOwnerSession(seeded.id, owner, baseURL);
   expect(persisted.status).toBe(200);
   expect(persisted.note?.title).toBe('Saved before sign out');
@@ -232,7 +253,8 @@ test('discards an unsent rich-text body on sign out and keeps the new-Note sign-
 
   await signInThroughUi(page, owner);
   await page.goto(`/notes/${seeded.id}`);
-  await expect(page.getByLabel('Note content editor')).toContainText('Original body');
+  const reloadedEditor = page.getByLabel('Note content editor');
+  await expect(reloadedEditor).toContainText('Original body');
   const persisted = await readNoteWithFreshOwnerSession(seeded.id, owner, baseURL);
   expect(persisted.status).toBe(200);
   expect(noteText(persisted.note?.content)).toBe('Original body');
@@ -249,4 +271,141 @@ test('discards an unsent rich-text body on sign out and keeps the new-Note sign-
   ).toBeVisible();
   await newNoteDialog.getByRole('button', { name: 'Stay', exact: true }).click();
   await expect(newTitle).toHaveValue('Unsaved new Note');
+});
+
+// #71 keeps unsaved drafts in memory only, so these tests must not reload after a draft exists.
+test('restores and saves a saved-Note draft after session expiry for the same owner', {
+  tag: ['@AC-71.8'],
+}, async ({ page, api, owner, baseURL }) => {
+  if (!baseURL) throw new Error('The real e2e baseURL is required to expire a session');
+  const seeded = await api.createNote({ title: 'Original title' });
+  await page.goto(`/notes/${seeded.id}`);
+  const title = page.getByRole('textbox', { name: 'Note title' });
+  await expect(title).toHaveValue('Original title');
+
+  await installAndPauseClock(page);
+  const rejectedPatch = page.waitForResponse((response) => isNotePatch(response, seeded.id));
+  await title.fill('Recovered title');
+  await expireSession(page.context(), baseURL);
+  await page.clock.fastForward(1_100);
+  expect((await rejectedPatch).status()).toBe(401);
+  await expect(page).toHaveURL(/\/login$/);
+  await page.clock.resume();
+
+  await signInThroughUi(page, owner);
+  const savedPatch = page.waitForResponse((response) => isNotePatch(response, seeded.id));
+  await resumeRecoveredDraft(page);
+  await expect(title).toHaveValue('Recovered title');
+  expect((await savedPatch).status()).toBe(200);
+  const pageApi = createApi(page.request);
+  await expect
+    .poll(async () => (await pageApi.getNote(seeded.id)).note?.title)
+    .toBe('Recovered title');
+});
+
+test('does not expose an expired owner draft or Note to a different owner', {
+  tag: ['@AC-71.8'],
+}, async ({ page, api, owner, request, baseURL }) => {
+  if (!baseURL) throw new Error('The real e2e baseURL is required to expire a session');
+  const seeded = await api.createNote({ title: 'Original title' });
+  await page.goto(`/notes/${seeded.id}`);
+  const title = page.getByRole('textbox', { name: 'Note title' });
+  await expect(title).toHaveValue('Original title');
+
+  await installAndPauseClock(page);
+  const rejectedPatch = page.waitForResponse((response) => isNotePatch(response, seeded.id));
+  await title.fill('Recovered title');
+  await expireSession(page.context(), baseURL);
+  await page.clock.fastForward(1_100);
+  expect((await rejectedPatch).status()).toBe(401);
+  await expect(page).toHaveURL(/\/login$/);
+  await page.clock.resume();
+
+  const otherOwner = await registerUser(request, { label: 'session-recovery-other-owner' });
+  await signInThroughUi(page, otherOwner);
+  await navigateToNotesWorkspace(page);
+  await expect(page.getByText('You have an unsaved note draft.')).toHaveCount(0);
+  await expect(page.getByText('Recovered title')).toHaveCount(0);
+  await expect(page.getByText('No active notes yet')).toBeVisible();
+
+  const listResponse = await page.request.get('/api/v1/notes');
+  expect(listResponse.status()).toBe(200);
+  expect((await listResponse.json()).items).toHaveLength(0);
+  const unchanged = await readNoteWithFreshOwnerSession(seeded.id, owner, baseURL);
+  expect(unchanged.status).toBe(200);
+  expect(unchanged.note?.title).toBe('Original title');
+
+  await page.goto(`/notes/${seeded.id}`);
+  await expect(page.getByRole('heading', { name: 'Note unavailable' })).toBeVisible();
+});
+
+test('discards an expired draft after explicit logout', { tag: ['@AC-71.8'] }, async ({
+  page,
+  api,
+  owner,
+}) => {
+  const seeded = await api.createNote({ title: 'Original title' });
+  await page.goto(`/notes/${seeded.id}`);
+  const title = page.getByRole('textbox', { name: 'Note title' });
+  await expect(title).toHaveValue('Original title');
+
+  await installAndPauseClock(page);
+  await title.fill('Discarded draft');
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Sign out with an unsaved note');
+  await dialog.getByRole('button', { name: 'Discard unsent changes and sign out' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await page.clock.resume();
+
+  await signInThroughUi(page, owner);
+  await navigateToNotesWorkspace(page);
+  await expect(page.getByText('You have an unsaved note draft.')).toHaveCount(0);
+  const originalNoteLink = page.getByRole('link', { name: /Original title/ });
+  await originalNoteLink.click();
+  const restoredTitle = page.getByRole('textbox', { name: 'Note title' });
+  await expect(restoredTitle).toHaveValue('Original title');
+});
+
+test('restores an expired new-Note draft and creates exactly one Note', {
+  tag: ['@AC-71.8'],
+}, async ({ page, owner, baseURL }) => {
+  if (!baseURL) throw new Error('The real e2e baseURL is required to expire a session');
+  await page.goto('/notes/new');
+  const title = page.getByRole('textbox', { name: 'Note title' });
+
+  await installAndPauseClock(page);
+  const rejectedCreate = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/v1/notes' &&
+      response.request().method() === 'POST'
+  );
+  await title.fill('Recovered new Note');
+  await expireSession(page.context(), baseURL);
+  await page.clock.fastForward(1_100);
+  expect((await rejectedCreate).status()).toBe(401);
+  await expect(page).toHaveURL(/\/login$/);
+  await page.clock.resume();
+
+  await signInThroughUi(page, owner);
+  await navigateToNotesWorkspace(page);
+  await expect(page.getByText('You have an unsaved note draft.')).toBeVisible();
+  const beforeResume = await page.request.get('/api/v1/notes');
+  expect(beforeResume.status()).toBe(200);
+  expect((await beforeResume.json()).items).toHaveLength(0);
+  const createdNote = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/v1/notes' &&
+      response.request().method() === 'POST'
+  );
+  await page.getByRole('link', { name: 'Resume unsaved note' }).click();
+  await expect(page).toHaveURL(/\/notes\/new$/);
+  await expect(title).toHaveValue('Recovered new Note');
+
+  expect((await createdNote).status()).toBe(201);
+  const afterSave = await page.request.get('/api/v1/notes');
+  expect(afterSave.status()).toBe(200);
+  const notes = (await afterSave.json()).items;
+  expect(notes).toHaveLength(1);
+  expect(notes[0].title).toBe('Recovered new Note');
 });
