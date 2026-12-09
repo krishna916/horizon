@@ -14,7 +14,7 @@
 - Interception that only delays a real request (`page.route` → wait → `route.continue()`, see `e2e/support/network.ts`) is allowed when a criterion is about what the UI shows *before* a response arrives; `route.fulfill()`/`route.abort()` are never used in the real suite. Session expiry is simulated with `expireSession` (real server-side logout), never a test-only endpoint.
 - Assert what the user sees (roles, labels, text) and, where it proves the criterion, the HTTP result (e.g. `404` for another user's resource).
 - Use web-first assertions; no fixed sleeps. A test that needs retries to pass is a bug to fix.
-- Shared real-suite setup warms the app shell and Notes routes before workers start; add route families to the named list in `e2e/support/global-setup.ts` as later slices backfill Tasks and Tags.
+- The real suite serves a production build so parallel workers load bundled assets instead of Vite's per-module development transforms.
 - Markers are read statically. A skip decided at runtime (`test.skip(cond, ...)` inside a test body or `beforeEach`) cannot be seen by the coverage script, so such a test still counts as covering. Prefer the declaration forms (`test.skip(`, `test.describe.skip(`, `skipIf`) when a test is disabled, and do not leave runtime-skipped tests carrying criterion tags.
 - Tags go in the options object of the test or `test.describe` they belong to; a describe-level tag covers every test in the block. A tag or `// @covers` that binds to nothing fails the gate.
 - Prove persistence by reloading or navigating away and back, not by trusting the optimistic UI.
