@@ -3,7 +3,7 @@ import { request as playwrightRequest, type Page } from '@playwright/test';
 import { createApi } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { holdRequest } from '../support/network';
-import { registerUser } from '../support/users';
+import { nextEmail, registerUser } from '../support/users';
 import { expireSession } from '../support/session';
 
 test(
@@ -91,7 +91,9 @@ test.describe('cross-tab account switch hides the previous owner', { tag: ['@AC-
     try {
       await signInAs(tabB, other);
       await hold.seen;
-      await expect(tabA.getByText('A private task')).toHaveCount(0);
+      // While verifying, the app keeps the old tree mounted but hidden (same contract as the faked suite).
+      await expect(tabA.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'true');
+      await expect(tabA.getByText('A private task').first()).toBeHidden();
     } finally {
       hold.released();
     }
@@ -107,13 +109,15 @@ test.describe('cross-tab account switch hides the previous owner', { tag: ['@AC-
     await tabA.goto('/tasks');
     await expect(tabA.getByText('A private task').first()).toBeVisible();
     const tabB = await tabA.context().newPage();
-    const email = `e2e-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}-cross-tab-register@horizon.test`;
+    const email = nextEmail('cross-tab-register');
 
     const hold = await holdRequest(tabA, '**/api/v1/users/me');
     try {
       await registerAs(tabB, email, `Pw-${randomUUID()}`);
       await hold.seen;
-      await expect(tabA.getByText('A private task')).toHaveCount(0);
+      // While verifying, the app keeps the old tree mounted but hidden (same contract as the faked suite).
+      await expect(tabA.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'true');
+      await expect(tabA.getByText('A private task').first()).toBeHidden();
     } finally {
       hold.released();
     }

@@ -1,4 +1,5 @@
 import { expect, test } from '../support/fixtures';
+import { settleRequests } from '../support/network';
 
 test(
   'opening an untouched new Note creates nothing',
@@ -224,6 +225,7 @@ test(
     await page.clock.install();
     await title.fill('Local draft after conflict');
     await page.clock.fastForward(2_000);
+    await settleRequests(page);
     expect(patchCount).toBe(1);
 
     const keepLocalResponse = page.waitForResponse((response) => {

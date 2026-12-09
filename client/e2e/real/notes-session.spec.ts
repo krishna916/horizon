@@ -1,6 +1,7 @@
 import { request as playwrightRequest } from '@playwright/test';
 import { createApi } from '../support/api';
 import { expect, test, type Owner } from '../support/fixtures';
+import { settleRequests } from '../support/network';
 import { expireSession } from '../support/session';
 import { loginUser, registerUser } from '../support/users';
 
@@ -102,6 +103,7 @@ test(
     await expect(dialog).toContainText('Sign out with an unsaved note');
     await expect(page).not.toHaveURL(/\/login$/);
     await page.clock.fastForward(1_100);
+    await settleRequests(page);
     expect(counts.patches).toBe(0);
     expect(counts.logouts).toBe(0);
   }
@@ -243,6 +245,7 @@ test(
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect(page.getByRole('dialog')).toContainText('Sign out with an unsaved note');
     await page.clock.fastForward(1_100);
+    await settleRequests(page);
     expect(counts.patches).toBe(0);
     expect(counts.logouts).toBe(0);
     await page.getByRole('button', { name: 'Discard unsent changes and sign out' }).click();

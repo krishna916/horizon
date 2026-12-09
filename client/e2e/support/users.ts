@@ -12,7 +12,7 @@ export interface RegisteredUser {
 }
 
 /** Unique per run, worker process and call, so tests never share or reuse a user. */
-function nextEmail(label?: string): string {
+export function nextEmail(label?: string): string {
   const workerIndex = process.env.TEST_WORKER_INDEX ?? '0';
   sequence += 1;
   const suffix = label ? `-${label.replace(/[^a-z0-9]/gi, '').toLowerCase()}` : '';
