@@ -25,7 +25,9 @@ export async function holdRequest(
     await page.unroute(urlPattern, handler);
     resolveSeen();
     await releaseGate;
-    await route.continue();
+    // The app may cancel the held request (e.g. a newer session change) or the page may close;
+    // either way there is nothing left to forward.
+    await route.continue().catch(() => undefined);
   };
 
   await page.route(urlPattern, handler);
