@@ -651,6 +651,7 @@ describe('NoteEditorNavigationGuard', () => {
     expect(blockerState.proceed).toHaveBeenCalledOnce();
   });
 
+  // @covers BUG-87.5
   it('does not describe an issued write as discardable and requires acknowledgement to leave', () => {
     blockerState.status = 'blocked';
     blockerState.nextPathname = '/login';

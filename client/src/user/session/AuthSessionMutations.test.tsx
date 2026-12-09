@@ -121,6 +121,7 @@ describe('auth mutation session changes', () => {
     expect(setItemSpy.mock.calls.filter(([key]) => key === SESSION_MARKER_KEY)).toHaveLength(1);
   });
 
+  // @covers AC-43.5
   it('does not publish failed auth operations and preserves the authenticated sender state', async () => {
     vi.mocked(userApi.login).mockRejectedValueOnce({ response: { status: 401 } });
     vi.mocked(userApi.register).mockRejectedValueOnce(new Error('registration failed'));
@@ -145,6 +146,7 @@ describe('auth mutation session changes', () => {
     expect(screen.getByTestId('session')).toHaveTextContent('verified:1');
   });
 
+  // @covers AC-43.4
   it('does not turn a successful auth operation into failure when storage is blocked', async () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation((key) => {
       if (key === SESSION_MARKER_KEY) throw new DOMException('Blocked', 'SecurityError');

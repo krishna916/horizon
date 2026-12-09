@@ -355,6 +355,7 @@ describe('NoteEditorPage', () => {
     expect(state.onBack).not.toHaveBeenCalled();
   });
 
+  // @covers AC-71.3
   it('allows archived notes to be edited and keeps retry visible after a save failure', () => {
     state.note = archivedNote;
     state.snapshot = {

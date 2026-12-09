@@ -53,6 +53,7 @@ describe('api client authentication failures', () => {
     } as Awaited<ReturnType<typeof userApi.getCurrentUser>>);
   });
 
+  // @covers AC-43.4
   it('hides private state after a protected request returns 401', async () => {
     renderSession();
     await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('verified:1'));
@@ -87,6 +88,7 @@ describe('api client authentication failures', () => {
     expect(screen.getByTestId('session')).toHaveTextContent('verified:1');
   });
 
+  // @covers AC-43.5
   it('ignores an old protected 401 after a newer local identity is accepted', async () => {
     let rejectRequest!: () => void;
     renderSession();

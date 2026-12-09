@@ -682,88 +682,92 @@ test('holds a debounced create while the sign-out decision is open and resumes a
   await expect(page).toHaveURL(/\/notes\/701$/);
 });
 
-test('does not offer discard after a Note create request has been issued', async ({ page }) => {
-  await page.clock.install();
-  let releaseCreate!: () => void;
-  const createGate = new Promise<void>((resolve) => {
-    releaseCreate = resolve;
-  });
-  let createCount = 0;
-  let logoutCount = 0;
-  const createdNote = {
-    id: 702,
-    title: 'Issued create',
-    content: null,
-    tags: [],
-    attachmentCount: 0,
-    version: 0,
-    inbox: false,
-    archivedAt: null,
-    ...timestamps,
-  };
-  await page.route('**/api/v1/users/me', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ id: 7, email: 'owner-seven@example.test' }),
-    })
-  );
-  await page.route('**/api/v1/auth/logout', async (route) => {
-    logoutCount += 1;
-    await route.fulfill({ status: 204, body: '' });
-  });
-  await page.route('**/api/v1/notes/files/policy', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ maxFileSizeBytes: 20_971_519, supportedFormats: ['PDF'] }),
-    })
-  );
-  await page.route('**/api/v1/notes', async (route) => {
-    if (route.request().method() !== 'POST') {
-      await route.fallback();
-      return;
-    }
-    createCount += 1;
-    await createGate;
-    await route.fulfill({
-      status: 201,
-      contentType: 'application/json',
-      body: JSON.stringify(createdNote),
+test(
+  'does not offer discard after a Note create request has been issued',
+  { tag: ['@BUG-87.5'] },
+  async ({ page }) => {
+    await page.clock.install();
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
     });
-  });
-  await page.route('**/api/v1/notes/702', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(createdNote),
-    })
-  );
-  await page.route('**/api/v1/notes/702/files', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ items: [] }),
-    })
-  );
+    let createCount = 0;
+    let logoutCount = 0;
+    const createdNote = {
+      id: 702,
+      title: 'Issued create',
+      content: null,
+      tags: [],
+      attachmentCount: 0,
+      version: 0,
+      inbox: false,
+      archivedAt: null,
+      ...timestamps,
+    };
+    await page.route('**/api/v1/users/me', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 7, email: 'owner-seven@example.test' }),
+      })
+    );
+    await page.route('**/api/v1/auth/logout', async (route) => {
+      logoutCount += 1;
+      await route.fulfill({ status: 204, body: '' });
+    });
+    await page.route('**/api/v1/notes/files/policy', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ maxFileSizeBytes: 20_971_519, supportedFormats: ['PDF'] }),
+      })
+    );
+    await page.route('**/api/v1/notes', async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback();
+        return;
+      }
+      createCount += 1;
+      await createGate;
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify(createdNote),
+      });
+    });
+    await page.route('**/api/v1/notes/702', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(createdNote),
+      })
+    );
+    await page.route('**/api/v1/notes/702/files', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ items: [] }),
+      })
+    );
 
-  await page.goto('/notes/new');
-  await page.getByRole('textbox', { name: 'Note title' }).fill('Issued create');
-  await page.clock.fastForward(900);
-  await expect.poll(() => createCount).toBe(1);
+    await page.goto('/notes/new');
+    await page.getByRole('textbox', { name: 'Note title' }).fill('Issued create');
+    await page.clock.fastForward(900);
+    await expect.poll(() => createCount).toBe(1);
 
-  await page.getByRole('button', { name: 'Sign out' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('may still be applied');
-  await expect(dialog.getByRole('button', { name: /Discard/ })).toHaveCount(0);
-  expect(logoutCount).toBe(0);
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('may still be applied');
+    await expect(dialog.getByRole('button', { name: /Discard/ })).toHaveCount(0);
+    expect(logoutCount).toBe(0);
 
-  await dialog.getByRole('button', { name: 'Wait for save and sign out' }).click();
-  releaseCreate();
-  await expect(page).toHaveURL(/\/login$/);
-  await expect.poll(() => logoutCount).toBe(1);
-  expect(createCount).toBe(1);
-});
+    await dialog.getByRole('button', { name: 'Wait for save and sign out' }).click();
+    releaseCreate();
+    await expect(page).toHaveURL(/\/login$/);
+    await expect.poll(() => logoutCount).toBe(1);
+    expect(createCount).toBe(1);
+  }
+);
 
 test('opens a fresh draft after creating a Note and never patches the prior Note', async ({
   page,
@@ -876,65 +880,69 @@ test('opens a fresh draft after creating a Note and never patches the prior Note
   expect(writes[0]?.idempotencyKey).not.toBe(writes[1]?.idempotencyKey);
 });
 
-test('warns that an issued PATCH may save and waits before signing out', async ({ page }) => {
-  await page.clock.install();
-  let releasePatch!: () => void;
-  const patchGate = new Promise<void>((resolve) => {
-    releasePatch = resolve;
-  });
-  let logoutCount = 0;
-  let patchCount = 0;
-  const existing = {
-    id: 601,
-    title: 'Before',
-    content: null,
-    tags: [],
-    version: 2,
-    inbox: false,
-    archivedAt: null,
-    ...timestamps,
-  };
-  await page.route('**/api/v1/users/me', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ id: 6, email: 'owner-six@example.test' }),
-    })
-  );
-  await page.route('**/api/v1/auth/logout', async (route) => {
-    logoutCount += 1;
-    await route.fulfill({ status: 204, body: '' });
-  });
-  await page.route('**/api/v1/notes/601', async (route) => {
-    if (route.request().method() === 'GET') {
+test(
+  'warns that an issued PATCH may save and waits before signing out',
+  { tag: ['@BUG-87.5'] },
+  async ({ page }) => {
+    await page.clock.install();
+    let releasePatch!: () => void;
+    const patchGate = new Promise<void>((resolve) => {
+      releasePatch = resolve;
+    });
+    let logoutCount = 0;
+    let patchCount = 0;
+    const existing = {
+      id: 601,
+      title: 'Before',
+      content: null,
+      tags: [],
+      version: 2,
+      inbox: false,
+      archivedAt: null,
+      ...timestamps,
+    };
+    await page.route('**/api/v1/users/me', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 6, email: 'owner-six@example.test' }),
+      })
+    );
+    await page.route('**/api/v1/auth/logout', async (route) => {
+      logoutCount += 1;
+      await route.fulfill({ status: 204, body: '' });
+    });
+    await page.route('**/api/v1/notes/601', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(existing),
+        });
+        return;
+      }
+      patchCount += 1;
+      await patchGate;
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify(existing),
+        body: JSON.stringify({ ...existing, title: 'After', version: 3 }),
       });
-      return;
-    }
-    patchCount += 1;
-    await patchGate;
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ ...existing, title: 'After', version: 3 }),
     });
-  });
 
-  await page.goto('/notes/601');
-  await page.getByRole('textbox', { name: 'Note title' }).fill('After');
-  await page.clock.fastForward(900);
-  await expect.poll(() => patchCount).toBe(1);
-  await page.getByRole('button', { name: 'Sign out' }).click();
-  await expect(page.getByRole('dialog')).toContainText('may still be applied');
-  await expect(page.getByRole('button', { name: /Discard/ })).toHaveCount(0);
-  expect(logoutCount).toBe(0);
+    await page.goto('/notes/601');
+    await page.getByRole('textbox', { name: 'Note title' }).fill('After');
+    await page.clock.fastForward(900);
+    await expect.poll(() => patchCount).toBe(1);
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.getByRole('dialog')).toContainText('may still be applied');
+    await expect(page.getByRole('button', { name: /Discard/ })).toHaveCount(0);
+    expect(logoutCount).toBe(0);
 
-  const saveAndSignOut = page.getByRole('button', { name: 'Wait for save and sign out' });
-  await saveAndSignOut.click();
-  releasePatch();
-  await expect(page).toHaveURL(/\/login$/);
-  await expect.poll(() => logoutCount).toBe(1);
-});
+    const saveAndSignOut = page.getByRole('button', { name: 'Wait for save and sign out' });
+    await saveAndSignOut.click();
+    releasePatch();
+    await expect(page).toHaveURL(/\/login$/);
+    await expect.poll(() => logoutCount).toBe(1);
+  }
+);
