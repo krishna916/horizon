@@ -87,6 +87,7 @@ describe('TaskDetailSurface', () => {
     return { deleteSpy, onDeleted };
   }
 
+  // @covers AC-19.4
   it.each(['panel', 'page'] as const)(
     'shows Archive and Delete actions in the %s detail header',
     async (surface) => {
@@ -96,6 +97,22 @@ describe('TaskDetailSurface', () => {
 
       expect(await screen.findByRole('button', { name: 'Archive task' })).toBeVisible();
       expect(screen.getByRole('button', { name: 'Move to Trash' })).toBeVisible();
+    }
+  );
+
+  // @covers AC-19.4
+  it.each(['panel', 'page'] as const)(
+    'renders the same task content in the %s surface',
+    async (surface) => {
+      getSpy.mockResolvedValue(response(detail(7, 'Lifecycle task')) as never);
+      const { Wrapper } = createWrapper();
+      render(<TaskDetailSurface taskId={7} surface={surface} />, { wrapper: Wrapper });
+
+      expect(await screen.findByRole('heading', { name: 'Lifecycle task' })).toBeInTheDocument();
+      expect(screen.getByText('TASK-7')).toBeInTheDocument();
+      expect(screen.getByText('Lifecycle task description')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Priority: High' })).toBeInTheDocument();
+      expect(screen.getByText(/Oct 25/)).toBeInTheDocument();
     }
   );
 

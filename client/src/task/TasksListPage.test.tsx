@@ -201,6 +201,7 @@ describe('TasksListPage', () => {
     vi.restoreAllMocks();
   });
 
+  // @covers AC-19.1
   it('pushes the first selection, replaces task switches, and supports Back and Forward', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(
       response([task(1, 'First task'), task(2, 'Second task')]) as AxiosResponse<TaskListResponse>
@@ -279,6 +280,7 @@ describe('TasksListPage', () => {
     );
   });
 
+  // @covers AC-18.1
   it('pushes URL-backed creation from the list and supports Back and Forward', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     const { router } = renderTasks('/tasks');
@@ -401,6 +403,7 @@ describe('TasksListPage', () => {
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 1 }));
   });
 
+  // @covers AC-18.5
   it('guards dirty X dismissal and resumes the original destination after Discard draft', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));

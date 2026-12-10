@@ -43,6 +43,7 @@ class TaskPersistenceIntegrationTest {
     @Autowired private EntityManager entityManager;
     @Autowired private PlatformTransactionManager transactionManager;
 
+    // @covers AC-16.6
     @Test
     void migrationCreatesTaskAndCounterTables() {
         assertThat(tableExists("task")).isTrue();
@@ -96,6 +97,7 @@ class TaskPersistenceIntegrationTest {
         assertThat(taskKeyAllocator.allocateNextNumber(secondUserId)).isEqualTo(1L);
     }
 
+    // @covers AC-16.5
     @Test
     void concurrentAllocationsForSameUserAreUnique() throws Exception {
         Long userId = createUserId();
@@ -137,6 +139,7 @@ class TaskPersistenceIntegrationTest {
         assertThat(taskKeyAllocator.allocateNextNumber(userId)).isEqualTo(1L);
     }
 
+    // @covers AC-16.6
     @Test
     void persistAndReloadTitleOnly() {
         Long userId = createUserId();
@@ -314,6 +317,7 @@ class TaskPersistenceIntegrationTest {
                 .isEmpty();
     }
 
+    // @covers AC-16.5
     @Test
     void softDeletedTaskDoesNotRecycleKey() {
         Long userId = createUserId();

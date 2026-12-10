@@ -70,84 +70,91 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test('selects tasks, supports history, opens the canonical page, and preserves the resized split', async ({
-  page,
-}) => {
-  await page.goto('/tasks');
-  await expect(page.getByRole('heading', { name: 'All Tasks' })).toBeVisible();
+test(
+  'selects tasks, supports history, opens the canonical page, and preserves the resized split',
+  { tag: ['@AC-19.4', '@AC-19.6'] },
+  async ({ page }) => {
+    await page.goto('/tasks');
+    await expect(page.getByRole('heading', { name: 'All Tasks' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Open TASK-7: First browser task' }).click();
-  await expect(page).toHaveURL(/\/tasks\?task=7$/);
-  await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
-  await expect(page.getByTestId('task-detail-pane').getByText('TASK-7')).toBeVisible();
-  await expect(page.getByText('Description for task 7')).toBeVisible();
-  await page.screenshot({ path: '/tmp/horizon-issue19-task-detail-desktop.png', fullPage: false });
-  await expect(page.getByText('<img src=x onerror=alert(1)>')).toBeVisible();
-  await expect(page.locator('[role="img"], img')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Archive task' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Move to Trash' })).toBeVisible();
+    await page.getByRole('button', { name: 'Open TASK-7: First browser task' }).click();
+    await expect(page).toHaveURL(/\/tasks\?task=7$/);
+    await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
+    await expect(page.getByTestId('task-detail-pane').getByText('TASK-7')).toBeVisible();
+    await expect(page.getByText('Description for task 7')).toBeVisible();
+    await page.screenshot({
+      path: '/tmp/horizon-issue19-task-detail-desktop.png',
+      fullPage: false,
+    });
+    await expect(page.getByText('<img src=x onerror=alert(1)>')).toBeVisible();
+    await expect(page.locator('[role="img"], img')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Archive task' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Move to Trash' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Open TASK-8: Second browser task' }).click();
-  await expect(page).toHaveURL(/\/tasks\?task=8$/);
-  await expect(page.getByRole('heading', { name: 'Task 8 detail' })).toBeVisible();
-  await page.goBack();
-  await expect(page).toHaveURL(/\/tasks$/);
-  await page.goForward();
-  await expect(page).toHaveURL(/\/tasks\?task=8$/);
-  await expect(page.getByRole('heading', { name: 'Task 8 detail' })).toBeVisible();
+    await page.getByRole('button', { name: 'Open TASK-8: Second browser task' }).click();
+    await expect(page).toHaveURL(/\/tasks\?task=8$/);
+    await expect(page.getByRole('heading', { name: 'Task 8 detail' })).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/tasks$/);
+    await page.goForward();
+    await expect(page).toHaveURL(/\/tasks\?task=8$/);
+    await expect(page.getByRole('heading', { name: 'Task 8 detail' })).toBeVisible();
 
-  const separator = page.getByRole('separator', { name: 'Resize task list and details' });
-  const initial = await separator.boundingBox();
-  if (!initial) throw new Error('Task splitter is not visible at desktop width');
-  await separator.focus();
-  await page.keyboard.press('ArrowRight');
-  const afterKeyboard = await separator.boundingBox();
-  if (!afterKeyboard) throw new Error('Task splitter disappeared after keyboard resize');
-  expect(afterKeyboard.x).toBeGreaterThan(initial.x);
-  await page.mouse.move(afterKeyboard.x - 2, 400);
-  await page.mouse.down();
-  let previousDragX = afterKeyboard.x;
-  for (const offset of [15, 30, 45]) {
-    await page.mouse.move(afterKeyboard.x - offset, 400);
-    const duringDrag = await separator.boundingBox();
-    if (!duringDrag) throw new Error('Task splitter disappeared during pointer drag');
-    expect(duringDrag.x).toBeLessThan(previousDragX);
-    previousDragX = duringDrag.x;
+    const separator = page.getByRole('separator', { name: 'Resize task list and details' });
+    const initial = await separator.boundingBox();
+    if (!initial) throw new Error('Task splitter is not visible at desktop width');
+    await separator.focus();
+    await page.keyboard.press('ArrowRight');
+    const afterKeyboard = await separator.boundingBox();
+    if (!afterKeyboard) throw new Error('Task splitter disappeared after keyboard resize');
+    expect(afterKeyboard.x).toBeGreaterThan(initial.x);
+    await page.mouse.move(afterKeyboard.x - 2, 400);
+    await page.mouse.down();
+    let previousDragX = afterKeyboard.x;
+    for (const offset of [15, 30, 45]) {
+      await page.mouse.move(afterKeyboard.x - offset, 400);
+      const duringDrag = await separator.boundingBox();
+      if (!duringDrag) throw new Error('Task splitter disappeared during pointer drag');
+      expect(duringDrag.x).toBeLessThan(previousDragX);
+      previousDragX = duringDrag.x;
+    }
+    await page.mouse.up();
+    const afterPointerUp = await separator.boundingBox();
+    if (!afterPointerUp) throw new Error('Task splitter disappeared after pointer release');
+    await page.mouse.move(afterKeyboard.x - 70, 400);
+    expect((await separator.boundingBox())?.x).toBe(afterPointerUp.x);
+    const listWidth = await page
+      .getByTestId('task-list-pane')
+      .evaluate((element) => element.getBoundingClientRect().width);
+    const detailWidth = await page
+      .getByTestId('task-detail-pane')
+      .evaluate((element) => element.getBoundingClientRect().width);
+    expect(listWidth).toBeGreaterThanOrEqual(480);
+    expect(detailWidth).toBeGreaterThanOrEqual(360);
+    const retainedRatio = await separator.getAttribute('aria-valuenow');
+
+    await page.setViewportSize({ width: 1133, height: 720 });
+    await expect
+      .poll(async () => (await page.getByTestId('task-split-view').boundingBox())?.width)
+      .toBe(845);
+    await expect(
+      page.getByRole('separator', { name: 'Resize task list and details' })
+    ).toBeVisible();
+    await page.getByRole('separator', { name: 'Resize task list and details' }).focus();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowLeft');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expect(separator).toHaveAttribute('aria-valuenow', retainedRatio ?? '60');
+
+    await page.getByRole('button', { name: 'Open full page' }).click();
+    await expect(page).toHaveURL(/\/tasks\/8$/);
+    await expect(page.getByRole('heading', { name: 'Task 8 detail' })).toBeVisible();
+    await page.getByRole('button', { name: 'Back to Tasks' }).click();
+    await expect(page).toHaveURL(/\/tasks\?task=8$/);
+    const retainedSeparator = page.getByRole('separator', { name: 'Resize task list and details' });
+    await expect(retainedSeparator).toHaveAttribute('aria-valuenow', retainedRatio ?? '60');
   }
-  await page.mouse.up();
-  const afterPointerUp = await separator.boundingBox();
-  if (!afterPointerUp) throw new Error('Task splitter disappeared after pointer release');
-  await page.mouse.move(afterKeyboard.x - 70, 400);
-  expect((await separator.boundingBox())?.x).toBe(afterPointerUp.x);
-  const listWidth = await page
-    .getByTestId('task-list-pane')
-    .evaluate((element) => element.getBoundingClientRect().width);
-  const detailWidth = await page
-    .getByTestId('task-detail-pane')
-    .evaluate((element) => element.getBoundingClientRect().width);
-  expect(listWidth).toBeGreaterThanOrEqual(480);
-  expect(detailWidth).toBeGreaterThanOrEqual(360);
-  const retainedRatio = await separator.getAttribute('aria-valuenow');
-
-  await page.setViewportSize({ width: 1133, height: 720 });
-  await expect
-    .poll(async () => (await page.getByTestId('task-split-view').boundingBox())?.width)
-    .toBe(845);
-  await expect(page.getByRole('separator', { name: 'Resize task list and details' })).toBeVisible();
-  await page.getByRole('separator', { name: 'Resize task list and details' }).focus();
-  await page.keyboard.press('ArrowRight');
-  await page.keyboard.press('ArrowLeft');
-  await page.setViewportSize({ width: 1280, height: 720 });
-  await expect(separator).toHaveAttribute('aria-valuenow', retainedRatio ?? '60');
-
-  await page.getByRole('button', { name: 'Open full page' }).click();
-  await expect(page).toHaveURL(/\/tasks\/8$/);
-  await expect(page.getByRole('heading', { name: 'Task 8 detail' })).toBeVisible();
-  await page.getByRole('button', { name: 'Back to Tasks' }).click();
-  await expect(page).toHaveURL(/\/tasks\?task=8$/);
-  const retainedSeparator = page.getByRole('separator', { name: 'Resize task list and details' });
-  await expect(retainedSeparator).toHaveAttribute('aria-valuenow', retainedRatio ?? '60');
-});
+);
 
 test('uses the modal drawer below 845px workspace width and closes by Escape, backdrop, and Close', async ({
   page,
@@ -226,39 +233,41 @@ test('uses the modal drawer below 845px workspace width and closes by Escape, ba
   await expect(page).toHaveURL(/\/tasks$/);
 });
 
-test('deep loads the panel and canonical page, and distinguishes private missing details from retryable failures', async ({
-  page,
-}) => {
-  let missingRequests = 0;
-  let serverRequests = 0;
-  page.on('request', (request) => {
-    if (request.url().endsWith('/api/v1/tasks/404')) missingRequests += 1;
-    if (request.url().endsWith('/api/v1/tasks/500')) serverRequests += 1;
-  });
-  await page.goto('/tasks?task=7');
-  await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
-  await page.reload();
-  await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
+test(
+  'deep loads the panel and canonical page, and distinguishes private missing details from retryable failures',
+  { tag: ['@AC-19.4'] },
+  async ({ page }) => {
+    let missingRequests = 0;
+    let serverRequests = 0;
+    page.on('request', (request) => {
+      if (request.url().endsWith('/api/v1/tasks/404')) missingRequests += 1;
+      if (request.url().endsWith('/api/v1/tasks/500')) serverRequests += 1;
+    });
+    await page.goto('/tasks?task=7');
+    await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
 
-  await page.goto('/tasks/7');
-  await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
-  await page.reload();
-  await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
-  await page.getByRole('button', { name: 'Back to Tasks' }).click();
-  await expect(page).toHaveURL(/\/tasks$/);
+    await page.goto('/tasks/7');
+    await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
+    await page.getByRole('button', { name: 'Back to Tasks' }).click();
+    await expect(page).toHaveURL(/\/tasks$/);
 
-  for (const invalidId of ['TASK-7', '0', '-1', '9007199254740993']) {
-    await page.goto(`/tasks/${invalidId}`);
+    for (const invalidId of ['TASK-7', '0', '-1', '9007199254740993']) {
+      await page.goto(`/tasks/${invalidId}`);
+      await expect(page.getByRole('alert')).toContainText('task is unavailable');
+    }
+
+    await page.goto('/tasks/404');
     await expect(page.getByRole('alert')).toContainText('task is unavailable');
+    await expect.poll(() => missingRequests).toBe(1);
+
+    await page.goto('/tasks/500');
+    const retry = page.getByRole('button', { name: 'Retry task details' });
+    await expect(retry).toBeVisible();
+    await retry.click();
+    await expect.poll(() => serverRequests).toBe(2);
   }
-
-  await page.goto('/tasks/404');
-  await expect(page.getByRole('alert')).toContainText('task is unavailable');
-  await expect.poll(() => missingRequests).toBe(1);
-
-  await page.goto('/tasks/500');
-  const retry = page.getByRole('button', { name: 'Retry task details' });
-  await expect(retry).toBeVisible();
-  await retry.click();
-  await expect.poll(() => serverRequests).toBe(2);
-});
+);

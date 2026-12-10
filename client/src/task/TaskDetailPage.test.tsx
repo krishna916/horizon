@@ -24,6 +24,7 @@ vi.mock('./TaskDetailSurface', () => ({
 }));
 
 describe('TaskDetailPage', () => {
+  // @covers AC-19.4
   it('renders the canonical single-column task page and calls its Back action', () => {
     const onBack = vi.fn();
     render(<TaskDetailPage rawId="7" onBack={onBack} onDeleted={vi.fn()} />);

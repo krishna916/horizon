@@ -401,6 +401,7 @@ describe('TasksRouteLayout', () => {
     expect(await screen.findByText('List ratio: 60')).toBeInTheDocument();
   });
 
+  // @covers AC-19.2
   it('retains ratio across child rerenders and resets after leaving Tasks', async () => {
     const router = createTestRouter('/tasks');
     renderRouter(router);

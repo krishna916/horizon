@@ -95,6 +95,7 @@ describe('TaskWorkspace', () => {
     vi.restoreAllMocks();
   });
 
+  // @covers AC-17.6
   it('shows the workspace heading and a calm pending state without rows or empty copy', () => {
     listSpy.mockReturnValue(new Promise(() => {}) as never);
     const { Wrapper } = createWrapper();
@@ -308,6 +309,7 @@ describe('TaskWorkspace', () => {
     expect(refetch).toHaveBeenCalledTimes(1);
   });
 
+  // @covers AC-17.5
   it('renders persisted active and today-completed tasks while hiding archived and historical tasks', async () => {
     const now = new Date();
     const active = task(1, 'Renew passport', {
@@ -609,6 +611,7 @@ describe('TaskWorkspace', () => {
     expect(screen.queryByRole('heading', { name: 'Archived' })).not.toBeInTheDocument();
   });
 
+  // @covers AC-17.5, AC-17.6
   it('hides stale rows on request failure and retries successfully', async () => {
     listSpy
       .mockResolvedValueOnce(response([task(1, 'Previously loaded task')]) as never)
@@ -633,6 +636,7 @@ describe('TaskWorkspace', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  // @covers AC-17.5
   it('does not show the previous account task while a new account query is pending', async () => {
     let resolveUserTwo!: (result: AxiosResponse<TaskListResponse>) => void;
     listSpy
