@@ -54,6 +54,7 @@ describe('TaskSplitView', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  // @covers AC-19.2
   it('measures the workspace and renders a 60/40 split at desktop widths', async () => {
     render(
       <TaskSplitView
@@ -97,6 +98,7 @@ describe('TaskSplitView', () => {
     expect(screen.queryByRole('dialog', { name: 'Task details' })).not.toBeInTheDocument();
   });
 
+  // @covers AC-19.2, AC-19.6
   it('supports keyboard and workspace-relative pointer resizing within minimum widths', async () => {
     const onListRatioChange = vi.fn();
     render(

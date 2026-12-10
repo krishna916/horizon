@@ -1,17 +1,25 @@
 package com.krishnamurti.horizon.task.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import com.jayway.jsonpath.JsonPath;
 import com.krishnamurti.horizon.TestcontainersConfiguration;
 import com.krishnamurti.horizon.user.application.UserCommandService;
 import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -85,6 +93,73 @@ class TaskCreationConcurrencyIntegrationTest {
                     .isEqualTo(secondResponse.getResponse().getHeader("Location"));
             assertThat(taskCount()).isEqualTo(1L);
             assertThat(counterValue()).isEqualTo(1L);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    // @covers AC-16.5
+    @Test
+    void concurrentDistinctCreatesAllocateUniqueKeysThatSurviveReload() throws Exception {
+        int taskCount = 8;
+        CountDownLatch ready = new CountDownLatch(taskCount);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(taskCount);
+        List<Future<MvcResult>> responses = new ArrayList<>();
+
+        try {
+            for (int index = 0; index < taskCount; index++) {
+                String requestKey = UUID.randomUUID().toString();
+                String body = "{\"title\":\"Concurrent " + index + "\"}";
+                responses.add(
+                        executor.submit(() -> postAfterStart(requestKey, body, ready, start)));
+            }
+
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            Map<Long, String> createdTasks = new HashMap<>();
+            for (Future<MvcResult> response : responses) {
+                MvcResult result = response.get(15, TimeUnit.SECONDS);
+                assertThat(result.getResponse().getStatus()).isEqualTo(201);
+                String content = result.getResponse().getContentAsString();
+                Long id = JsonPath.parse(content).read("$.id", Long.class);
+                String key = JsonPath.parse(content).read("$.key", String.class);
+                assertThat(createdTasks.put(id, key)).isNull();
+            }
+
+            assertThat(createdTasks).hasSize(taskCount);
+            assertThat(new HashSet<>(createdTasks.values()))
+                    .containsExactlyInAnyOrderElementsOf(
+                            IntStream.rangeClosed(1, taskCount)
+                                    .mapToObj(number -> "TASK-" + number)
+                                    .toList());
+            assertThat(taskCount()).isEqualTo(8L);
+            assertThat(counterValue()).isEqualTo(8L);
+
+            for (Map.Entry<Long, String> createdTask : createdTasks.entrySet()) {
+                MvcResult detail =
+                        mockMvc.perform(
+                                        get("/api/v1/tasks/{id}", createdTask.getKey())
+                                                .cookie(ownerCookie))
+                                .andReturn();
+                assertThat(detail.getResponse().getStatus()).isEqualTo(200);
+                assertThat(
+                                JsonPath.parse(detail.getResponse().getContentAsString())
+                                        .read("$.key", String.class))
+                        .isEqualTo(createdTask.getValue());
+            }
+
+            MvcResult list = mockMvc.perform(get("/api/v1/tasks").cookie(ownerCookie)).andReturn();
+            assertThat(list.getResponse().getStatus()).isEqualTo(200);
+            List<Map<String, Object>> listedItems =
+                    JsonPath.parse(list.getResponse().getContentAsString()).read("$.items");
+            Map<Long, String> listedTasks = new HashMap<>();
+            for (Map<String, Object> item : listedItems) {
+                listedTasks.put(((Number) item.get("id")).longValue(), (String) item.get("key"));
+            }
+            assertThat(listedTasks).isEqualTo(createdTasks);
         } finally {
             start.countDown();
             executor.shutdownNow();

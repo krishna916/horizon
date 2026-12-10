@@ -163,6 +163,7 @@ describe('TaskRow', () => {
     expect(screen.queryByText(/^\+\d+$/)).not.toBeInTheDocument();
   });
 
+  // @covers AC-19.1
   it('opens row actions independently from the row opener and completion control', () => {
     const onOpen = vi.fn();
     const onCompletionIntent = vi.fn();
@@ -201,6 +202,7 @@ describe('TaskRow', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
+  // @covers AC-17.3, AC-17.5
   it('renders title and available metadata in the approved two-line order', () => {
     const { container } = renderTaskRow();
     const row = screen.getByRole('listitem');
@@ -236,6 +238,7 @@ describe('TaskRow', () => {
     expect(screen.getByText(label)).toBeInTheDocument();
   });
 
+  // @covers AC-17.3
   it('omits absent due date and priority metadata', () => {
     const { container } = renderTaskRow({ priority: null, dueDate: null });
 
@@ -272,6 +275,7 @@ describe('TaskRow', () => {
     );
   });
 
+  // @covers AC-19.1
   it('keeps completion independent from the row opener and reports the latest intent', async () => {
     vi.mocked(taskApi.get).mockResolvedValueOnce({
       data: { ...task(), description: null, deletedAt: null, checklist: [] },
@@ -327,6 +331,7 @@ describe('TaskRow', () => {
     expect(screen.getByText(/Could not save TASK-7/)).toBeInTheDocument();
   });
 
+  // @covers AC-19.1
   it('opens from title and key clicks and keeps native keyboard focusability', () => {
     const onOpen = vi.fn();
     renderTaskRow({}, { onOpen });
@@ -385,6 +390,7 @@ describe('TaskSection', () => {
     );
   });
 
+  // @covers AC-17.5
   it('shows the exact empty message for Active without fake rows or controls', () => {
     const onExpandedChange = vi.fn();
     render(

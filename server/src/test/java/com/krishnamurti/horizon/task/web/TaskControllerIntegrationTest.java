@@ -418,6 +418,7 @@ class TaskControllerIntegrationTest {
                 .isNull();
     }
 
+    // @covers AC-16.6
     @Test
     void createTitleOnlyReturns201LocationIdAndOwnKey() throws Exception {
         MvcResult result =
@@ -1602,6 +1603,7 @@ class TaskControllerIntegrationTest {
                 .isEqualTo(missingResult.getResponse().getContentAsString());
     }
 
+    // @covers AC-16.5
     @Test
     void patchUpdatesTimestampPreservingIdKeyCreatedAt() throws Exception {
         createTask("Timestamp patch", "{\"title\":\"Timestamp patch\"}");

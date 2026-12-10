@@ -258,6 +258,7 @@ describe('TaskCreateForm', () => {
     await waitFor(() => expect(onDirtyChange).toHaveBeenCalledWith(true));
   });
 
+  // @covers AC-18.4
   it('requires a trimmed title and never submits on blur', async () => {
     renderForm();
     expect(globalThis.crypto.randomUUID).not.toHaveBeenCalled();
@@ -328,6 +329,7 @@ describe('TaskCreateForm', () => {
     );
   });
 
+  // @covers AC-18.5
   it('reports description edits as dirty and Cancel discards without creating', async () => {
     const { onCancel, onDirtyChange } = renderForm();
     const editor = await screen.findByLabelText('Description (optional) editor');
@@ -396,6 +398,7 @@ describe('TaskCreateForm', () => {
     expect(createTask).not.toHaveBeenCalled();
   });
 
+  // @covers AC-18.4
   it('freezes the submitted payload and key after an ambiguous failure and retries explicitly', async () => {
     createTask.mockRejectedValueOnce(new Error('socket closed')).mockResolvedValueOnce(createdTask);
     const { onCreated } = renderForm();
@@ -463,6 +466,7 @@ describe('TaskCreateForm', () => {
     expect(screen.queryByRole('button', { name: 'Retry creation' })).not.toBeInTheDocument();
   });
 
+  // @covers AC-18.4
   it('prevents concurrent submissions while a request is pending', async () => {
     let resolveCreate!: (task: TaskDetail) => void;
     createTask.mockImplementationOnce(() => new Promise((resolve) => (resolveCreate = resolve)));

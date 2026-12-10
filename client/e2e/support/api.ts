@@ -5,12 +5,40 @@ export interface CreateTaskInput {
   title: string;
   priority?: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
   dueDate?: string;
+  description?: unknown;
 }
 
 export interface CreatedTask {
   id: number;
   key: string;
   title: string;
+}
+
+export interface TaskDetail {
+  id: number;
+  key: string;
+  title: string;
+  priority: string | null;
+  dueDate: string | null;
+  inbox: boolean;
+  description: unknown;
+  completedAt: string | null;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskSummary {
+  id: number;
+  key: string;
+  title: string;
+  priority: string | null;
+  dueDate: string | null;
+  inbox: boolean;
+  completedAt: string | null;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CreatedNote {
@@ -36,6 +64,49 @@ export function createApi(request: APIRequestContext) {
       }
       const { id, key, title } = (await response.json()) as CreatedTask;
       return { id, key, title };
+    },
+
+    async getTask(id: number): Promise<{ status: number; task?: TaskDetail }> {
+      const response = await request.get(`/api/v1/tasks/${id}`);
+      if (response.status() === 404) return { status: 404 };
+      if (response.status() !== 200) {
+        throw new Error(`Getting task failed: HTTP ${response.status()} ${await response.text()}`);
+      }
+      return { status: 200, task: (await response.json()) as TaskDetail };
+    },
+
+    async listTasks(): Promise<TaskSummary[]> {
+      const response = await request.get('/api/v1/tasks');
+      if (response.status() !== 200) {
+        throw new Error(`Listing tasks failed: HTTP ${response.status()} ${await response.text()}`);
+      }
+      const { items } = (await response.json()) as { items: TaskSummary[] };
+      return items;
+    },
+
+    async completeTask(id: number): Promise<void> {
+      const response = await request.post(`/api/v1/tasks/${id}/complete`);
+      if (!response.ok()) {
+        throw new Error(
+          `Completing task failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+    },
+
+    async archiveTask(id: number): Promise<void> {
+      const response = await request.post(`/api/v1/tasks/${id}/archive`);
+      if (!response.ok()) {
+        throw new Error(
+          `Archiving task failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+    },
+
+    async deleteTask(id: number): Promise<void> {
+      const response = await request.delete(`/api/v1/tasks/${id}`);
+      if (!response.ok()) {
+        throw new Error(`Deleting task failed: HTTP ${response.status()} ${await response.text()}`);
+      }
     },
 
     async createNote(input: { title?: string | null; content?: unknown }): Promise<CreatedNote> {
