@@ -84,6 +84,93 @@ test.describe('AC-21.1 task completion and reopening', { tag: ['@AC-21.1'] }, ()
   });
 });
 
+test.describe(
+  'AC-21.4 completion warning with unfinished checklist items',
+  { tag: ['@AC-21.4'] },
+  () => {
+    test.use({ timezoneId: 'UTC' });
+
+    test('confirms or cancels completion without completing checklist items', async ({
+      api,
+      page,
+    }) => {
+      const checklist = [{ title: 'Step A' }, { title: 'Step B' }];
+      const cancelledTask = await api.createTask({
+        title: uniqueTitle('Cancelled checklist completion'),
+        checklist,
+      });
+      const completedTask = await api.createTask({
+        title: uniqueTitle('Confirmed checklist completion'),
+        checklist,
+      });
+
+      await page.goto('/tasks');
+
+      await completionControl(page, 'Complete', cancelledTask).click();
+      const cancelDialog = page.getByRole('alertdialog', {
+        name: `Complete ${cancelledTask.key} with unfinished items?`,
+      });
+      await expect(cancelDialog).toContainText('2 checklist items are unfinished');
+      await cancelDialog.getByRole('button', { name: 'Cancel completion', exact: true }).click();
+      await expect
+        .poll(async () => (await requireTask(api, cancelledTask.id)).completedAt)
+        .toBeNull();
+
+      await page.reload();
+      const activeSection = page.getByRole('region', { name: 'Active' });
+      await expect(
+        activeSection.getByRole('button', {
+          name: taskOpenerName(cancelledTask),
+          exact: true,
+        })
+      ).toBeVisible();
+      await expect(completionControl(page, 'Complete', cancelledTask)).toHaveAttribute(
+        'aria-checked',
+        'false'
+      );
+
+      await completionControl(page, 'Complete', completedTask).click();
+      const confirmDialog = page.getByRole('alertdialog', {
+        name: `Complete ${completedTask.key} with unfinished items?`,
+      });
+      await expect(confirmDialog).toContainText('2 checklist items are unfinished');
+      await confirmDialog.getByRole('button', { name: 'Complete Anyway', exact: true }).click();
+      await expect
+        .poll(async () => (await requireTask(api, completedTask.id)).completedAt)
+        .not.toBeNull();
+
+      const completed = await requireTask(api, completedTask.id);
+      expect(completed.checklist.map(({ title }) => title)).toEqual(['Step A', 'Step B']);
+      expect(completed.checklist.map(({ completedAt }) => completedAt)).toEqual([null, null]);
+
+      await page.reload();
+      const completedSection = page.getByRole('region', { name: 'Completed' });
+      await expect(
+        completedSection.getByRole('button', {
+          name: taskOpenerName(completedTask),
+          exact: true,
+        })
+      ).toBeVisible();
+      await expect(completionControl(page, 'Reopen', completedTask)).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+      await page.getByRole('button', { name: taskOpenerName(completedTask), exact: true }).click();
+
+      const detail = page.getByTestId('task-detail-pane');
+      await expect(
+        detail.getByRole('checkbox', { name: 'Complete checklist item Step A', exact: true })
+      ).not.toBeChecked();
+      await expect(
+        detail.getByRole('checkbox', { name: 'Complete checklist item Step B', exact: true })
+      ).not.toBeChecked();
+      await expect(
+        detail.getByRole('checkbox', { name: `Reopen ${completedTask.key}`, exact: true })
+      ).toBeChecked();
+    });
+  }
+);
+
 test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] }, () => {
   test.use({ timezoneId: 'UTC' });
 
