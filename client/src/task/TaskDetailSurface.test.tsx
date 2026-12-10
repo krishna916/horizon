@@ -221,6 +221,7 @@ describe('TaskDetailSurface', () => {
     }
   );
 
+  // @covers AC-19.5
   it('shows the same generic unavailable state for 404 and never leaves the prior task visible', async () => {
     getSpy
       .mockResolvedValueOnce(response(detail(7, 'Private previous task')) as never)
