@@ -163,7 +163,7 @@ describe('TaskRow', () => {
     expect(screen.queryByText(/^\+\d+$/)).not.toBeInTheDocument();
   });
 
-  // @covers AC-19.1
+  // @covers AC-19.1, AC-23.5
   it('opens row actions independently from the row opener and completion control', () => {
     const onOpen = vi.fn();
     const onCompletionIntent = vi.fn();
@@ -263,6 +263,7 @@ describe('TaskRow', () => {
     );
   });
 
+  // @covers AC-21.2
   it('visually strikes through a persisted completion in the Active section', () => {
     renderTaskRow({ completedAt: '2026-10-22T01:00:00Z' });
     expect(screen.getByText('Review the release notes')).toHaveClass(
@@ -308,6 +309,7 @@ describe('TaskRow', () => {
     expect(checkbox).toHaveFocus();
   });
 
+  // @covers AC-21.7
   it('shows persistent inline retry feedback after a failed save', async () => {
     vi.mocked(taskApi.complete).mockRejectedValueOnce(new Error('offline'));
     vi.mocked(taskApi.get)

@@ -131,33 +131,39 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
 });
 
-test('completeThenReopenInActiveWhilePending', async ({ page }) => {
-  const api = await installTaskApi(page);
-  let release!: () => void;
-  let requestStarted!: () => void;
-  const started = new Promise<void>((resolve) => (requestStarted = resolve));
-  api.holdNextCompletion = (resume) => {
-    release = resume;
-    requestStarted();
-  };
-  await page.goto('/tasks');
-  const checkbox = page.getByRole('checkbox', { name: 'Complete TASK-1' });
-  await checkbox.focus();
-  await page.keyboard.press('Space');
-  const reopen = page.getByRole('checkbox', { name: 'Reopen TASK-1' });
-  await expect(reopen).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByText('Saving…')).toBeVisible();
-  await started;
-  await reopen.click();
-  release();
-  await expect(page.getByRole('checkbox', { name: 'Complete TASK-1' })).toHaveAttribute(
-    'aria-checked',
-    'false'
-  );
-  await expect(page.getByRole('button', { name: 'Open TASK-1: Completion task 1' })).toBeVisible();
-  await expect.poll(() => api.commands).toEqual(['complete:1', 'reopen:1']);
-  await expect(page).toHaveURL(/\/tasks$/);
-});
+test(
+  'completeThenReopenInActiveWhilePending',
+  { tag: ['@AC-21.2', '@AC-21.6'] },
+  async ({ page }) => {
+    const api = await installTaskApi(page);
+    let release!: () => void;
+    let requestStarted!: () => void;
+    const started = new Promise<void>((resolve) => (requestStarted = resolve));
+    api.holdNextCompletion = (resume) => {
+      release = resume;
+      requestStarted();
+    };
+    await page.goto('/tasks');
+    const checkbox = page.getByRole('checkbox', { name: 'Complete TASK-1' });
+    await checkbox.focus();
+    await page.keyboard.press('Space');
+    const reopen = page.getByRole('checkbox', { name: 'Reopen TASK-1' });
+    await expect(reopen).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByText('Saving…')).toBeVisible();
+    await started;
+    await reopen.click();
+    release();
+    await expect(page.getByRole('checkbox', { name: 'Complete TASK-1' })).toHaveAttribute(
+      'aria-checked',
+      'false'
+    );
+    await expect(
+      page.getByRole('button', { name: 'Open TASK-1: Completion task 1' })
+    ).toBeVisible();
+    await expect.poll(() => api.commands).toEqual(['complete:1', 'reopen:1']);
+    await expect(page).toHaveURL(/\/tasks$/);
+  }
+);
 
 test('panelAndDedicatedPageCompletionUsesSameControl', async ({ page }) => {
   const api = await installTaskApi(page);
@@ -179,28 +185,32 @@ test('panelAndDedicatedPageCompletionUsesSameControl', async ({ page }) => {
   await expect.poll(() => api.commands).toEqual(['complete:1', 'reopen:1']);
 });
 
-test('navigateToPageAndBackEndsListRetention', async ({ page }) => {
-  await installTaskApi(page);
-  await page.goto('/tasks');
-  await page.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
-  await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toHaveAttribute(
-    'aria-checked',
-    'true'
-  );
-  await page.getByRole('button', { name: 'Open TASK-1: Completion task 1' }).click();
-  await page
-    .getByTestId('task-detail-pane')
-    .getByRole('button', { name: 'Open full page' })
-    .click();
-  await expect(page).toHaveURL(/\/tasks\/1$/);
-  await page.getByRole('button', { name: 'Back to Tasks' }).click();
-  await expect(page).toHaveURL(/\/tasks\?task=1$/);
-  await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
-  await expect(
-    page.getByTestId('task-list-pane').getByRole('checkbox', { name: 'Reopen TASK-1' })
-  ).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Active' }).locator('..')).toContainText('1');
-});
+test(
+  'navigateToPageAndBackEndsListRetention',
+  { tag: ['@AC-21.2', '@AC-21.6'] },
+  async ({ page }) => {
+    await installTaskApi(page);
+    await page.goto('/tasks');
+    await page.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
+    await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    await page.getByRole('button', { name: 'Open TASK-1: Completion task 1' }).click();
+    await page
+      .getByTestId('task-detail-pane')
+      .getByRole('button', { name: 'Open full page' })
+      .click();
+    await expect(page).toHaveURL(/\/tasks\/1$/);
+    await page.getByRole('button', { name: 'Back to Tasks' }).click();
+    await expect(page).toHaveURL(/\/tasks\?task=1$/);
+    await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
+    await expect(
+      page.getByTestId('task-list-pane').getByRole('checkbox', { name: 'Reopen TASK-1' })
+    ).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Active' }).locator('..')).toContainText('1');
+  }
+);
 
 test('reloadDisplaysTodayCompletionInCompleted', async ({ page }) => {
   await installTaskApi(page);
@@ -213,64 +223,72 @@ test('reloadDisplaysTodayCompletionInCompleted', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Active' }).locator('..')).toContainText('1');
 });
 
-test('serverFailureRestoresStateAndShowsPersistentRetry', async ({ page }) => {
-  const api = await installTaskApi(page);
-  api.failNextCompletion = true;
-  await page.goto('/tasks');
-  await page.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
-  await expect(page.getByRole('alert')).toContainText('Could not save TASK-1.');
-  await expect(page.getByRole('checkbox', { name: 'Complete TASK-1' })).toHaveAttribute(
-    'aria-checked',
-    'false'
-  );
-  await page.getByRole('button', { name: 'Retry TASK-1 completion save' }).click();
-  await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toHaveAttribute(
-    'aria-checked',
-    'true'
-  );
-  await expect.poll(() => api.commands).toEqual(['complete:1', 'complete:1']);
-});
+test(
+  'serverFailureRestoresStateAndShowsPersistentRetry',
+  { tag: ['@AC-21.7'] },
+  async ({ page }) => {
+    const api = await installTaskApi(page);
+    api.failNextCompletion = true;
+    await page.goto('/tasks');
+    await page.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
+    await expect(page.getByRole('alert')).toContainText('Could not save TASK-1.');
+    await expect(page.getByRole('checkbox', { name: 'Complete TASK-1' })).toHaveAttribute(
+      'aria-checked',
+      'false'
+    );
+    await page.getByRole('button', { name: 'Retry TASK-1 completion save' }).click();
+    await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    await expect.poll(() => api.commands).toEqual(['complete:1', 'complete:1']);
+  }
+);
 
-test('failedReopenRetainsCompletedActiveRowUntilConfirmedRetryAndListReentry', async ({ page }) => {
-  const api = await installTaskApi(page);
-  api.failNextReopen = true;
-  await page.goto('/tasks');
+test(
+  'failedReopenRetainsCompletedActiveRowUntilConfirmedRetryAndListReentry',
+  { tag: ['@AC-21.7'] },
+  async ({ page }) => {
+    const api = await installTaskApi(page);
+    api.failNextReopen = true;
+    await page.goto('/tasks');
 
-  await page.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
-  await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toBeVisible();
-  await page.getByRole('checkbox', { name: 'Reopen TASK-1' }).click();
+    await page.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
+    await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toBeVisible();
+    await page.getByRole('checkbox', { name: 'Reopen TASK-1' }).click();
 
-  await expect(page.getByRole('alert')).toContainText('Could not save TASK-1.');
-  await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toHaveAttribute(
-    'aria-checked',
-    'true'
-  );
-  await expect(page.getByRole('heading', { name: 'Active' }).locator('..')).toContainText('2');
-  await expect(page.getByRole('heading', { name: 'Completed' })).toHaveCount(0);
-  await expect(page.getByText('Completion task 1')).toHaveCount(1);
+    await expect(page.getByRole('alert')).toContainText('Could not save TASK-1.');
+    await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    await expect(page.getByRole('heading', { name: 'Active' }).locator('..')).toContainText('2');
+    await expect(page.getByRole('heading', { name: 'Completed' })).toHaveCount(0);
+    await expect(page.getByText('Completion task 1')).toHaveCount(1);
 
-  await page.getByRole('button', { name: 'Retry TASK-1 completion save' }).click();
-  await expect(page.getByRole('alert')).toHaveCount(0);
-  await expect(page.getByRole('checkbox', { name: 'Complete TASK-1' })).toHaveAttribute(
-    'aria-checked',
-    'false'
-  );
-  await expect.poll(() => api.commands).toEqual(['complete:1', 'reopen:1', 'reopen:1']);
+    await page.getByRole('button', { name: 'Retry TASK-1 completion save' }).click();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(page.getByRole('checkbox', { name: 'Complete TASK-1' })).toHaveAttribute(
+      'aria-checked',
+      'false'
+    );
+    await expect.poll(() => api.commands).toEqual(['complete:1', 'reopen:1', 'reopen:1']);
 
-  await page.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
-  await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toBeVisible();
-  await page.getByRole('button', { name: 'Open TASK-1: Completion task 1' }).click();
-  await page
-    .getByTestId('task-detail-pane')
-    .getByRole('button', { name: 'Open full page' })
-    .click();
-  await expect(page).toHaveURL(/\/tasks\/1$/);
-  await page.getByRole('button', { name: 'Back to Tasks' }).click();
-  await expect(page).toHaveURL(/\/tasks\?task=1$/);
-  await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Active' }).locator('..')).toContainText('1');
-  await expect(page.getByRole('heading', { name: 'Completed' }).locator('..')).toContainText('1');
-});
+    await page.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
+    await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toBeVisible();
+    await page.getByRole('button', { name: 'Open TASK-1: Completion task 1' }).click();
+    await page
+      .getByTestId('task-detail-pane')
+      .getByRole('button', { name: 'Open full page' })
+      .click();
+    await expect(page).toHaveURL(/\/tasks\/1$/);
+    await page.getByRole('button', { name: 'Back to Tasks' }).click();
+    await expect(page).toHaveURL(/\/tasks\?task=1$/);
+    await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Active' }).locator('..')).toContainText('1');
+    await expect(page.getByRole('heading', { name: 'Completed' }).locator('..')).toContainText('1');
+  }
+);
 
 test('dirtyFieldDraftRemainsEditableOnCompletion', async ({ page }) => {
   const api = await installTaskApi(page);

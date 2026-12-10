@@ -282,6 +282,7 @@ describe('TaskDetailView', () => {
     }
   });
 
+  // @covers AC-20.1
   it('saves descriptions explicitly, blocks concurrent scalar edits, and cancels without PATCH', async () => {
     const updatedDescription = {
       type: 'doc',
@@ -335,6 +336,7 @@ describe('TaskDetailView', () => {
     expect(screen.getByRole('button', { name: 'Edit task description' })).toBeDisabled();
   });
 
+  // @covers AC-20.5, AC-20.6
   it('retains the description draft and offers Save retry after a failed PATCH', async () => {
     const updateSpy = vi
       .spyOn(taskApi, 'update')
@@ -515,6 +517,7 @@ describe('TaskDetailView', () => {
     expect(document.querySelector('script')).toBeNull();
   });
 
+  // @covers AC-20.6
   it('restores the original title when Cancel is selected', () => {
     vi.spyOn(taskApi, 'update');
     render(<TaskDetailView task={task} userId={1} />, { wrapper: createWrapper() });

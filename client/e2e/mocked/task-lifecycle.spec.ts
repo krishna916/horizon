@@ -172,34 +172,42 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
 });
 
-test('row archive can be undone and its menu restores keyboard focus', async ({ page }) => {
-  const api = await installTaskApi(page, [task(1)]);
-  await page.goto('/tasks');
-  const trigger = page.getByRole('button', { name: 'More actions for TASK-1' });
-  await trigger.focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('menuitem', { name: 'Archive' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(trigger).toBeFocused();
-  await trigger.click();
-  await page.getByRole('menuitem', { name: 'Archive' }).click();
-  await expect(page.getByText('TASK-1 archived')).toBeVisible();
-  await page.getByRole('button', { name: 'Undo TASK-1 archive' }).click();
-  await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toBeVisible();
-  await expect.poll(() => api.commands).toEqual(['archive:1', 'restore:1']);
-});
+test(
+  'row archive can be undone and its menu restores keyboard focus',
+  { tag: ['@AC-23.5'] },
+  async ({ page }) => {
+    const api = await installTaskApi(page, [task(1)]);
+    await page.goto('/tasks');
+    const trigger = page.getByRole('button', { name: 'More actions for TASK-1' });
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('menuitem', { name: 'Archive' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await page.getByRole('menuitem', { name: 'Archive' }).click();
+    await expect(page.getByText('TASK-1 archived')).toBeVisible();
+    await page.getByRole('button', { name: 'Undo TASK-1 archive' }).click();
+    await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toBeVisible();
+    await expect.poll(() => api.commands).toEqual(['archive:1', 'restore:1']);
+  }
+);
 
-test('panel archive keeps details open and restores through the header', async ({ page }) => {
-  await installTaskApi(page, [task(1)]);
-  await page.goto('/tasks');
-  await page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' }).click();
-  const panel = page.getByTestId('task-detail-pane');
-  await panel.getByRole('button', { name: 'Archive task' }).click();
-  await expect(panel.getByRole('button', { name: 'Restore task' })).toBeVisible();
-  await expect(panel.getByRole('heading', { name: 'Lifecycle task 1' })).toBeVisible();
-  await page.getByRole('button', { name: 'Undo TASK-1 archive' }).click();
-  await expect(panel.getByRole('button', { name: 'Archive task' })).toBeVisible();
-});
+test(
+  'panel archive keeps details open and restores through the header',
+  { tag: ['@AC-23.5'] },
+  async ({ page }) => {
+    await installTaskApi(page, [task(1)]);
+    await page.goto('/tasks');
+    await page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' }).click();
+    const panel = page.getByTestId('task-detail-pane');
+    await panel.getByRole('button', { name: 'Archive task' }).click();
+    await expect(panel.getByRole('button', { name: 'Restore task' })).toBeVisible();
+    await expect(panel.getByRole('heading', { name: 'Lifecycle task 1' })).toBeVisible();
+    await page.getByRole('button', { name: 'Undo TASK-1 archive' }).click();
+    await expect(panel.getByRole('button', { name: 'Archive task' })).toBeVisible();
+  }
+);
 
 test('an archive Undo notice survives canonical page to Tasks navigation', async ({ page }) => {
   await installTaskApi(page, [task(1)]);
@@ -227,39 +235,55 @@ test('lifecycle notices clear when leaving the Tasks route', async ({ page }) =>
   await expect(page.getByText('TASK-1 archived')).toHaveCount(0);
 });
 
-test('archiving and restoring a completed task keeps it in Completed', async ({ page }) => {
-  const today = new Date().toISOString();
-  await installTaskApi(page, [task(1, { completedAt: today })]);
-  await page.goto('/tasks');
-  await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
-  const row = page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' });
-  await expect(row).toBeVisible();
-  await page.getByRole('button', { name: 'More actions for TASK-1' }).click();
-  await page.getByRole('menuitem', { name: 'Archive' }).click();
-  await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Undo TASK-1 archive' }).click();
-  await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toBeVisible();
-});
+test(
+  'archiving and restoring a completed task keeps it in Completed',
+  { tag: ['@AC-23.6'] },
+  async ({ page }) => {
+    const today = new Date().toISOString();
+    await installTaskApi(page, [task(1, { completedAt: today })]);
+    await page.goto('/tasks');
+    await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
+    const row = page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' });
+    await expect(row).toBeVisible();
+    await page.getByRole('button', { name: 'More actions for TASK-1' }).click();
+    await page.getByRole('menuitem', { name: 'Archive' }).click();
+    await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toHaveCount(
+      0
+    );
+    await page.getByRole('button', { name: 'Undo TASK-1 archive' }).click();
+    await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toBeVisible();
+  }
+);
 
-test('confirmed panel delete returns to the list and Undo restores the task', async ({ page }) => {
-  const api = await installTaskApi(page, [task(1)]);
-  await page.goto('/tasks');
-  await page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' }).click();
-  await page.getByTestId('task-detail-pane').getByRole('button', { name: 'Move to Trash' }).click();
-  const dialog = page.getByRole('alertdialog');
-  await expect(dialog).toContainText('Move TASK-1 to Trash?');
-  await dialog.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page).toHaveURL(/\/tasks\?task=1$/);
-  expect(api.commands).toEqual([]);
-  await page.getByTestId('task-detail-pane').getByRole('button', { name: 'Move to Trash' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
-  await expect(page).toHaveURL(/\/tasks$/);
-  await expect(page.getByText('TASK-1 moved to Trash')).toBeVisible();
-  await page.getByRole('button', { name: 'Undo TASK-1 delete' }).click();
-  await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toBeVisible();
-  await expect.poll(() => api.commands).toEqual(['delete:1', 'restore-deleted:1']);
-});
+test(
+  'confirmed panel delete returns to the list and Undo restores the task',
+  { tag: ['@AC-23.6'] },
+  async ({ page }) => {
+    const api = await installTaskApi(page, [task(1)]);
+    await page.goto('/tasks');
+    await page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' }).click();
+    await page
+      .getByTestId('task-detail-pane')
+      .getByRole('button', { name: 'Move to Trash' })
+      .click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('Move TASK-1 to Trash?');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page).toHaveURL(/\/tasks\?task=1$/);
+    expect(api.commands).toEqual([]);
+    await page
+      .getByTestId('task-detail-pane')
+      .getByRole('button', { name: 'Move to Trash' })
+      .click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
+    await expect(page).toHaveURL(/\/tasks$/);
+    await expect(page.getByText('TASK-1 moved to Trash')).toBeVisible();
+    await page.getByRole('button', { name: 'Undo TASK-1 delete' }).click();
+    await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toBeVisible();
+    await expect.poll(() => api.commands).toEqual(['delete:1', 'restore-deleted:1']);
+  }
+);
 
 test('deleting the selected task from its row menu returns to Tasks and Undo restores it', async ({
   page,
@@ -279,51 +303,59 @@ test('deleting the selected task from its row menu returns to Tasks and Undo res
   expect(api.commands).toEqual(['delete:1', 'restore-deleted:1']);
 });
 
-test('deleting a different row preserves the selected task details', async ({ page }) => {
-  const api = await installTaskApi(page, [task(1), task(2)]);
-  await page.goto('/tasks?task=1');
-  await expect(page.getByTestId('task-detail-pane')).toBeVisible();
-  await page.getByRole('button', { name: 'More actions for TASK-2' }).click();
-  await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
+test(
+  'deleting a different row preserves the selected task details',
+  { tag: ['@AC-23.5'] },
+  async ({ page }) => {
+    const api = await installTaskApi(page, [task(1), task(2)]);
+    await page.goto('/tasks?task=1');
+    await expect(page.getByTestId('task-detail-pane')).toBeVisible();
+    await page.getByRole('button', { name: 'More actions for TASK-2' }).click();
+    await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
 
-  await expect(page).toHaveURL(/\/tasks\?task=1$/);
-  await expect(page.getByTestId('task-detail-pane')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Lifecycle task 1' })).toBeVisible();
-  await expect(page.getByText('TASK-2 moved to Trash')).toBeVisible();
-  expect(api.commands).toEqual(['delete:2']);
-});
+    await expect(page).toHaveURL(/\/tasks\?task=1$/);
+    await expect(page.getByTestId('task-detail-pane')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Lifecycle task 1' })).toBeVisible();
+    await expect(page.getByText('TASK-2 moved to Trash')).toBeVisible();
+    expect(api.commands).toEqual(['delete:2']);
+  }
+);
 
-test('a committed delete with a lost response stays retryable after a later list refetch', async ({
-  page,
-}) => {
-  const api = await installTaskApi(page, [task(1), task(2)]);
-  api.abortDeleteOnce.add(1);
-  await page.goto('/tasks');
+test(
+  'a committed delete with a lost response stays retryable after a later list refetch',
+  { tag: ['@AC-23.5'] },
+  async ({ page }) => {
+    const api = await installTaskApi(page, [task(1), task(2)]);
+    api.abortDeleteOnce.add(1);
+    await page.goto('/tasks');
 
-  await page.getByRole('button', { name: 'More actions for TASK-1' }).click();
-  await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
-  await expect(page.getByText("Couldn't confirm moving TASK-1 to Trash")).toBeVisible();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByRole('button', { name: 'Retry delete for TASK-1' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Undo TASK-1 delete' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'More actions for TASK-1' }).click();
+    await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
+    await expect(page.getByText("Couldn't confirm moving TASK-1 to Trash")).toBeVisible();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByRole('button', { name: 'Retry delete for TASK-1' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Undo TASK-1 delete' })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'More actions for TASK-2' }).click();
-  await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
-  await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Retry delete for TASK-1' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Undo TASK-1 delete' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'More actions for TASK-2' }).click();
+    await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
+    await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toHaveCount(
+      0
+    );
+    await expect(page.getByRole('button', { name: 'Retry delete for TASK-1' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Undo TASK-1 delete' })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Retry delete for TASK-1' }).click();
-  await expect(page.getByText('TASK-1 moved to Trash')).toBeVisible();
-  await page.getByRole('button', { name: 'Undo TASK-1 delete' }).click();
-  await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toBeVisible();
-  await expect
-    .poll(() => api.commands)
-    .toEqual(['delete:1', 'delete:2', 'delete:1', 'restore-deleted:1']);
-});
+    await page.getByRole('button', { name: 'Retry delete for TASK-1' }).click();
+    await expect(page.getByText('TASK-1 moved to Trash')).toBeVisible();
+    await page.getByRole('button', { name: 'Undo TASK-1 delete' }).click();
+    await expect(page.getByRole('button', { name: 'Open TASK-1: Lifecycle task 1' })).toBeVisible();
+    await expect
+      .poll(() => api.commands)
+      .toEqual(['delete:1', 'delete:2', 'delete:1', 'restore-deleted:1']);
+  }
+);
 
 test('confirmed delete from the canonical page replaces that URL with the list', async ({
   page,

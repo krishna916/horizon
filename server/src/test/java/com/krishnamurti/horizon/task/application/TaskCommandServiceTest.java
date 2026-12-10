@@ -148,6 +148,7 @@ class TaskCommandServiceTest {
         assertThat(updated.getDueDate()).isNull();
     }
 
+    // @covers AC-21.6
     @Test
     void missingOrOtherOwnerThrowsSameTaskNotFound() {
         authenticateAs(secondUserId);

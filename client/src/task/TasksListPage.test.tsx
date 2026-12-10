@@ -839,6 +839,7 @@ describe('TasksListPage', () => {
     }
   );
 
+  // @covers AC-20.3, AC-20.4, AC-20.6
   it('discards a field draft or keeps editing without losing the original destination', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(
       response([task(1, 'First task'), task(2, 'Second task')]) as never
