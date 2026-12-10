@@ -6,6 +6,7 @@ export interface CreateTaskInput {
   priority?: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
   dueDate?: string;
   description?: unknown;
+  checklist?: { title: string; dueDate?: string }[];
 }
 
 export interface CreatedTask {
@@ -26,6 +27,8 @@ export interface TaskDetail {
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  deletedAt?: string | null;
+  checklist: { id: number; title: string; completedAt: string | null }[];
 }
 
 export interface TaskSummary {
@@ -89,6 +92,15 @@ export function createApi(request: APIRequestContext) {
       if (!response.ok()) {
         throw new Error(
           `Completing task failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+    },
+
+    async reopenTask(id: number): Promise<void> {
+      const response = await request.post(`/api/v1/tasks/${id}/reopen`);
+      if (!response.ok()) {
+        throw new Error(
+          `Reopening task failed: HTTP ${response.status()} ${await response.text()}`
         );
       }
     },
