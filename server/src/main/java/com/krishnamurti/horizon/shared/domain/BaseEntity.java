@@ -2,7 +2,6 @@ package com.krishnamurti.horizon.shared.domain;
 
 import jakarta.persistence.*;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -22,13 +21,13 @@ public abstract class BaseEntity {
 
     @PrePersist
     protected void onCreate() {
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        OffsetDateTime now = UtcTimestamps.now();
         this.createdAt = now;
         this.updatedAt = now;
     }
 
     @PreUpdate
     protected void onUpdate() {
-        this.updatedAt = OffsetDateTime.now(ZoneOffset.UTC);
+        this.updatedAt = UtcTimestamps.now();
     }
 }

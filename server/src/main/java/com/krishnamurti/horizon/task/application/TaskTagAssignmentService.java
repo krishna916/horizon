@@ -1,5 +1,6 @@
 package com.krishnamurti.horizon.task.application;
 
+import com.krishnamurti.horizon.shared.domain.UtcTimestamps;
 import com.krishnamurti.horizon.tag.api.TagCommandApi;
 import com.krishnamurti.horizon.tag.api.TagQueryApi;
 import com.krishnamurti.horizon.tag.api.TagReference;
@@ -7,8 +8,6 @@ import com.krishnamurti.horizon.task.domain.Task;
 import com.krishnamurti.horizon.task.infrastructure.TaskRepository;
 import com.krishnamurti.horizon.task.infrastructure.TaskTagAssociationRepository;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -55,7 +54,7 @@ public class TaskTagAssignmentService {
         }
 
         associationRepository.replace(ownerId, taskId, resolvedIds);
-        task.touchMetadata(OffsetDateTime.now(ZoneOffset.UTC));
+        task.touchMetadata(UtcTimestamps.now());
         taskRepository.saveAndFlush(task);
         return true;
     }

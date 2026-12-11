@@ -1,12 +1,11 @@
 package com.krishnamurti.horizon.task.application;
 
+import com.krishnamurti.horizon.shared.domain.UtcTimestamps;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
 import com.krishnamurti.horizon.task.domain.ChecklistItem;
 import com.krishnamurti.horizon.task.domain.Task;
 import com.krishnamurti.horizon.task.infrastructure.ChecklistItemRepository;
 import com.krishnamurti.horizon.task.infrastructure.TaskRepository;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -62,7 +61,7 @@ public class TaskChecklistCommandService {
     @Transactional
     public ChecklistItem complete(Long taskId, Long itemId) {
         ChecklistItem item = findOwnedActiveItem(taskId, itemId);
-        item.complete(OffsetDateTime.now(ZoneOffset.UTC));
+        item.complete(UtcTimestamps.now());
         return checklistItemRepository.saveAndFlush(item);
     }
 
@@ -123,7 +122,7 @@ public class TaskChecklistCommandService {
                         .filter(item -> item.getId().equals(itemId))
                         .findFirst()
                         .orElseThrow(TaskNotFoundException::new);
-        removed.softDelete(OffsetDateTime.now(ZoneOffset.UTC));
+        removed.softDelete(UtcTimestamps.now());
         normalize(active.stream().filter(item -> !item.getId().equals(removed.getId())).toList());
         checklistItemRepository.saveAllAndFlush(active);
     }
