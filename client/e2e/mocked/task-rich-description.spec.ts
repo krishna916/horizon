@@ -230,81 +230,83 @@ test(
   }
 );
 
-test('description editing is explicit, guarded, cancellable, and retryable after a failed save', async ({
-  page,
-}) => {
-  const task = detail(summary(77, 'Existing rich task'), {
-    type: 'doc',
-    content: [
-      { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Saved notes' }] },
-      {
-        type: 'paragraph',
-        content: [
-          { type: 'text', text: 'Visit ' },
-          {
-            type: 'text',
-            text: 'documentation',
-            marks: [{ type: 'link', attrs: { href: 'https://example.com/docs' } }],
-          },
-        ],
-      },
-    ],
-  });
-  const fixture = await installApi(page, [task]);
-  await page.goto('/tasks?task=77');
-  const readView = page.getByRole('button', { name: 'Edit task description' });
-  const safeLink = page.getByRole('link', { name: 'documentation' });
-  await expect(safeLink).toHaveAttribute('target', '_blank');
-  await safeLink.click({ modifiers: ['Alt'] });
-  await expect(page.getByLabel('Task description editor')).toHaveCount(0);
-  await readView.click();
+test(
+  'description editing is explicit, guarded, cancellable, and retryable after a failed save',
+  { tag: ['@AC-24.3'] },
+  async ({ page }) => {
+    const task = detail(summary(77, 'Existing rich task'), {
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Saved notes' }] },
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Visit ' },
+            {
+              type: 'text',
+              text: 'documentation',
+              marks: [{ type: 'link', attrs: { href: 'https://example.com/docs' } }],
+            },
+          ],
+        },
+      ],
+    });
+    const fixture = await installApi(page, [task]);
+    await page.goto('/tasks?task=77');
+    const readView = page.getByRole('button', { name: 'Edit task description' });
+    const safeLink = page.getByRole('link', { name: 'documentation' });
+    await expect(safeLink).toHaveAttribute('target', '_blank');
+    await safeLink.click({ modifiers: ['Alt'] });
+    await expect(page.getByLabel('Task description editor')).toHaveCount(0);
+    await readView.click();
 
-  const editor = '[aria-label="Task description editor"]';
-  await page.locator(editor).waitFor();
-  await page.locator(editor).press('Control+a');
-  await pastePlainText(page, editor, 'Cancelled draft');
-  await page.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByText('Saved notes')).toBeVisible();
-  expect(fixture.patches).toHaveLength(0);
+    const editor = '[aria-label="Task description editor"]';
+    await page.locator(editor).waitFor();
+    await page.locator(editor).press('Control+a');
+    await pastePlainText(page, editor, 'Cancelled draft');
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByText('Saved notes')).toBeVisible();
+    expect(fixture.patches).toHaveLength(0);
 
-  await page.getByRole('button', { name: 'Edit task description' }).click();
-  await page.locator(editor).waitFor();
-  await page.locator(editor).press('Control+a');
-  await pastePlainText(page, editor, 'Keep this draft after a failed save');
-  await page.getByRole('button', { name: 'Priority: No priority' }).click();
-  await expect(page.locator(editor)).toBeVisible();
-  expect(fixture.patches).toHaveLength(0);
+    await page.getByRole('button', { name: 'Edit task description' }).click();
+    await page.locator(editor).waitFor();
+    await page.locator(editor).press('Control+a');
+    await pastePlainText(page, editor, 'Keep this draft after a failed save');
+    await page.getByRole('button', { name: 'Priority: No priority' }).click();
+    await expect(page.locator(editor)).toBeVisible();
+    expect(fixture.patches).toHaveLength(0);
 
-  fixture.failNextPatch();
-  const failedPatch = page.waitForResponse((response) => response.request().method() === 'PATCH');
-  await page.getByRole('button', { name: 'Save' }).click();
-  expect((await failedPatch).status()).toBe(500);
-  await expect.poll(() => fixture.patches.length).toBe(1);
-  await expect(page.locator(editor)).toBeVisible();
-  await expect(page.locator(editor)).toContainText('Keep this draft after a failed save');
-  await page.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByRole('button', { name: 'Edit task description' })).toBeVisible();
-  expect(fixture.patches).toHaveLength(2);
-  expect(fixture.patches[1]?.patch.description).toEqual(fixture.patches[0]?.patch.description);
-  await expect(page.getByText('Keep this draft after a failed save')).toBeVisible();
+    fixture.failNextPatch();
+    const failedPatch = page.waitForResponse((response) => response.request().method() === 'PATCH');
+    await page.getByRole('button', { name: 'Save' }).click();
+    expect((await failedPatch).status()).toBe(500);
+    await expect.poll(() => fixture.patches.length).toBe(1);
+    await expect(page.locator(editor)).toBeVisible();
+    await expect(page.locator(editor)).toContainText('Keep this draft after a failed save');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('button', { name: 'Edit task description' })).toBeVisible();
+    expect(fixture.patches).toHaveLength(2);
+    expect(fixture.patches[1]?.patch.description).toEqual(fixture.patches[0]?.patch.description);
+    await expect(page.getByText('Keep this draft after a failed save')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Open full page' }).click();
-  await page.getByRole('button', { name: 'Edit task description' }).click();
-  await page.locator(editor).waitFor();
-  await page.locator(editor).press('Control+a');
-  await pastePlainText(page, editor, 'Guarded draft');
-  await page.getByRole('button', { name: 'Back to Tasks' }).click();
-  const guard = page.getByRole('alertdialog');
-  await expect(guard).toContainText('unsaved changes');
-  await guard.getByRole('button', { name: 'Keep editing' }).click();
-  await expect(page).toHaveURL(/\/tasks\/77$/);
-  await expect(page.locator(editor)).toBeVisible();
-  await page.getByRole('button', { name: 'Back to Tasks' }).click();
-  await page.getByRole('button', { name: 'Discard and continue' }).click();
-  await expect(page).toHaveURL(/\/tasks\?task=77$/);
-  await expect(page.getByLabel('Task description editor')).toHaveCount(0);
-  expect(fixture.patches).toHaveLength(2);
-});
+    await page.getByRole('button', { name: 'Open full page' }).click();
+    await page.getByRole('button', { name: 'Edit task description' }).click();
+    await page.locator(editor).waitFor();
+    await page.locator(editor).press('Control+a');
+    await pastePlainText(page, editor, 'Guarded draft');
+    await page.getByRole('button', { name: 'Back to Tasks' }).click();
+    const guard = page.getByRole('alertdialog');
+    await expect(guard).toContainText('unsaved changes');
+    await guard.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(page).toHaveURL(/\/tasks\/77$/);
+    await expect(page.locator(editor)).toBeVisible();
+    await page.getByRole('button', { name: 'Back to Tasks' }).click();
+    await page.getByRole('button', { name: 'Discard and continue' }).click();
+    await expect(page).toHaveURL(/\/tasks\?task=77$/);
+    await expect(page.getByLabel('Task description editor')).toHaveCount(0);
+    expect(fixture.patches).toHaveLength(2);
+  }
+);
 
 test('keyboard activates an empty description and completed archived tasks remain editable', async ({
   page,

@@ -180,7 +180,7 @@ test(
   }
 );
 
-test('sortPersistsWithinTasksAndResetsOutside', async ({ page }) => {
+test('sortPersistsWithinTasksAndResetsOutside', { tag: ['@AC-26.5'] }, async ({ page }) => {
   await page.clock.install({ time: '2026-10-26T06:30:00.000Z' });
   await installTaskApi(page, [
     task(1, 'Task 1', { priority: 'LOW' }),
