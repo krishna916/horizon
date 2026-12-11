@@ -7,6 +7,7 @@ import {
   type TaskDetail,
 } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { registerUser } from '../support/users';
 
 type TaskApi = ReturnType<typeof createApi>;
 
@@ -21,10 +22,17 @@ function taskOpenerName(task: CreatedTask): string {
   return `Open ${task.key}: ${task.title}`;
 }
 
-async function openTask(page: Page, task: CreatedTask): Promise<void> {
+async function openTask(
+  page: Page,
+  task: CreatedTask,
+  section: 'Active' | 'Archived' = 'Active'
+): Promise<void> {
   await page.goto('/tasks');
+  if (section === 'Archived') {
+    await page.getByRole('switch', { name: 'Archived tasks', exact: true }).check();
+  }
   const opener = page
-    .getByRole('region', { name: 'Active' })
+    .getByRole('region', { name: section })
     .getByRole('button', { name: taskOpenerName(task), exact: true });
   await expect(opener).toBeVisible();
   await opener.click();
@@ -243,5 +251,242 @@ test(
     const afterClear = await requireTask(api, task.id);
     expect(afterClear.dueDate).toBe(parentDueDateAfter);
     expect(afterClear.checklist[0]?.dueDate).toBeNull();
+  }
+);
+
+test(
+  'completing and reopening the parent preserves checklist completion facts',
+  { tag: ['@AC-22.5'] },
+  async ({ page, api }) => {
+    const completedTitle = uniqueTitle('Previously completed checklist item');
+    const openTitle = uniqueTitle('Still open checklist item');
+    const task = await api.createTask({
+      title: uniqueTitle('Checklist parent completion'),
+      checklist: [{ title: completedTitle }, { title: openTitle }],
+    });
+    const initial = await requireTask(api, task.id);
+    const completedItemId = initial.checklist[0]?.id;
+    const openItemId = initial.checklist[1]?.id;
+    if (completedItemId === undefined || openItemId === undefined) {
+      throw new Error('The seeded checklist items were not returned');
+    }
+
+    await api.completeChecklistItem(task.id, completedItemId);
+    const recordedCompletedAt = (await requireTask(api, task.id)).checklist[0]?.completedAt;
+    if (!recordedCompletedAt) throw new Error('The completed checklist timestamp was not returned');
+    await openTask(page, task);
+
+    const detail = page.getByTestId('task-detail-pane');
+    await expect(
+      detail.getByRole('checkbox', { name: `Reopen checklist item ${completedTitle}`, exact: true })
+    ).toBeChecked();
+    await expect(
+      detail.getByRole('checkbox', { name: `Complete checklist item ${openTitle}`, exact: true })
+    ).not.toBeChecked();
+
+    await detail.getByRole('checkbox', { name: `Complete ${task.key}`, exact: true }).click();
+    const warning = page.getByRole('alertdialog');
+    await expect(warning).toContainText(`Complete ${task.key} with unfinished items?`);
+    await expect(warning).toContainText('1 checklist item is unfinished.');
+    await warning.getByRole('button', { name: 'Complete Anyway', exact: true }).click();
+    await expect(
+      detail.getByRole('checkbox', { name: `Reopen ${task.key}`, exact: true })
+    ).toBeChecked();
+    await expect.poll(async () => (await requireTask(api, task.id)).completedAt).not.toBeNull();
+
+    const afterParentComplete = await requireTask(api, task.id);
+    expect(afterParentComplete.checklist[0]?.completedAt).toBe(recordedCompletedAt);
+    expect(afterParentComplete.checklist[1]?.completedAt).toBeNull();
+    await page.reload();
+    await expect(
+      detail.getByRole('checkbox', { name: `Reopen ${task.key}`, exact: true })
+    ).toBeChecked();
+    await expect(
+      detail.getByRole('checkbox', { name: `Reopen checklist item ${completedTitle}`, exact: true })
+    ).toBeChecked();
+    await expect(
+      detail.getByRole('checkbox', { name: `Complete checklist item ${openTitle}`, exact: true })
+    ).not.toBeChecked();
+
+    await detail.getByRole('checkbox', { name: `Reopen ${task.key}`, exact: true }).click();
+    await expect(
+      detail.getByRole('checkbox', { name: `Complete ${task.key}`, exact: true })
+    ).not.toBeChecked();
+    await expect.poll(async () => (await requireTask(api, task.id)).completedAt).toBeNull();
+    const afterParentReopen = await requireTask(api, task.id);
+    expect(afterParentReopen.checklist).toEqual(afterParentComplete.checklist);
+    expect(afterParentReopen.checklist[0]?.completedAt).toBe(recordedCompletedAt);
+    expect(afterParentReopen.checklist[1]?.completedAt).toBeNull();
+
+    await page.reload();
+    await expect(
+      detail.getByRole('checkbox', { name: `Complete ${task.key}`, exact: true })
+    ).not.toBeChecked();
+    await expect(
+      detail.getByRole('checkbox', { name: `Reopen checklist item ${completedTitle}`, exact: true })
+    ).toBeChecked();
+    await expect(
+      detail.getByRole('checkbox', { name: `Complete checklist item ${openTitle}`, exact: true })
+    ).not.toBeChecked();
+  }
+);
+
+test(
+  'keeps archived checklists editable and restores all item facts',
+  { tag: ['@AC-22.5'] },
+  async ({ page, api }) => {
+    const completedTitle = uniqueTitle('Archived completed item');
+    const openTitle = uniqueTitle('Archived editable item');
+    const task = await api.createTask({
+      title: uniqueTitle('Archived checklist'),
+      checklist: [
+        { title: completedTitle, dueDate: '2027-01-11' },
+        { title: openTitle, dueDate: '2027-02-12' },
+      ],
+    });
+    const initial = await requireTask(api, task.id);
+    const completedItemId = initial.checklist[0]?.id;
+    const openItemId = initial.checklist[1]?.id;
+    if (completedItemId === undefined || openItemId === undefined) {
+      throw new Error('The seeded checklist items were not returned');
+    }
+    const completedItem = await api.completeChecklistItem(task.id, completedItemId);
+    expect(completedItem.completedAt).not.toBeNull();
+    const beforeArchive = await requireTask(api, task.id);
+
+    await api.archiveTask(task.id);
+    expect((await requireTask(api, task.id)).checklist).toEqual(beforeArchive.checklist);
+    await openTask(page, task, 'Archived');
+    await expectChecklistTitles(page, [completedTitle, openTitle]);
+
+    await page
+      .getByRole('checkbox', { name: `Complete checklist item ${openTitle}`, exact: true })
+      .click();
+    await expect(
+      page.getByRole('checkbox', { name: `Reopen checklist item ${openTitle}`, exact: true })
+    ).toBeChecked();
+    await expect
+      .poll(async () => (await requireChecklistItem(api, task.id, openItemId)).completedAt)
+      .not.toBeNull();
+    await page.reload();
+    await expectChecklistTitles(page, [completedTitle, openTitle]);
+    await expect(
+      page.getByRole('checkbox', { name: `Reopen checklist item ${openTitle}`, exact: true })
+    ).toBeChecked();
+
+    const beforeRestore = await requireTask(api, task.id);
+    expect(beforeRestore.checklist[0]?.completedAt).toBe(beforeArchive.checklist[0]?.completedAt);
+    expect(beforeRestore.checklist[1]?.completedAt).not.toBeNull();
+    await api.restoreArchivedTask(task.id);
+    const afterRestore = await requireTask(api, task.id);
+    expect(afterRestore.archivedAt).toBeNull();
+    expect(afterRestore.checklist).toEqual(beforeRestore.checklist);
+  }
+);
+
+test(
+  'returns 404 for checklist operations on deleted parents and restores item facts',
+  { tag: ['@AC-22.5'] },
+  async ({ api, request }) => {
+    const firstTitle = uniqueTitle('Deleted checklist completed item');
+    const secondTitle = uniqueTitle('Deleted checklist open item');
+    const task = await api.createTask({
+      title: uniqueTitle('Deleted checklist parent'),
+      checklist: [
+        { title: firstTitle, dueDate: '2027-03-13' },
+        { title: secondTitle, dueDate: '2027-04-14' },
+      ],
+    });
+    const initial = await requireTask(api, task.id);
+    const completedItemId = initial.checklist[0]?.id;
+    const openItemId = initial.checklist[1]?.id;
+    if (completedItemId === undefined || openItemId === undefined) {
+      throw new Error('The seeded checklist items were not returned');
+    }
+    await api.completeChecklistItem(task.id, completedItemId);
+    const beforeDelete = await requireTask(api, task.id);
+    const checklistPath = `/api/v1/tasks/${task.id}/checklist-items`;
+    const completedItemPath = `${checklistPath}/${completedItemId}`;
+
+    await api.deleteTask(task.id);
+    const responses = [
+      await request.post(checklistPath, {
+        data: { title: uniqueTitle('Rejected checklist item') },
+      }),
+      await request.patch(completedItemPath, { data: { title: uniqueTitle('Rejected rename') } }),
+      await request.patch(completedItemPath, { data: { dueDate: '2027-05-15' } }),
+      await request.post(`${completedItemPath}/complete`),
+      await request.post(`${completedItemPath}/reopen`),
+      await request.put(`${checklistPath}/order`, {
+        data: { itemIds: beforeDelete.checklist.map(({ id }) => id) },
+      }),
+      await request.delete(`${checklistPath}/${openItemId}`),
+      await request.post(`${checklistPath}/${openItemId}/restore`),
+    ];
+    for (const response of responses) expect(response.status()).toBe(404);
+
+    const restored = await api.restoreDeletedTask(task.id);
+    expect(restored.checklist).toEqual(beforeDelete.checklist);
+    expect((await requireTask(api, task.id)).checklist).toEqual(beforeDelete.checklist);
+  }
+);
+
+test(
+  'rejects checklist operations from another owner and cross-parent item ids',
+  { tag: ['@AC-22.6'] },
+  async ({ api, request, browser, baseURL }) => {
+    const taskA = await api.createTask({
+      title: uniqueTitle('Checklist ownership task A'),
+      checklist: [
+        { title: uniqueTitle('Task A first item') },
+        { title: uniqueTitle('Task A second item') },
+      ],
+    });
+    const taskB = await api.createTask({
+      title: uniqueTitle('Checklist ownership task B'),
+      checklist: [{ title: uniqueTitle('Task B item') }],
+    });
+    const beforeA = await requireTask(api, taskA.id);
+    const beforeB = await requireTask(api, taskB.id);
+    const firstItemId = beforeA.checklist[0]?.id;
+    if (firstItemId === undefined) throw new Error('Task A checklist item was not returned');
+    if (!baseURL) throw new Error('The real e2e baseURL is required to register another owner');
+
+    const otherContext = await browser.newContext({ baseURL });
+    try {
+      await registerUser(otherContext.request);
+      const checklistPath = `/api/v1/tasks/${taskA.id}/checklist-items`;
+      const itemPath = `${checklistPath}/${firstItemId}`;
+      const otherOwnerResponses = [
+        await otherContext.request.post(checklistPath, {
+          data: { title: uniqueTitle('Other owner item') },
+        }),
+        await otherContext.request.patch(itemPath, {
+          data: { title: uniqueTitle('Other owner rename') },
+        }),
+        await otherContext.request.patch(itemPath, { data: { dueDate: '2027-06-16' } }),
+        await otherContext.request.post(`${itemPath}/complete`),
+        await otherContext.request.post(`${itemPath}/reopen`),
+        await otherContext.request.put(`${checklistPath}/order`, {
+          data: { itemIds: beforeA.checklist.map(({ id }) => id) },
+        }),
+        await otherContext.request.delete(itemPath),
+        await otherContext.request.post(`${itemPath}/restore`),
+      ];
+      for (const response of otherOwnerResponses) expect(response.status()).toBe(404);
+    } finally {
+      await otherContext.close();
+    }
+
+    const foreignChildPath = `/api/v1/tasks/${taskB.id}/checklist-items/${firstItemId}`;
+    const crossParentResponses = [
+      await request.post(`${foreignChildPath}/complete`),
+      await request.patch(foreignChildPath, {
+        data: { title: uniqueTitle('Rejected foreign item') },
+      }),
+    ];
+    for (const response of crossParentResponses) expect(response.status()).toBe(404);
+    expect(await requireTask(api, taskA.id)).toEqual(beforeA);
+    expect(await requireTask(api, taskB.id)).toEqual(beforeB);
   }
 );
