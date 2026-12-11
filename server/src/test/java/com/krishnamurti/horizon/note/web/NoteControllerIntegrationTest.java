@@ -744,6 +744,60 @@ class NoteControllerIntegrationTest {
                 .andExpect(jsonPath("$.counts.archived").value(1));
     }
 
+    @Test
+    void lifecycleCommandResponseTimestampsEqualLaterReadBack() throws Exception {
+        String createBody =
+                mockMvc.perform(
+                                post("/api/v1/notes")
+                                        .cookie(ownerCookie)
+                                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content("{\"title\":\"Timestamp precision\"}"))
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        Number createdId = JsonPath.read(createBody, "$.id");
+        long id = createdId.longValue();
+        assertTimestampsMatchReadBack(id, createBody, "createdAt", "updatedAt");
+
+        String archiveBody = lifecycleCommandBody(post("/api/v1/notes/{id}/archive", id), 0);
+        assertTimestampsMatchReadBack(id, archiveBody, "archivedAt", "createdAt", "updatedAt");
+
+        String restoreBody = lifecycleCommandBody(post("/api/v1/notes/{id}/restore", id), 1);
+        assertTimestampsMatchReadBack(id, restoreBody, "createdAt", "updatedAt");
+    }
+
+    private String lifecycleCommandBody(
+            org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request,
+            long expectedVersion)
+            throws Exception {
+        return mockMvc.perform(
+                        request.cookie(ownerCookie)
+                                .header("X-Expected-Version", String.valueOf(expectedVersion)))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+    }
+
+    private void assertTimestampsMatchReadBack(long id, String commandBody, String... fields)
+            throws Exception {
+        String readBody =
+                mockMvc.perform(get("/api/v1/notes/{id}", id).cookie(ownerCookie))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        for (String field : fields) {
+            String commandValue = JsonPath.parse(commandBody).read("$." + field, String.class);
+            assertThat(commandValue).as(field).isNotNull();
+            assertThat(JsonPath.parse(readBody).read("$." + field, String.class))
+                    .as(field)
+                    .isEqualTo(commandValue);
+        }
+    }
+
     private long createNote(String body) throws Exception {
         MvcResult result =
                 mockMvc.perform(
