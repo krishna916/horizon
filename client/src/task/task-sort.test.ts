@@ -21,6 +21,7 @@ const task = (id: number, changes: Partial<TaskSummary> = {}): TaskSummary => ({
 const ids = (tasks: TaskSummary[]) => tasks.map(({ id }) => id);
 
 describe('sortTaskSections', () => {
+  // @covers AC-26.3
   it('newestFirstUsesCreatedAtNotUpdatedAt and uses descending IDs for creation ties', () => {
     const tasks = [
       task(4, { createdAt: '2026-10-19T10:00:00Z', updatedAt: '2026-10-25T10:00:00Z' }),
@@ -33,6 +34,7 @@ describe('sortTaskSections', () => {
     ).toEqual([5, 3, 4]);
   });
 
+  // @covers AC-26.3
   it('oldestFirstReversesCreationOrder and uses ascending IDs for creation ties', () => {
     const tasks = [
       task(4, { createdAt: '2026-10-19T10:00:00Z' }),
@@ -45,6 +47,7 @@ describe('sortTaskSections', () => {
     ).toEqual([4, 3, 5]);
   });
 
+  // @covers AC-26.3
   it.each([
     ['due-earliest', [3, 2, 1, 5, 4]],
     ['due-latest', [1, 3, 2, 5, 4]],
@@ -65,6 +68,7 @@ describe('sortTaskSections', () => {
     }
   );
 
+  // @covers AC-26.3
   it.each([
     ['priority-highest', ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', null]],
     ['priority-lowest', ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', null]],
@@ -77,6 +81,7 @@ describe('sortTaskSections', () => {
     expect(sorted.map(({ priority }) => priority)).toEqual(orderedPriorities);
   });
 
+  // @covers AC-26.3
   it('uses creation time then descending ID to break equal date and priority ties', () => {
     const tasks = [
       task(2, { dueDate: '2026-10-24', priority: 'HIGH', createdAt: '2026-10-20T10:00:00Z' }),
@@ -89,6 +94,7 @@ describe('sortTaskSections', () => {
     expect(ids(sortTaskSections(sections, 'priority-highest').active)).toEqual([3, 2, 1]);
   });
 
+  // @covers AC-26.3
   it('uses creation time then descending ID to order multiple unprioritized tasks in both directions', () => {
     const tasks = [
       task(4, { priority: null, createdAt: '2026-10-20T10:00:00Z' }),
@@ -159,6 +165,7 @@ describe('sortTaskSections', () => {
     expect(ids(sortTaskSections(sections, 'oldest').active)).toEqual([301, 302, 303]);
   });
 
+  // @covers AC-26.4
   it('sorts each section independently without mutating buckets, arrays, or tasks', () => {
     const active = [task(1, { createdAt: '2026-10-19T10:00:00Z' }), task(2)];
     const completed = [

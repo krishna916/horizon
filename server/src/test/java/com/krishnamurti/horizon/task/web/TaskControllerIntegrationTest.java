@@ -747,6 +747,7 @@ class TaskControllerIntegrationTest {
                 .andExpect(jsonPath("$.dueDate").value("2026-10-20"));
     }
 
+    // @covers AC-24.5
     @Test
     void richDescriptionCreatesReplaysAndReloadsWithoutLeakingIntoList() throws Exception {
         String requestKey = UUID.randomUUID().toString();
@@ -849,6 +850,7 @@ class TaskControllerIntegrationTest {
                                 .value("noopener noreferrer"));
     }
 
+    // @covers AC-24.4
     @Test
     void richDescriptionPatchReplacesClearsAndAllowsCompletedArchivedTasks() throws Exception {
         createTask(
@@ -894,6 +896,7 @@ class TaskControllerIntegrationTest {
                 .andExpect(jsonPath("$.description").value(org.hamcrest.Matchers.nullValue()));
     }
 
+    // @covers AC-24.5
     @Test
     void invalidRichDescriptionsReturnFieldErrorsAndPatchDoesNotMutateTask() throws Exception {
         createTask(
@@ -959,6 +962,7 @@ class TaskControllerIntegrationTest {
         assertThat(taskIdCountForTitle("Invalid posted doc")).isZero();
     }
 
+    // @covers AC-24.4
     @Test
     void listReturnsEnvelopeAndOmitsDescription() throws Exception {
         createTask(

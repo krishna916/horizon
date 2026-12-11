@@ -336,7 +336,7 @@ describe('TaskDetailView', () => {
     expect(screen.getByRole('button', { name: 'Edit task description' })).toBeDisabled();
   });
 
-  // @covers AC-20.5, AC-20.6
+  // @covers AC-20.5, AC-20.6, AC-24.5
   it('retains the description draft and offers Save retry after a failed PATCH', async () => {
     const updateSpy = vi
       .spyOn(taskApi, 'update')

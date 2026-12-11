@@ -169,64 +169,66 @@ const ready = true;
 
 ---`;
 
-test('creates structured Markdown, reloads it, and renders the same content in panel and page', async ({
-  page,
-}) => {
-  const fixture = await installApi(page);
-  await page.goto('/tasks');
-  await page.getByRole('button', { name: 'Add a task to Active…' }).click();
-  await page.getByRole('textbox', { name: 'Title' }).fill('Task browser document');
-  const editor = '[aria-label="Description (optional) editor"]';
-  await page.locator(editor).waitFor();
-  await pastePlainText(page, editor, richMarkdown);
+test(
+  'creates structured Markdown, reloads it, and renders the same content in panel and page',
+  { tag: ['@AC-24.4'] },
+  async ({ page }) => {
+    const fixture = await installApi(page);
+    await page.goto('/tasks');
+    await page.getByRole('button', { name: 'Add a task to Active…' }).click();
+    await page.getByRole('textbox', { name: 'Title' }).fill('Task browser document');
+    const editor = '[aria-label="Description (optional) editor"]';
+    await page.locator(editor).waitFor();
+    await pastePlainText(page, editor, richMarkdown);
 
-  await expect(page.locator(`${editor} h3`)).toHaveText('Launch notes');
-  await expect
-    .poll(() =>
-      page
-        .locator(`${editor} ul, ${editor} ol`)
-        .evaluateAll((lists) => lists.map((list) => getComputedStyle(list).listStyleType))
-    )
-    .toEqual(['disc', 'disc', 'decimal']);
-  await page.locator(editor).press('Control+z');
-  await expect(page.locator(`${editor} h3`)).toHaveCount(0);
-  await page.locator(editor).press('Control+Shift+z');
-  await expect(page.locator(`${editor} h3`)).toHaveText('Launch notes');
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(page.locator(`${editor} h3`)).toHaveText('Launch notes');
+    await expect
+      .poll(() =>
+        page
+          .locator(`${editor} ul, ${editor} ol`)
+          .evaluateAll((lists) => lists.map((list) => getComputedStyle(list).listStyleType))
+      )
+      .toEqual(['disc', 'disc', 'decimal']);
+    await page.locator(editor).press('Control+z');
+    await expect(page.locator(`${editor} h3`)).toHaveCount(0);
+    await page.locator(editor).press('Control+Shift+z');
+    await expect(page.locator(`${editor} h3`)).toHaveText('Launch notes');
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
 
-  await expect(page).toHaveURL(/\/tasks\?task=41$/);
-  const pane = page.getByTestId('task-detail-pane');
-  await expect(pane.getByRole('heading', { name: 'Task browser document' })).toBeVisible();
-  await expect(pane.getByRole('heading', { name: 'Launch notes', level: 3 })).toBeVisible();
-  await expect(pane.getByText('First bullet')).toBeVisible();
-  await expect
-    .poll(() =>
-      pane
-        .locator('.rich-text-content ul, .rich-text-content ol')
-        .evaluateAll((lists) => lists.map((list) => getComputedStyle(list).listStyleType))
-    )
-    .toEqual(['disc', 'disc', 'decimal']);
-  await expect(pane.locator('pre')).toContainText('const ready = true;');
-  await expect(pane.getByRole('table')).toBeVisible();
-  await expect(pane.locator('hr')).toHaveCount(1);
-  const link = pane.getByRole('link', { name: 'documentation' });
-  await expect(link).toHaveAttribute('href', 'https://example.com/docs');
-  await expect(link).toHaveAttribute('target', '_blank');
-  await expect(link).toHaveAttribute('rel', /noopener noreferrer/);
-  await expect(page.getByTestId('task-list-pane').getByText('First bullet')).toHaveCount(0);
-  expect(fixture.creates).toHaveLength(1);
-  expect(fixture.creates[0]?.description).toMatchObject({ type: 'doc' });
+    await expect(page).toHaveURL(/\/tasks\?task=41$/);
+    const pane = page.getByTestId('task-detail-pane');
+    await expect(pane.getByRole('heading', { name: 'Task browser document' })).toBeVisible();
+    await expect(pane.getByRole('heading', { name: 'Launch notes', level: 3 })).toBeVisible();
+    await expect(pane.getByText('First bullet')).toBeVisible();
+    await expect
+      .poll(() =>
+        pane
+          .locator('.rich-text-content ul, .rich-text-content ol')
+          .evaluateAll((lists) => lists.map((list) => getComputedStyle(list).listStyleType))
+      )
+      .toEqual(['disc', 'disc', 'decimal']);
+    await expect(pane.locator('pre')).toContainText('const ready = true;');
+    await expect(pane.getByRole('table')).toBeVisible();
+    await expect(pane.locator('hr')).toHaveCount(1);
+    const link = pane.getByRole('link', { name: 'documentation' });
+    await expect(link).toHaveAttribute('href', 'https://example.com/docs');
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', /noopener noreferrer/);
+    await expect(page.getByTestId('task-list-pane').getByText('First bullet')).toHaveCount(0);
+    expect(fixture.creates).toHaveLength(1);
+    expect(fixture.creates[0]?.description).toMatchObject({ type: 'doc' });
 
-  await page.reload();
-  await expect(
-    page.getByTestId('task-detail-pane').getByRole('heading', { name: 'Launch notes' })
-  ).toBeVisible();
-  await page.getByRole('button', { name: 'Open full page' }).click();
-  await expect(page).toHaveURL(/\/tasks\/41$/);
-  await expect(page.getByRole('heading', { name: 'Launch notes', level: 3 })).toBeVisible();
-  await expect(page.getByRole('table')).toBeVisible();
-  await expect(page.locator('pre')).toContainText('const ready = true;');
-});
+    await page.reload();
+    await expect(
+      page.getByTestId('task-detail-pane').getByRole('heading', { name: 'Launch notes' })
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Open full page' }).click();
+    await expect(page).toHaveURL(/\/tasks\/41$/);
+    await expect(page.getByRole('heading', { name: 'Launch notes', level: 3 })).toBeVisible();
+    await expect(page.getByRole('table')).toBeVisible();
+    await expect(page.locator('pre')).toContainText('const ready = true;');
+  }
+);
 
 test('description editing is explicit, guarded, cancellable, and retryable after a failed save', async ({
   page,

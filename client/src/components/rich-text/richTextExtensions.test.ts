@@ -4,6 +4,7 @@ import { getRichTextExtensions } from './richTextExtensions';
 import { isSupportedRichTextDocument } from './richTextDocument';
 
 describe('getRichTextExtensions', () => {
+  // @covers AC-24.5
   it('parses the supported Markdown structures into backend-compatible JSON', () => {
     const editor = new Editor({
       element: document.createElement('div'),
@@ -26,6 +27,7 @@ describe('getRichTextExtensions', () => {
     editor.destroy();
   });
 
+  // @covers AC-24.5
   it('marks unsafe Markdown links as unsupported so paste falls back to literal text', () => {
     const editor = new Editor({
       element: document.createElement('div'),

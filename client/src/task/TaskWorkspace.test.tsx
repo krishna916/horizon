@@ -452,6 +452,7 @@ describe('TaskWorkspace', () => {
     await waitFor(() => expect(getSectionTaskIds('Active')).toEqual([8, 7]));
   });
 
+  // @covers AC-26.4
   it('sortDoesNotEndActiveCompletionRetentionOrTriggerRequests', async () => {
     const active = task(1, 'Retained sort task', { createdAt: '2026-10-20T10:00:00Z' });
     listSpy.mockResolvedValue(response([active]) as never);
@@ -490,6 +491,7 @@ describe('TaskWorkspace', () => {
     expect(deleteSpy).not.toHaveBeenCalled();
   });
 
+  // @covers AC-25.5
   it('independently reveals history and archived tasks with stable counts when sections collapse', async () => {
     const today = new Date();
     const tasks = [
