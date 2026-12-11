@@ -662,7 +662,7 @@ describe('TaskWorkspace', () => {
     expect(deleteSpy).not.toHaveBeenCalled();
   });
 
-  // @covers AC-26.5
+  // @covers AC-26.1, AC-26.5
   it.each([
     ['newest', [3, 2, 4, 1], [13, 12, 11, 14], [23, 22, 21, 24]],
     ['oldest', [1, 4, 2, 3], [14, 11, 12, 13], [24, 21, 22, 23]],
