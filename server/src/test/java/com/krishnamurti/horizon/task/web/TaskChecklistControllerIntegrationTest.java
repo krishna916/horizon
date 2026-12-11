@@ -127,6 +127,35 @@ class TaskChecklistControllerIntegrationTest {
                 .isNull();
     }
 
+    // Regression for #117: the command response must carry the persisted (microsecond) value.
+    @Test
+    void completeResponseCompletedAtEqualsLaterReadBack() throws Exception {
+        createTask("Checklist completion precision");
+        Long taskId = taskIdForTitle("Checklist completion precision");
+        Long itemId = addItemAndGetId(taskId, "Precise item");
+
+        String completeBody =
+                mockMvc.perform(post(itemPath(taskId, itemId) + "/complete").cookie(ownerCookie))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        String readBody =
+                mockMvc.perform(
+                                org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                                        .get("/api/v1/tasks/{id}", taskId)
+                                        .cookie(ownerCookie))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+
+        String completedAt = JsonPath.parse(completeBody).read("$.completedAt", String.class);
+        assertThat(completedAt).isNotNull();
+        assertThat(JsonPath.parse(readBody).read("$.checklist[0].completedAt", String.class))
+                .isEqualTo(completedAt);
+    }
+
     @Test
     void invalidTitleDateAndUnknownPatchFieldReturn400ProblemDetails() throws Exception {
         createTask("Checklist validation");

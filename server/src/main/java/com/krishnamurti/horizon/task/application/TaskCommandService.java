@@ -1,5 +1,6 @@
 package com.krishnamurti.horizon.task.application;
 
+import com.krishnamurti.horizon.shared.domain.UtcTimestamps;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
 import com.krishnamurti.horizon.task.api.TaskRecoveryApi;
 import com.krishnamurti.horizon.task.api.TaskRecoverySnapshot;
@@ -11,8 +12,6 @@ import com.krishnamurti.horizon.task.infrastructure.TaskKeyAllocator;
 import com.krishnamurti.horizon.task.infrastructure.TaskRepository;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.LocalDate;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
@@ -132,7 +131,7 @@ public class TaskCommandService implements TaskRecoveryApi {
                 taskRepository
                         .findByIdAndUserIdAndDeletedAtIsNull(taskId, userId)
                         .orElseThrow(TaskNotFoundException::new);
-        task.complete(OffsetDateTime.now(ZoneOffset.UTC));
+        task.complete(UtcTimestamps.now());
         return taskRepository.saveAndFlush(task);
     }
 
@@ -154,7 +153,7 @@ public class TaskCommandService implements TaskRecoveryApi {
                 taskRepository
                         .findByIdAndUserIdAndDeletedAtIsNull(taskId, userId)
                         .orElseThrow(TaskNotFoundException::new);
-        task.archive(OffsetDateTime.now(ZoneOffset.UTC));
+        task.archive(UtcTimestamps.now());
         return taskRepository.saveAndFlush(task);
     }
 
@@ -176,7 +175,7 @@ public class TaskCommandService implements TaskRecoveryApi {
                 taskRepository
                         .findByIdAndUserId(taskId, userId)
                         .orElseThrow(TaskNotFoundException::new);
-        task.softDelete(OffsetDateTime.now(ZoneOffset.UTC));
+        task.softDelete(UtcTimestamps.now());
         taskRepository.saveAndFlush(task);
     }
 

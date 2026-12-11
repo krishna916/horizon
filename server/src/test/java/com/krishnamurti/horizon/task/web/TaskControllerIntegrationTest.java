@@ -1657,6 +1657,51 @@ class TaskControllerIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    // Regression for #117: command responses must carry the persisted (microsecond) values.
+    @Test
+    void lifecycleCommandResponseTimestampsEqualLaterReadBack() throws Exception {
+        String createBody =
+                mockMvc.perform(
+                                post("/api/v1/tasks")
+                                        .cookie(ownerCookie)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content("{\"title\":\"Timestamp precision\"}"))
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        Long id = taskIdForTitle("Timestamp precision");
+        assertTimestampsMatchReadBack(id, createBody, "createdAt", "updatedAt");
+
+        String completeBody = commandBody(post("/api/v1/tasks/{id}/complete", id));
+        assertTimestampsMatchReadBack(id, completeBody, "completedAt", "updatedAt");
+
+        String archiveBody = commandBody(post("/api/v1/tasks/{id}/archive", id));
+        assertTimestampsMatchReadBack(id, archiveBody, "archivedAt", "completedAt", "updatedAt");
+    }
+
+    private String commandBody(
+            org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request)
+            throws Exception {
+        return mockMvc.perform(request.cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+    }
+
+    private void assertTimestampsMatchReadBack(Long id, String commandBody, String... fields)
+            throws Exception {
+        String readBody = commandBody(get("/api/v1/tasks/{id}", id));
+        for (String field : fields) {
+            String commandValue = JsonPath.parse(commandBody).read("$." + field, String.class);
+            assertThat(commandValue).as(field).isNotNull();
+            assertThat(JsonPath.parse(readBody).read("$." + field, String.class))
+                    .as(field)
+                    .isEqualTo(commandValue);
+        }
+    }
+
     private void createTask(String title, String body) throws Exception {
         mockMvc.perform(
                         post("/api/v1/tasks")
