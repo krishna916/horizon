@@ -63,6 +63,7 @@ describe('useTaskFieldEdit', () => {
     expect(result.current.dirty).toBe(false);
   });
 
+  // @covers AC-20.6
   it('trims and saves only the changed title, then closes the editor on success', async () => {
     const updateSpy = vi.spyOn(taskApi, 'update').mockResolvedValue({
       data: { ...task, title: 'Renamed task' },
@@ -84,6 +85,7 @@ describe('useTaskFieldEdit', () => {
     expect(result.current.dirty).toBe(false);
   });
 
+  // @covers AC-20.6
   it('restores the original value when Cancel is pressed', () => {
     const { Wrapper } = createWrapper();
     const { result } = renderHook(() => useTaskFieldEdit(task, 1), { wrapper: Wrapper });
@@ -176,6 +178,7 @@ describe('useTaskFieldEdit', () => {
     });
   });
 
+  // @covers AC-20.5, AC-20.6
   it('keeps a failed server field error and draft, then allows retry with the same value', async () => {
     const updateSpy = vi
       .spyOn(taskApi, 'update')
@@ -204,6 +207,7 @@ describe('useTaskFieldEdit', () => {
     expect(result.current.activeField).toBeNull();
   });
 
+  // @covers AC-20.5, AC-20.6
   it('retains a draft after a network failure and retries the same field value manually', async () => {
     const updateSpy = vi
       .spyOn(taskApi, 'update')

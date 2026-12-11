@@ -157,6 +157,7 @@ describe('TaskCompletionProvider', () => {
     vi.clearAllMocks();
   });
 
+  // @covers AC-21.2, AC-21.6
   it('oneClickImmediatelyUpdatesAllSurfacesAndShowsSaving', async () => {
     const pending = deferred<Awaited<ReturnType<typeof taskApi.complete>>>();
     vi.mocked(taskApi.complete).mockReturnValue(pending.promise);
@@ -188,6 +189,7 @@ describe('TaskCompletionProvider', () => {
     await waitFor(() => expect(screen.queryByText('row Saving…')).not.toBeInTheDocument());
   });
 
+  // @covers AC-21.6
   it('rapidCompleteReopenCompleteCoalescesAndSerializes', async () => {
     const first = deferred<Awaited<ReturnType<typeof taskApi.complete>>>();
     vi.mocked(taskApi.complete)
@@ -338,6 +340,7 @@ describe('TaskCompletionProvider', () => {
     ).not.toBeNull();
   });
 
+  // @covers AC-21.7
   it('failureRollsBackAndRetryPersistsLatestIntent', async () => {
     const initial = task(1);
     const failed = deferred<Awaited<ReturnType<typeof taskApi.complete>>>();
@@ -364,6 +367,7 @@ describe('TaskCompletionProvider', () => {
     expect(taskApi.complete).toHaveBeenCalledTimes(2);
   });
 
+  // @covers AC-21.6
   it('oldUserResponseIsIgnoredAfterAccountSwitch', async () => {
     const pending = deferred<Awaited<ReturnType<typeof taskApi.complete>>>();
     vi.mocked(taskApi.complete).mockReturnValue(pending.promise);

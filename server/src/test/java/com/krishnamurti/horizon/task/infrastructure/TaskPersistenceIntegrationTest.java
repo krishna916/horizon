@@ -299,6 +299,7 @@ class TaskPersistenceIntegrationTest {
                 .containsExactly("First");
     }
 
+    // @covers AC-23.6
     @Test
     void deletedRecordExcludedFromOrdinaryQueries() {
         Long userId = createUserId();

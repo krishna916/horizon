@@ -26,6 +26,7 @@ function renderField(field: 'title' | 'priority' | 'dueDate' = 'title') {
 }
 
 describe('TaskFieldEditor read controls', () => {
+  // @covers AC-20.1
   it('opens on pointer double-click but not a single click', () => {
     const { onActivate } = renderField();
     const readControl = screen.getByRole('button', { name: 'Task title: First task' });
@@ -38,6 +39,7 @@ describe('TaskFieldEditor read controls', () => {
     expect(onActivate).toHaveBeenCalledWith('title');
   });
 
+  // @covers AC-20.1
   it.each(['Enter', ' '])('opens from the focused read control with %s', (key) => {
     const { onActivate } = renderField('priority');
     const readControl = screen.getByRole('button', { name: 'Priority: High' });
@@ -48,6 +50,7 @@ describe('TaskFieldEditor read controls', () => {
     expect(onActivate).toHaveBeenCalledWith('priority');
   });
 
+  // @covers AC-20.6
   it('renders an accessible input and explicit Save and Cancel controls for the active field', () => {
     const onSave = vi.fn();
     const onCancel = vi.fn();
@@ -74,6 +77,7 @@ describe('TaskFieldEditor read controls', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  // @covers AC-20.3
   it('does not save the active field when its input blurs', () => {
     const onSave = vi.fn();
     render(

@@ -152,6 +152,7 @@ describe('TaskLifecycleProvider', () => {
     setCurrentOwnerRevision(0);
   });
 
+  // @covers AC-23.5
   it('patches archive and restore facts into owner-scoped list and detail caches', async () => {
     const task = taskSummary(7);
     const harness = createHarness(1, task);
@@ -352,6 +353,7 @@ describe('TaskLifecycleProvider', () => {
     expect(harness.lifecycle().notices.map(({ taskId }) => taskId)).toEqual([2]);
   });
 
+  // @covers AC-23.5
   it('preserves confirmed state after failure and retries the failed operation', async () => {
     const task = taskSummary(3);
     const harness = createHarness(1, task);
@@ -568,6 +570,7 @@ describe('TaskLifecycleProvider', () => {
     expect(harness.lifecycle().notices).toHaveLength(0);
   });
 
+  // @covers AC-23.6
   it('restores deleted archived completed task facts and checklist from the server', async () => {
     const completedAt = '2026-10-20T12:00:00Z';
     const archivedAt = '2026-10-21T12:00:00Z';

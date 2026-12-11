@@ -56,6 +56,7 @@ class TaskControllerIntegrationTest {
                 .andExpect(status().isUnauthorized());
     }
 
+    // @covers AC-23.6
     @Test
     void archiveAndRestoreUnfinishedTask() throws Exception {
         createTask("Archive unfinished", "{\"title\":\"Archive unfinished\"}");
@@ -83,6 +84,7 @@ class TaskControllerIntegrationTest {
                 .isNull();
     }
 
+    // @covers AC-23.6
     @Test
     void restoreArchivedCompletedTaskRetainsCompletion() throws Exception {
         createTask("Restore completed archive", "{\"title\":\"Restore completed archive\"}");
@@ -105,6 +107,7 @@ class TaskControllerIntegrationTest {
                 .isEqualTo(completedAt);
     }
 
+    // @covers AC-23.6
     @Test
     void softDeleteHidesFromOrdinaryGetListAndUpdates() throws Exception {
         createTask("Soft delete target", "{\"title\":\"Soft delete target\"}");
@@ -136,6 +139,7 @@ class TaskControllerIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    // @covers AC-23.6
     @Test
     void undoDeleteRestoresArchivedCompletedChecklist() throws Exception {
         createTask(
@@ -184,6 +188,7 @@ class TaskControllerIntegrationTest {
         assertThat(checklistItemCount(id)).isEqualTo(1);
     }
 
+    // @covers AC-23.6
     @Test
     void repeatDeleteAndRestoreAreSafeForOwner() throws Exception {
         createTask("Repeat lifecycle", "{\"title\":\"Repeat lifecycle\"}");
@@ -258,6 +263,7 @@ class TaskControllerIntegrationTest {
                 .andExpect(status().isUnauthorized());
     }
 
+    // @covers AC-21.6
     @Test
     void completeAndReopenPersistThroughGetAndList() throws Exception {
         createTask(
@@ -300,6 +306,7 @@ class TaskControllerIntegrationTest {
                 .andExpect(jsonPath("$.completedAt").doesNotExist());
     }
 
+    // @covers AC-21.6
     @Test
     void repeatedCompletePreservesOriginalTimestampAndRepeatedReopenIsNull() throws Exception {
         createTask("Idempotent lifecycle", "{\"title\":\"Idempotent lifecycle\"}");
@@ -338,6 +345,7 @@ class TaskControllerIntegrationTest {
                 .isNull();
     }
 
+    // @covers AC-23.6
     @Test
     void archivedCompletionPreservesArchivedAt() throws Exception {
         createTask("Archived lifecycle", "{\"title\":\"Archived lifecycle\"}");
@@ -375,6 +383,7 @@ class TaskControllerIntegrationTest {
                 .isEqualTo(archivedAt);
     }
 
+    // @covers AC-21.6
     @Test
     void deletedAndOtherUserTasksReturn404() throws Exception {
         createTask("Lifecycle owner scope", "{\"title\":\"Lifecycle owner scope\"}");
@@ -968,6 +977,7 @@ class TaskControllerIntegrationTest {
                                 .string(not(containsString("description"))));
     }
 
+    // @covers AC-23.6
     @Test
     void listIncludesOwnArchivedAndCompletedButNotDeleted() throws Exception {
         createTask("Completed", "{\"title\":\"Completed\"}");

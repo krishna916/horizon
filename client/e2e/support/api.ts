@@ -6,6 +6,7 @@ export interface CreateTaskInput {
   priority?: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
   dueDate?: string;
   description?: unknown;
+  checklist?: { title: string; dueDate?: string }[];
 }
 
 export interface CreatedTask {
@@ -26,6 +27,8 @@ export interface TaskDetail {
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  deletedAt?: string | null;
+  checklist: { id: number; title: string; completedAt: string | null }[];
 }
 
 export interface TaskSummary {
@@ -93,6 +96,15 @@ export function createApi(request: APIRequestContext) {
       }
     },
 
+    async reopenTask(id: number): Promise<void> {
+      const response = await request.post(`/api/v1/tasks/${id}/reopen`);
+      if (!response.ok()) {
+        throw new Error(
+          `Reopening task failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+    },
+
     async archiveTask(id: number): Promise<void> {
       const response = await request.post(`/api/v1/tasks/${id}/archive`);
       if (!response.ok()) {
@@ -102,11 +114,30 @@ export function createApi(request: APIRequestContext) {
       }
     },
 
+    async restoreArchivedTask(id: number): Promise<void> {
+      const response = await request.post(`/api/v1/tasks/${id}/restore`);
+      if (!response.ok()) {
+        throw new Error(
+          `Restoring archived task failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+    },
+
     async deleteTask(id: number): Promise<void> {
       const response = await request.delete(`/api/v1/tasks/${id}`);
       if (!response.ok()) {
         throw new Error(`Deleting task failed: HTTP ${response.status()} ${await response.text()}`);
       }
+    },
+
+    async restoreDeletedTask(id: number): Promise<TaskDetail> {
+      const response = await request.post(`/api/v1/tasks/${id}/restore-deleted`);
+      if (!response.ok()) {
+        throw new Error(
+          `Restoring deleted task failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+      return (await response.json()) as TaskDetail;
     },
 
     async createNote(input: { title?: string | null; content?: unknown }): Promise<CreatedNote> {
