@@ -6,13 +6,21 @@ export interface CreateTaskInput {
   priority?: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
   dueDate?: string;
   description?: unknown;
-  checklist?: { title: string; dueDate?: string }[];
+  checklist?: { title: string; dueDate?: string | null }[];
 }
 
 export interface CreatedTask {
   id: number;
   key: string;
   title: string;
+}
+
+export interface ChecklistItemResponse {
+  id: number;
+  title: string;
+  dueDate: string | null;
+  completedAt: string | null;
+  position: number;
 }
 
 export interface TaskDetail {
@@ -28,8 +36,14 @@ export interface TaskDetail {
   createdAt: string;
   updatedAt: string;
   deletedAt?: string | null;
-  checklist: { id: number; title: string; completedAt: string | null }[];
+  checklist: ChecklistItemResponse[];
 }
+
+export type UpdateTaskInput = Partial<
+  Pick<TaskDetail, 'title' | 'priority' | 'dueDate' | 'description'>
+>;
+
+export type ChecklistItemPatch = { title: string } | { dueDate: string | null };
 
 export interface TaskSummary {
   id: number;
@@ -76,6 +90,54 @@ export function createApi(request: APIRequestContext) {
         throw new Error(`Getting task failed: HTTP ${response.status()} ${await response.text()}`);
       }
       return { status: 200, task: (await response.json()) as TaskDetail };
+    },
+
+    async updateTask(id: number, patch: UpdateTaskInput): Promise<TaskDetail> {
+      const response = await request.patch(`/api/v1/tasks/${id}`, { data: patch });
+      if (!response.ok()) {
+        throw new Error(`Updating task failed: HTTP ${response.status()} ${await response.text()}`);
+      }
+      return (await response.json()) as TaskDetail;
+    },
+
+    async addChecklistItem(taskId: number, title: string): Promise<ChecklistItemResponse> {
+      const response = await request.post(`/api/v1/tasks/${taskId}/checklist-items`, {
+        data: { title },
+      });
+      if (!response.ok()) {
+        throw new Error(
+          `Adding checklist item failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+      return (await response.json()) as ChecklistItemResponse;
+    },
+
+    async completeChecklistItem(taskId: number, itemId: number): Promise<ChecklistItemResponse> {
+      const response = await request.post(
+        `/api/v1/tasks/${taskId}/checklist-items/${itemId}/complete`
+      );
+      if (!response.ok()) {
+        throw new Error(
+          `Completing checklist item failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+      return (await response.json()) as ChecklistItemResponse;
+    },
+
+    async patchChecklistItem(
+      taskId: number,
+      itemId: number,
+      patch: ChecklistItemPatch
+    ): Promise<ChecklistItemResponse> {
+      const response = await request.patch(`/api/v1/tasks/${taskId}/checklist-items/${itemId}`, {
+        data: patch,
+      });
+      if (!response.ok()) {
+        throw new Error(
+          `Updating checklist item failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+      return (await response.json()) as ChecklistItemResponse;
     },
 
     async listTasks(): Promise<TaskSummary[]> {
