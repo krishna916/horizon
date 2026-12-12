@@ -25,7 +25,7 @@ async function taskForTitle(api: TaskApi, title: string): Promise<CreatedTask> {
   return { id: task.id, key: task.key, title: task.title };
 }
 
-async function pastePlainText(page: Page, editor: Locator, value: string): Promise<void> {
+async function pastePlainText(editor: Locator, value: string): Promise<void> {
   await editor.evaluate((element, text) => {
     const data = new DataTransfer();
     data.setData('text/plain', text);
@@ -52,7 +52,7 @@ async function editDescriptionWithMarkdown(page: Page, markdown: string): Promis
   const editor = page.getByLabel('Task description editor', { exact: true });
   await expect(editor).toBeVisible();
   await editor.press('Control+a');
-  await pastePlainText(page, editor, markdown);
+  await pastePlainText(editor, markdown);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(
     page.getByRole('button', { name: 'Edit task description', exact: true })
@@ -247,7 +247,7 @@ test(
     await page.getByRole('button', { name: 'Add a task to Active…', exact: true }).click();
     await page.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
     const createEditor = page.getByLabel('Description (optional) editor', { exact: true });
-    await pastePlainText(page, createEditor, '## Created in the form\n\nInitial **bold** text.');
+    await pastePlainText(createEditor, '## Created in the form\n\nInitial **bold** text.');
     await expect(
       createEditor.getByRole('heading', { name: 'Created in the form', exact: true })
     ).toBeVisible();

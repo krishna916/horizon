@@ -306,7 +306,7 @@ async function signInAndOpenNotes(page: Page, userId: number) {
 async function installImageApi(page: Page, imageBytes: Buffer) {
   const createBodies: Array<Record<string, unknown>> = [];
   const prepareBodies: Array<Record<string, unknown>> = [];
-  const transferBodies: Buffer[] = [];
+  const transferBodies: Array<Buffer | null> = [];
   const finalizeBodies: Array<Record<string, unknown>> = [];
   const finalizeRequests: Array<{
     key: string;
@@ -324,7 +324,7 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
   const imageLifecycle = new Map<string, 'PREPARED' | 'VERIFIED' | 'CLAIMED'>();
   let nextImageFileId = 0;
   const attachmentBodies: Array<Record<string, unknown>> = [];
-  const attachmentTransferBodies: Buffer[] = [];
+  const attachmentTransferBodies: Array<Buffer | null> = [];
   const attachmentFiles: Array<Record<string, unknown>> = [];
   const removalRequests: Array<{
     key: string;
@@ -656,7 +656,7 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       new RegExp(`^/api/v1/notes/${noteId}/images/([^/]+)/content$`)
     );
     if (imageContentPath && method === 'PUT') {
-      const imageId = imageContentPath[1];
+      const imageId = imageContentPath[1]!;
       transferBodies.push(await request.postDataBuffer());
       if (holdImageTransfer) {
         holdImageTransfer = false;
@@ -705,7 +705,7 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       new RegExp(`^/api/v1/notes/${noteId}/images/([^/]+)/upload$`)
     );
     if (imageUploadPath && method === 'GET') {
-      const imageId = imageUploadPath[1];
+      const imageId = imageUploadPath[1]!;
       const imageState = imageLifecycle.get(imageId) ?? 'PREPARED';
       await route.fulfill({
         status: 200,
@@ -724,7 +724,7 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       new RegExp(`^/api/v1/notes/${noteId}/images/([^/]+)/finalize$`)
     );
     if (imageFinalizePath && method === 'POST' && currentNote) {
-      const imageId = imageFinalizePath[1];
+      const imageId = imageFinalizePath[1]!;
       const body = request.postDataJSON() as { content: NoteDetail['content'] };
       finalizeBodies.push(body as Record<string, unknown>);
       const key = request.headers()['idempotency-key'] ?? '';
@@ -845,8 +845,8 @@ async function installImageApi(page: Page, imageBytes: Buffer) {
       currentNote &&
       imageNodes(currentNote.content).some((node) => node.attrs?.fileId === imageReadPath[1])
     ) {
-      const imageId = imageReadPath[1];
-      const variant = imageReadPath[2];
+      const imageId = imageReadPath[1]!;
+      const variant = imageReadPath[2]!;
       if (variant === 'content') originalReads.push(imageId);
       else thumbnailReads.push(imageId);
       const isInvalidOriginal = variant === 'content' && invalidOriginalReads > 0;
@@ -1013,14 +1013,14 @@ for (const width of [1440, 768]) {
     expect(api.finalizeRequests).toHaveLength(2);
     expect(api.finalizeRequests[1]).toEqual(api.finalizeRequests[0]);
     expect(api.finalizeBodies[1]).toEqual(api.finalizeBodies[0]);
-    const finalizedImages = imageNodes(api.finalizeBodies[0].content);
+    const finalizedImages = imageNodes(api.finalizeBodies[0]!.content);
     expect(finalizedImages).toHaveLength(1);
     expect(finalizedImages[0]).toMatchObject({
       type: 'image',
       attrs: { fileId },
     });
-    expect(finalizedImages[0].attrs?.alt ?? null).toBeNull();
-    expect(JSON.stringify(api.finalizeBodies[0].content)).toContain('Image note body');
+    expect(finalizedImages[0]!.attrs?.alt ?? null).toBeNull();
+    expect(JSON.stringify(api.finalizeBodies[0]!.content)).toContain('Image note body');
     expect(api.originalReads).toContain(fileId);
 
     await page.getByRole('textbox', { name: 'Note title' }).fill('Inline image proof');
@@ -1029,7 +1029,7 @@ for (const width of [1440, 768]) {
     await page.getByRole('textbox', { name: 'Image description' }).fill('Research chart');
     await page.getByRole('button', { name: 'Save description' }).click();
     await expect.poll(() => api.patchBodies.length).toBe(2);
-    expect(imageNodes(api.patchBodies[1].content)[0].attrs).toEqual({
+    expect(imageNodes(api.patchBodies[1]!.content)[0]!.attrs).toEqual({
       fileId,
       alt: 'Research chart',
     });
@@ -1050,7 +1050,7 @@ for (const width of [1440, 768]) {
       })
     ).toBe(true);
     await expect.poll(() => api.patchBodies.length).toBe(3);
-    expect(imageNodes(api.patchBodies[2].content)).toHaveLength(2);
+    expect(imageNodes(api.patchBodies[2]!.content)).toHaveLength(2);
     expect(api.originalReads).toEqual([fileId]);
     await page
       .getByLabel('Note content editor')
@@ -1067,7 +1067,7 @@ for (const width of [1440, 768]) {
       })
     ).toBe(true);
     await expect.poll(() => api.patchBodies.length).toBe(4);
-    expect(imageNodes(api.patchBodies[3].content)).toHaveLength(3);
+    expect(imageNodes(api.patchBodies[3]!.content)).toHaveLength(3);
     expect(
       await pasteImageReference(page, {
         ownerId: 99,
@@ -1143,7 +1143,7 @@ for (const width of [1440, 768]) {
     );
     await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
     await expect.poll(() => api.removalBodies.length).toBe(1);
-    expect(imageNodes(api.removalBodies[0].content)).toHaveLength(2);
+    expect(imageNodes(api.removalBodies[0]!.content)).toHaveLength(2);
     await expect(page.locator('[data-note-image]')).toHaveCount(2);
     expect(api.originalReads).toEqual([fileId, fileId]);
 
@@ -1153,7 +1153,7 @@ for (const width of [1440, 768]) {
     );
     await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
     await expect(page.locator('[data-note-image]')).toHaveCount(1);
-    expect(imageNodes(api.removalBodies[1].content)).toHaveLength(1);
+    expect(imageNodes(api.removalBodies[1]!.content)).toHaveLength(1);
 
     await removeButtons.first().click();
     await expect(confirmation).toContainText(
@@ -1162,7 +1162,7 @@ for (const width of [1440, 768]) {
     await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
     await expect(page.locator('[data-note-image]')).toHaveCount(0);
     expect(api.removalBodies).toHaveLength(3);
-    expect(imageNodes(api.removalBodies[2].content)).toHaveLength(0);
+    expect(imageNodes(api.removalBodies[2]!.content)).toHaveLength(0);
     expect(JSON.stringify(api.currentNote()?.content)).toContain('Image note body');
     expect(api.originalReads).toEqual([fileId, fileId]);
     expect(api.thumbnailReads).toEqual([fileId]);
@@ -1665,7 +1665,7 @@ test('Backspace and Delete confirm all affected image references before removing
   await confirmation.getByRole('button', { name: 'Confirm removal' }).click();
   await expect(page.locator('[data-note-image]')).toHaveCount(0);
   expect(api.removalBodies).toHaveLength(1);
-  expect(imageNodes(api.removalBodies[0].content)).toHaveLength(0);
+  expect(imageNodes(api.removalBodies[0]!.content)).toHaveLength(0);
 });
 
 for (const width of [1440, 768]) {

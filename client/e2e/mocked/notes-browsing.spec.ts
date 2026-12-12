@@ -501,7 +501,7 @@ test(
       [1221, 3],
       [1599, 3],
       [1600, 4],
-    ]) {
+    ] satisfies Array<[number, number]>) {
       await page.setViewportSize({ width, height: 1000 });
       await expect
         .poll(() =>

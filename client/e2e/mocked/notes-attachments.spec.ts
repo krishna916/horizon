@@ -20,7 +20,6 @@ type NoteDetail = {
   title: string | null;
   content: Record<string, unknown> | null;
   tags: Array<{ id: number; name: string }>;
-  tags: Array<{ id: number; name: string }>;
   attachmentCount: number;
   version: number;
   inbox: boolean;
@@ -34,7 +33,6 @@ function note(attachmentCount = 0, version = 0): NoteDetail {
     id: 42,
     title: null,
     content: null,
-    tags: [],
     tags: [],
     attachmentCount,
     version,
@@ -56,7 +54,7 @@ async function installAttachmentApi(page: Page) {
   const createBodies: Array<Record<string, unknown>> = [];
   const uploads: Array<{ method: string; path: string; headers: Record<string, string> }> = [];
   const prepareBodies: Array<Record<string, unknown>> = [];
-  const transferredBodies: Buffer[] = [];
+  const transferredBodies: Array<Buffer | null> = [];
   const downloadedFileIds: string[] = [];
 
   await page.route('**/api/v1/users/me', (route) =>

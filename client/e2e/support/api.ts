@@ -122,12 +122,12 @@ export interface NoteListParams {
   sort?: 'updated_desc' | 'updated_asc' | 'title_asc';
 }
 
-export interface NoteListRawParams {
+export type NoteListRawParams = {
   collection?: string;
   page?: number;
   size?: number;
   sort?: string;
-}
+};
 
 export interface CreateNoteInput {
   title?: string | null;
