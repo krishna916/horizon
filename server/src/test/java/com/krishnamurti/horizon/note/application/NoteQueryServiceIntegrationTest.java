@@ -36,6 +36,7 @@ class NoteQueryServiceIntegrationTest {
         SecurityContextHolder.clearContext();
     }
 
+    // @covers AC-69.10
     @Test
     void pagesAreOwnerScopedLifecycleFilteredAndCountsIgnoreTheSelectedPage() {
         Long owner = createUserId();

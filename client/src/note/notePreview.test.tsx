@@ -43,6 +43,7 @@ function MediaCardFixture({ nodes }: { nodes: MediaFixtureNode[] }) {
 }
 
 describe('NotePreview', () => {
+  // @covers AC-70.6
   it('renders supported rich text structures in document order', () => {
     render(
       <NotePreview
@@ -174,6 +175,7 @@ describe('NotePreview', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  // @covers AC-70.6
   it('extracts only leading text from the bounded document in reading order', () => {
     expect(
       noteListExcerpt({

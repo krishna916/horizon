@@ -186,6 +186,7 @@ class NoteCommandServiceIntegrationTest {
                 .isEqualTo("Archived edit");
     }
 
+    // @covers AC-69.10
     @Test
     void missingForeignAndDeletedNotesAreIndistinguishableNotFound() {
         Long firstOwner = createUserId();
@@ -204,6 +205,7 @@ class NoteCommandServiceIntegrationTest {
                 .isInstanceOf(NoteNotFoundException.class);
     }
 
+    // @covers AC-69.10
     @Test
     void concurrentUpdatesAgainstSameVersionHaveOneWinner() throws Exception {
         Long owner = createUserId();

@@ -71,10 +71,15 @@ describe('NoteCard', () => {
     expect(link).not.toContainElement(screen.queryByRole('button'));
   });
 
+  // @covers AC-70.5
   it('uses a display-only title fallback and renders no invented metadata', () => {
-    const { container } = render(<NoteCard note={summary({ title: null, preview: null })} />);
+    const note = Object.freeze(summary({ title: null, preview: null }));
+    lifecycle.run.mockClear();
+    const { container } = render(<NoteCard note={note} />);
 
     expect(screen.getByRole('heading', { name: 'Untitled note' })).toBeInTheDocument();
+    expect(note.title).toBeNull();
+    expect(lifecycle.run).not.toHaveBeenCalled();
     expect(screen.getByRole('link')).toHaveAttribute('href', '/notes/7');
     expect(container.querySelector('img')).toBeNull();
     expect(

@@ -70,10 +70,15 @@ describe('NoteListRow', () => {
     expect(screen.getByText(/Updated/)).toHaveAttribute('dateTime', '2026-11-09T10:00:00Z');
   });
 
-  it('shows Untitled note for blank titles and remains readable without a preview', () => {
-    const { container } = render(<NoteListRow note={summary({ title: ' ', preview: null })} />);
+  // @covers AC-70.5
+  it('shows Untitled note for a null title and remains readable without a preview', () => {
+    const note = Object.freeze(summary({ title: null, preview: null }));
+    lifecycle.run.mockClear();
+    const { container } = render(<NoteListRow note={note} />);
 
     expect(screen.getByRole('link', { name: /Untitled note/ })).toHaveAttribute('href', '/notes/7');
+    expect(note.title).toBeNull();
+    expect(lifecycle.run).not.toHaveBeenCalled();
     expect(container.querySelector('img')).toBeNull();
     expect(
       screen.getByRole('button', { name: 'More actions for Untitled note' })

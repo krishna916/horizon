@@ -32,6 +32,7 @@ class NoteCreationConcurrencyIntegrationTest {
     @Autowired private UserCommandService userCommandService;
     @Autowired private JdbcTemplate jdbcTemplate;
 
+    // @covers AC-69.10
     @Test
     void concurrentHttpRetriesWithTheSameKeyCreateOneNote() throws Exception {
         String email = UUID.randomUUID() + "@example.com";

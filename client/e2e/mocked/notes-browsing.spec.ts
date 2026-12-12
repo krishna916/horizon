@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 type NoteSummary = {
   id: number;
@@ -21,6 +21,27 @@ const timestamps = {
 
 function richText(text: string): Record<string, unknown> {
   return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] };
+}
+
+async function cardLinkTabOrder(page: Page, grid: Locator): Promise<number[]> {
+  const links = grid.getByRole('link');
+  const count = await links.count();
+  if (count === 0) return [];
+
+  const activeLinkIndex = () =>
+    grid.evaluate((element) =>
+      Array.from(element.querySelectorAll('a')).indexOf(document.activeElement as HTMLAnchorElement)
+    );
+  const order: number[] = [];
+  await links.first().focus();
+  order.push(await activeLinkIndex());
+
+  for (let attempts = 0; order.length < count && attempts < count * 3; attempts += 1) {
+    await page.keyboard.press('Tab');
+    const index = await activeLinkIndex();
+    if (index >= 0) order.push(index);
+  }
+  return order;
 }
 
 function summary(
@@ -442,7 +463,7 @@ test('keeps the same editor instance through same-owner focus verification', asy
 
 test(
   'keeps the card grid responsive, compact, bounded, and keyboard navigable',
-  { tag: ['@AC-70.4'] },
+  { tag: ['@AC-70.4', '@AC-70.6'] },
   async ({ page }) => {
     await installNotesApi(page);
     await page.setViewportSize({ width: 1600, height: 1000 });
@@ -483,6 +504,30 @@ test(
         .nth(1)
         .evaluate((element) => element.getBoundingClientRect().height)
     ).toBeLessThan(440);
+  }
+);
+
+test(
+  'tabs through cards in rendered order after each sort',
+  { tag: ['@AC-70.6'] },
+  async ({ page }) => {
+    await installNotesApi(page);
+    await page.goto('/notes');
+    const grid = page.getByRole('list', { name: 'Notes cards' });
+    await expect(grid.getByRole('link').first()).toContainText('Note 001');
+
+    const initialOrder = await grid.getByRole('link').allTextContents();
+    expect(await cardLinkTabOrder(page, grid)).toEqual(
+      Array.from({ length: initialOrder.length }, (_, index) => index)
+    );
+
+    await page.getByLabel('Sort notes').selectOption('title_asc');
+    await expect(grid.getByRole('link').first()).toContainText('Note 040');
+    const sortedOrder = await grid.getByRole('link').allTextContents();
+    expect(sortedOrder).not.toEqual(initialOrder);
+    expect(await cardLinkTabOrder(page, grid)).toEqual(
+      Array.from({ length: sortedOrder.length }, (_, index) => index)
+    );
   }
 );
 
@@ -624,7 +669,7 @@ test('keeps the current scroll position when Load More appends a page', async ({
 
 test(
   'applies Notes preview typography and height in the browser cascade',
-  { tag: ['@AC-70.4'] },
+  { tag: ['@AC-70.4', '@AC-70.6'] },
   async ({ page }) => {
     await installNotesApi(page);
     await page.setViewportSize({ width: 600, height: 900 });
