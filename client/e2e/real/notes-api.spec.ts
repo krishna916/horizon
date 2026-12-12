@@ -124,6 +124,14 @@ test(
       const otherApi = createApi(otherContext.request);
       const foreignTitle = uniqueTitle('Owner B private');
       const foreign = await otherApi.createNote({ title: foreignTitle });
+      const foreignArchived = await otherApi.createNote({
+        title: uniqueTitle('Owner B archived'),
+      });
+      const foreignArchiveResponse = await otherApi.archiveNote(
+        foreignArchived.id,
+        foreignArchived.version
+      );
+      expect(foreignArchiveResponse.status()).toBe(200);
       const missingId = -1;
       const hiddenResponses = await Promise.all([
         api.getNoteRaw(missingId),
@@ -164,12 +172,14 @@ test(
         }
       }
 
-      const [activePageZero, activePageOne, archivedPage, foreignPage] = await Promise.all([
-        api.listNotes({ collection: 'active', page: 0 }),
-        api.listNotes({ collection: 'active', page: 1, size: 1 }),
-        api.listNotes({ collection: 'archived', page: 0 }),
-        otherApi.listNotes({ collection: 'active', page: 0 }),
-      ]);
+      const [activePageZero, activePageOne, archivedPage, foreignPage, foreignArchivedPage] =
+        await Promise.all([
+          api.listNotes({ collection: 'active', page: 0 }),
+          api.listNotes({ collection: 'active', page: 1, size: 1 }),
+          api.listNotes({ collection: 'archived', page: 0 }),
+          otherApi.listNotes({ collection: 'active', page: 0 }),
+          otherApi.listNotes({ collection: 'archived', page: 0 }),
+        ]);
       const activeIds = activePageZero.items.map((note) => note.id);
       expect(activeIds).toHaveLength(2);
       expect(activeIds).toEqual(expect.arrayContaining([firstActive.id, secondActive.id]));
@@ -183,9 +193,12 @@ test(
       if (!pageOneNote) throw new Error('Expected an active Note on page one');
       expect([firstActive.id, secondActive.id]).toContain(pageOneNote.id);
       expect(archivedPage.items.map((note) => note.id)).toEqual([archived.id]);
+      expect(archivedPage.items.map((note) => note.id)).not.toContain(foreignArchived.id);
       expect(archivedPage.counts).toEqual(activePageZero.counts);
       expect(foreignPage.items.map((note) => note.id)).toEqual([foreign.id]);
-      expect(foreignPage.counts).toEqual({ active: 1, archived: 0 });
+      expect(foreignPage.counts).toEqual({ active: 1, archived: 1 });
+      expect(foreignArchivedPage.items.map((note) => note.id)).toEqual([foreignArchived.id]);
+      expect(foreignArchivedPage.counts).toEqual({ active: 1, archived: 1 });
 
       expect((await requireNote(api, firstActive.id)).title).toBe(firstActive.title);
       expect((await requireNote(otherApi, foreign.id)).title).toBe(foreignTitle);
@@ -270,7 +283,7 @@ test(
 
 test(
   'requires expectedVersion, distinguishes null from missing, and preserves no-op timestamps',
-  { tag: ['@AC-69.6'] },
+  { tag: ['@AC-69.1', '@AC-69.6'] },
   async ({ api }) => {
     const content = textDocument('Content retained when title is cleared.');
     const created = await api.createNote({ title: uniqueTitle('Versioned Note'), content });
