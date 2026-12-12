@@ -151,6 +151,7 @@ class TagCommandServiceIntegrationTest {
         assertThat(timestamps(tag.id())).isEqualTo(before);
     }
 
+    // @covers AC-57.5
     @Test
     void concurrentCaseVariantsResolveToOneIdentity() throws Exception {
         Long userId = createUserId();

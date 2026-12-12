@@ -7,6 +7,14 @@ export interface CreateTaskInput {
   dueDate?: string;
   description?: unknown;
   checklist?: { title: string; dueDate?: string | null }[];
+  tags?: TaskTagInput[];
+}
+
+export type TaskTagInput = { name: string } | { id: number };
+
+export interface TaskTag {
+  id: number;
+  name: string;
 }
 
 export interface CreatedTask {
@@ -37,11 +45,12 @@ export interface TaskDetail {
   updatedAt: string;
   deletedAt?: string | null;
   checklist: ChecklistItemResponse[];
+  tags: TaskTag[];
 }
 
 export type UpdateTaskInput = Partial<
   Pick<TaskDetail, 'title' | 'priority' | 'dueDate' | 'description'>
->;
+> & { tags?: TaskTagInput[] };
 
 export type ChecklistItemPatch = { title: string } | { dueDate: string | null };
 
@@ -56,6 +65,7 @@ export interface TaskSummary {
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  tags: TaskTag[];
 }
 
 export interface CreatedNote {
@@ -146,6 +156,19 @@ export function createApi(request: APIRequestContext) {
         throw new Error(`Listing tasks failed: HTTP ${response.status()} ${await response.text()}`);
       }
       const { items } = (await response.json()) as { items: TaskSummary[] };
+      return items;
+    },
+
+    async suggestTags(prefix: string): Promise<TaskTag[]> {
+      const response = await request.get('/api/v1/tags/suggestions', {
+        params: { q: prefix },
+      });
+      if (response.status() !== 200) {
+        throw new Error(
+          `Getting tag suggestions failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+      const { items } = (await response.json()) as { items: TaskTag[] };
       return items;
     },
 
