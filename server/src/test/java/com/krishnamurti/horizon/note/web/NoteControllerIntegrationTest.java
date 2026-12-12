@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -83,6 +84,109 @@ class NoteControllerIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    // @covers AC-69.10
+    @Test
+    void malformedJsonUsesNoteProblemDetailsAndDoesNotCreateOrChangeANote() throws Exception {
+        MvcResult ordinaryNoteError =
+                mockMvc.perform(
+                                post("/api/v1/notes")
+                                        .cookie(ownerCookie)
+                                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content("{}"))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(
+                                content()
+                                        .contentTypeCompatibleWith(
+                                                MediaType.APPLICATION_PROBLEM_JSON))
+                        .andExpect(jsonPath("$.title").value("Validation Failed"))
+                        .andExpect(jsonPath("$.status").value(400))
+                        .andExpect(
+                                jsonPath("$.detail")
+                                        .value("The Note request contains invalid fields."))
+                        .andExpect(jsonPath("$.instance").value("/api/v1/notes"))
+                        .andExpect(jsonPath("$.errors").exists())
+                        .andReturn();
+
+        MvcResult malformedPost =
+                mockMvc.perform(
+                                post("/api/v1/notes")
+                                        .cookie(ownerCookie)
+                                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content("{\"title\":"))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(
+                                content()
+                                        .contentTypeCompatibleWith(
+                                                MediaType.APPLICATION_PROBLEM_JSON))
+                        .andExpect(jsonPath("$.title").value("Validation Failed"))
+                        .andExpect(jsonPath("$.status").value(400))
+                        .andExpect(
+                                jsonPath("$.detail")
+                                        .value("The Note request contains invalid fields."))
+                        .andExpect(jsonPath("$.instance").value("/api/v1/notes"))
+                        .andExpect(
+                                jsonPath("$.errors.body")
+                                        .value("The Note request body is invalid."))
+                        .andReturn();
+        assertThat(malformedPost.getResponse().getContentType())
+                .isEqualTo(ordinaryNoteError.getResponse().getContentType());
+        Map<String, Object> ordinaryProblem =
+                JsonPath.read(ordinaryNoteError.getResponse().getContentAsString(), "$");
+        Map<String, Object> malformedPostProblem =
+                JsonPath.read(malformedPost.getResponse().getContentAsString(), "$");
+        assertThat(malformedPostProblem.keySet())
+                .containsExactlyInAnyOrderElementsOf(ordinaryProblem.keySet());
+        mockMvc.perform(get("/api/v1/notes").cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(0));
+
+        long id = createNote(noteBody("Stable", "Original content"));
+        MvcResult beforePatch =
+                mockMvc.perform(get("/api/v1/notes/{id}", id).cookie(ownerCookie))
+                        .andExpect(status().isOk())
+                        .andReturn();
+        Map<String, Object> noteBeforePatch =
+                JsonPath.read(beforePatch.getResponse().getContentAsString(), "$");
+        MvcResult malformedPatch =
+                mockMvc.perform(
+                                patch("/api/v1/notes/{id}", id)
+                                        .cookie(ownerCookie)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content("{\"expectedVersion\":0,\"title\":"))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(
+                                content()
+                                        .contentTypeCompatibleWith(
+                                                MediaType.APPLICATION_PROBLEM_JSON))
+                        .andExpect(jsonPath("$.title").value("Validation Failed"))
+                        .andExpect(jsonPath("$.status").value(400))
+                        .andExpect(
+                                jsonPath("$.detail")
+                                        .value("The Note request contains invalid fields."))
+                        .andExpect(jsonPath("$.instance").value("/api/v1/notes"))
+                        .andExpect(
+                                jsonPath("$.errors.body")
+                                        .value("The Note request body is invalid."))
+                        .andReturn();
+        assertThat(malformedPatch.getResponse().getContentType())
+                .isEqualTo(ordinaryNoteError.getResponse().getContentType());
+        Map<String, Object> malformedPatchProblem =
+                JsonPath.read(malformedPatch.getResponse().getContentAsString(), "$");
+        assertThat(malformedPatchProblem.keySet())
+                .containsExactlyInAnyOrderElementsOf(ordinaryProblem.keySet());
+        mockMvc.perform(get("/api/v1/notes/{id}", id).cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value(noteBeforePatch.get("title")))
+                .andExpect(jsonPath("$.version").value(noteBeforePatch.get("version")))
+                .andExpect(jsonPath("$.content").value(noteBeforePatch.get("content")));
+        mockMvc.perform(get("/api/v1/notes").cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1));
+    }
+
+    // @covers AC-69.9, AC-69.11
     @Test
     void createReplaysIdempotentlyAndListUsesBoundedPreviewWhileDetailReturnsContent()
             throws Exception {
@@ -451,6 +555,7 @@ class NoteControllerIntegrationTest {
                 .isEqualTo(3);
     }
 
+    // @covers AC-69.10
     @Test
     void limitsRawNoteBodiesBeforeParsingAndKeepsSemanticContentLimit() throws Exception {
         String oversizedText = "x".repeat((int) NoteRequestBodyLimitAdvice.MAX_REQUEST_BYTES + 1);
@@ -608,6 +713,7 @@ class NoteControllerIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    // @covers AC-69.10
     @Test
     void hidesForeignNotesFromDetailAndPatch() throws Exception {
         long id = createNote("{\"title\":\"Private\"}");
@@ -636,6 +742,7 @@ class NoteControllerIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    // @covers AC-69.9
     @Test
     void largeCollectionPageReturnsOnlyThirtyBoundedPreviewsAndFullDetailRemainsAvailable()
             throws Exception {

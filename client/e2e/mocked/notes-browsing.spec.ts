@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 type NoteSummary = {
   id: number;
@@ -18,9 +18,38 @@ const timestamps = {
   createdAt: '2026-11-08T10:00:00Z',
   updatedAt: '2026-11-09T10:00:00Z',
 };
+const cardLinkSelector = 'a[href^="/notes/"]';
 
 function richText(text: string): Record<string, unknown> {
   return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] };
+}
+
+async function cardLinkTabOrder(page: Page, grid: Locator): Promise<number[]> {
+  const links = grid.locator(cardLinkSelector);
+  const count = await links.count();
+  if (count === 0) return [];
+
+  const activeLinkIndex = () =>
+    grid.evaluate(
+      (element, selector) =>
+        Array.from(element.querySelectorAll(selector)).indexOf(document.activeElement as Element),
+      cardLinkSelector
+    );
+  const order: number[] = [];
+  await links.first().focus();
+  order.push(await activeLinkIndex());
+
+  const safetyLimit = Math.max(100, count * 10);
+  for (let attempts = 0; attempts < safetyLimit; attempts += 1) {
+    await page.keyboard.press('Tab');
+    const focusRemainsInGrid = await grid.evaluate((element) =>
+      element.contains(document.activeElement)
+    );
+    if (!focusRemainsInGrid) break;
+    const index = await activeLinkIndex();
+    if (index >= 0) order.push(index);
+  }
+  return order;
 }
 
 function summary(
@@ -76,7 +105,12 @@ function detail(id: number, ownerId: number): NoteDetail {
   };
 }
 
-async function installNotesApi(page: Page, initialOwner = 1, archivedCount = 3) {
+async function installNotesApi(
+  page: Page,
+  initialOwner = 1,
+  archivedCount = 3,
+  activeTitles: string[] = []
+) {
   let ownerId = initialOwner;
   let ownerLabels = false;
   let nextUserGate: Promise<void> | null = null;
@@ -160,7 +194,7 @@ async function installNotesApi(page: Page, initialOwner = 1, archivedCount = 3) 
             summary(201 + index, 'archived', undefined, ownerId, ownerLabels)
           )
         : Array.from({ length: 40 }, (_, index) =>
-            summary(index + 1, 'active', undefined, ownerId, ownerLabels)
+            summary(index + 1, 'active', activeTitles[index], ownerId, ownerLabels)
           );
     if (collection === 'active') all.unshift(...createdNotes);
     for (const [id, updated] of changedNotes) {
@@ -168,7 +202,17 @@ async function installNotesApi(page: Page, initialOwner = 1, archivedCount = 3) 
       if (index >= 0)
         all[index] = { ...all[index]!, title: updated.title, updatedAt: updated.updatedAt };
     }
-    if (sort === 'title_asc') all.reverse();
+    if (sort === 'title_asc') {
+      all.sort((left, right) => {
+        const leftTitle = left.title?.toLowerCase() ?? null;
+        const rightTitle = right.title?.toLowerCase() ?? null;
+        if (leftTitle === null || rightTitle === null) {
+          if (leftTitle === rightTitle) return left.id - right.id;
+          return leftTitle === null ? 1 : -1;
+        }
+        return leftTitle.localeCompare(rightTitle) || left.id - right.id;
+      });
+    }
     const items = all.slice(pageNumber * size, (pageNumber + 1) * size);
     await route.fulfill({
       status: 200,
@@ -249,64 +293,74 @@ async function installNotesApi(page: Page, initialOwner = 1, archivedCount = 3) 
   };
 }
 
-test('browses pages and restores collection, sort, view, and scroll on Back', async ({ page }) => {
-  const api = await installNotesApi(page);
-  await page.setViewportSize({ width: 1440, height: 420 });
-  await page.goto('/notes');
+test(
+  'browses pages and restores collection, sort, view, and scroll on Back',
+  { tag: ['@AC-70.1', '@AC-70.4', '@AC-70.8'] },
+  async ({ page }) => {
+    const api = await installNotesApi(page);
+    await page.setViewportSize({ width: 1440, height: 420 });
+    await page.goto('/notes');
 
-  await expect(page.getByRole('button', { name: 'Cards' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('heading', { name: 'Note 001' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Note 020' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Note 021' })).toHaveCount(0);
-  await expect(page.getByText('<img src=x onerror=alert(1)>')).toBeVisible();
-  await expect(page.locator('img')).toHaveCount(0);
-  expect(api.listRequests[0]).toEqual({
-    collection: 'active',
-    sort: 'updated_desc',
-    page: 0,
-    size: 20,
-  });
+    await expect(page.getByRole('button', { name: 'Cards' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByRole('heading', { name: 'Note 001' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Note 020' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Note 021' })).toHaveCount(0);
+    await expect(page.getByText('<img src=x onerror=alert(1)>')).toBeVisible();
+    await expect(page.locator('img')).toHaveCount(0);
+    expect(api.listRequests[0]).toEqual({
+      collection: 'active',
+      sort: 'updated_desc',
+      page: 0,
+      size: 20,
+    });
 
-  await page.getByRole('button', { name: 'Load more notes' }).click();
-  await expect(page.getByRole('heading', { name: 'Note 040' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Load more notes' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Archived' }).click();
-  await expect(page.getByRole('heading', { name: 'Note 201' })).toBeVisible();
-  await page.getByLabel('Sort notes').selectOption('title_asc');
-  await page.getByRole('button', { name: 'List' }).click();
-  const main = page.locator('main');
-  await main.evaluate((element) => {
-    element.scrollTop = 140;
-  });
-  await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await page.getByRole('button', { name: 'Load more notes' }).click();
+    await expect(page.getByRole('heading', { name: 'Note 040' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Load more notes' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Archived' }).click();
+    await expect(page.getByRole('heading', { name: 'Note 201' })).toBeVisible();
+    await page.getByLabel('Sort notes').selectOption('title_asc');
+    await page.getByRole('button', { name: 'List' }).click();
+    const main = page.locator('main');
+    await main.evaluate((element) => {
+      element.scrollTop = 140;
+    });
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
 
-  const noteLink = page.getByRole('link', { name: /Owner|Note 203/ }).first();
-  await noteLink.click();
-  await expect(page).toHaveURL(/\/notes\/20[1-3]$/);
-  await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(/Owner 1 note/);
-  await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(0);
-  expect(api.detailRequests).toHaveLength(1);
+    const noteLink = page.getByRole('link', { name: /Owner|Note 203/ }).first();
+    await noteLink.click();
+    await expect(page).toHaveURL(/\/notes\/20[1-3]$/);
+    await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(/Owner 1 note/);
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(0);
+    expect(api.detailRequests).toHaveLength(1);
 
-  await page.goBack();
-  await expect(page).toHaveURL(/\/notes\/?$/);
-  await expect(page.getByRole('button', { name: 'Archived' })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  );
-  await expect(page.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByLabel('Sort notes')).toHaveValue('title_asc');
-  await expect(page.getByRole('list', { name: 'Notes list' }).getByRole('link')).toHaveCount(3);
-  await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    await expect(page.getByRole('button', { name: 'Archived' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByRole('button', { name: 'List' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByLabel('Sort notes')).toHaveValue('title_asc');
+    await expect(page.getByRole('list', { name: 'Notes list' }).getByRole('link')).toHaveCount(3);
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
 
-  await page.getByRole('button', { name: 'Active' }).click();
-  await expect(page.getByRole('link', { name: /Note 040/ })).toBeVisible();
-  expect(api.listRequests.filter((request) => request.collection === 'active')).toHaveLength(3);
-  expect(api.listRequests.at(-1)).toMatchObject({
-    collection: 'active',
-    sort: 'title_asc',
-    page: 0,
-  });
-});
+    await page.getByRole('button', { name: 'Active' }).click();
+    await expect(page.getByRole('link', { name: /Note 001/ })).toBeVisible();
+    expect(api.listRequests.filter((request) => request.collection === 'active')).toHaveLength(3);
+    expect(api.listRequests.at(-1)).toMatchObject({
+      collection: 'active',
+      sort: 'title_asc',
+      page: 0,
+    });
+  }
+);
 
 test('keeps paginated pages and browse scroll after a long detail visit', async ({ page }) => {
   const api = await installNotesApi(page);
@@ -430,47 +484,87 @@ test('keeps the same editor instance through same-owner focus verification', asy
   expect(api.writes).toEqual([]);
 });
 
-test('keeps the card grid responsive, compact, bounded, and keyboard navigable', async ({
-  page,
-}) => {
-  await installNotesApi(page);
-  await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.goto('/notes');
-  await expect(page.getByRole('heading', { name: 'Note 001' })).toBeVisible();
+test(
+  'keeps the card grid responsive, compact, bounded, and keyboard navigable',
+  { tag: ['@AC-70.4', '@AC-70.6'] },
+  async ({ page }) => {
+    await installNotesApi(page);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.goto('/notes');
+    await expect(page.getByRole('heading', { name: 'Note 001' })).toBeVisible();
 
-  const grid = page.getByRole('list', { name: 'Notes cards' });
-  for (const [width, columns] of [
-    [600, 1],
-    [601, 2],
-    [1220, 2],
-    [1221, 3],
-    [1599, 3],
-    [1600, 4],
-  ]) {
-    await page.setViewportSize({ width, height: 1000 });
-    await expect
-      .poll(() =>
-        grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length)
-      )
-      .toBe(columns);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-      width
+    const grid = page.getByRole('list', { name: 'Notes cards' });
+    for (const [width, columns] of [
+      [600, 1],
+      [601, 2],
+      [1220, 2],
+      [1221, 3],
+      [1599, 3],
+      [1600, 4],
+    ]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await expect
+        .poll(() =>
+          grid.evaluate(
+            (element) => getComputedStyle(element).gridTemplateColumns.split(' ').length
+          )
+        )
+        .toBe(columns);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width
+      );
+    }
+
+    const firstCard = grid.locator('li').first().getByRole('link');
+    await firstCard.focus();
+    await expect(firstCard).toBeFocused();
+    expect(
+      await firstCard.evaluate((element) => element.getBoundingClientRect().height)
+    ).toBeLessThanOrEqual(440);
+    expect(
+      await grid
+        .locator('li')
+        .nth(1)
+        .evaluate((element) => element.getBoundingClientRect().height)
+    ).toBeLessThan(440);
+  }
+);
+
+test(
+  'tabs through cards in rendered order after each sort',
+  { tag: ['@AC-70.6'] },
+  async ({ page }) => {
+    const fixtureTitles = Array.from(
+      { length: 40 },
+      (_, index) => `Note ${String(index + 1).padStart(3, '0')}`
+    );
+    fixtureTitles[0] = 'Zulu';
+    fixtureTitles[1] = 'Alpha';
+    await installNotesApi(page, 1, 3, fixtureTitles);
+    await page.goto('/notes');
+    const grid = page.getByRole('list', { name: 'Notes cards' });
+    const headings = grid.getByRole('heading', { level: 2 });
+    await expect(headings.first()).toHaveText('Zulu');
+
+    const initialOrder = await headings.allTextContents();
+    expect(initialOrder).toEqual(fixtureTitles.slice(0, 20));
+    expect(await cardLinkTabOrder(page, grid)).toEqual(
+      Array.from({ length: initialOrder.length }, (_, index) => index)
+    );
+
+    const expectedTitleAsc = [...fixtureTitles]
+      .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase()))
+      .slice(0, 20);
+    await page.getByLabel('Sort notes').selectOption('title_asc');
+    await expect(headings.first()).toHaveText(expectedTitleAsc[0] ?? '');
+    const sortedOrder = await headings.allTextContents();
+    expect(sortedOrder).toEqual(expectedTitleAsc);
+    expect(sortedOrder).not.toEqual(initialOrder);
+    expect(await cardLinkTabOrder(page, grid)).toEqual(
+      Array.from({ length: sortedOrder.length }, (_, index) => index)
     );
   }
-
-  const firstCard = grid.locator('li').first().getByRole('link');
-  await firstCard.focus();
-  await expect(firstCard).toBeFocused();
-  expect(
-    await firstCard.evaluate((element) => element.getBoundingClientRect().height)
-  ).toBeLessThanOrEqual(440);
-  expect(
-    await grid
-      .locator('li')
-      .nth(1)
-      .evaluate((element) => element.getBoundingClientRect().height)
-  ).toBeLessThan(440);
-});
+);
 
 test('restores the same-owner Notes workspace after focus verification', async ({ page }) => {
   const api = await installNotesApi(page, 1, 40);
@@ -608,40 +702,46 @@ test('keeps the current scroll position when Load More appends a page', async ({
     .toBeGreaterThanOrEqual(scrollBeforeLoadMore - 2);
 });
 
-test('applies Notes preview typography and height in the browser cascade', async ({ page }) => {
-  await installNotesApi(page);
-  await page.setViewportSize({ width: 600, height: 900 });
-  await page.goto('/notes');
-  const firstCard = page.getByRole('list', { name: 'Notes cards' }).locator('li').first();
-  const title = firstCard.locator('h2');
-  const preview = firstCard.locator('.note-preview');
-  const previewHeading = preview.locator('h1');
-  const previewParagraph = preview.locator('p');
-  const previewFrame = preview.locator('xpath=..');
+test(
+  'applies Notes preview typography and height in the browser cascade',
+  { tag: ['@AC-70.4', '@AC-70.6'] },
+  async ({ page }) => {
+    await installNotesApi(page);
+    await page.setViewportSize({ width: 600, height: 900 });
+    await page.goto('/notes');
+    const firstCard = page.getByRole('list', { name: 'Notes cards' }).locator('li').first();
+    const title = firstCard.locator('h2');
+    const preview = firstCard.locator('.note-preview');
+    const previewHeading = preview.locator('h1');
+    const previewParagraph = preview.locator('p');
+    const previewFrame = preview.locator('xpath=..');
 
-  await expect(title).toHaveCSS('font-size', '18px');
-  await expect(previewParagraph).toHaveCSS('font-size', '16px');
-  await expect(previewHeading).not.toHaveCSS('font-size', '56px');
-  await expect(previewHeading).toHaveCSS('margin-block-start', '6px');
-  await expect(previewFrame).toHaveCSS('max-height', '240px');
-  expect(
-    await firstCard.evaluate((element) => element.getBoundingClientRect().height)
-  ).toBeLessThanOrEqual(440);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(600);
+    await expect(title).toHaveCSS('font-size', '18px');
+    await expect(previewParagraph).toHaveCSS('font-size', '16px');
+    await expect(previewHeading).not.toHaveCSS('font-size', '56px');
+    await expect(previewHeading).toHaveCSS('margin-block-start', '6px');
+    await expect(previewFrame).toHaveCSS('max-height', '240px');
+    expect(
+      await firstCard.evaluate((element) => element.getBoundingClientRect().height)
+    ).toBeLessThanOrEqual(440);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      600
+    );
 
-  await page.setViewportSize({ width: 601, height: 900 });
-  await expect(previewFrame).toHaveCSS('max-height', '265px');
-  const lightColors = await Promise.all([
-    title.evaluate((element) => getComputedStyle(element).color),
-    previewParagraph.evaluate((element) => getComputedStyle(element).color),
-  ]);
-  await page.evaluate(() => document.documentElement.classList.add('dark'));
-  const darkColors = await Promise.all([
-    title.evaluate((element) => getComputedStyle(element).color),
-    previewParagraph.evaluate((element) => getComputedStyle(element).color),
-  ]);
-  expect(darkColors[0]).not.toBe(darkColors[1]);
-  expect(darkColors[0]).not.toBe(lightColors[0]);
-  expect(darkColors[1]).not.toBe(lightColors[1]);
-  expect([...lightColors, ...darkColors].every((color) => color !== 'transparent')).toBe(true);
-});
+    await page.setViewportSize({ width: 601, height: 900 });
+    await expect(previewFrame).toHaveCSS('max-height', '265px');
+    const lightColors = await Promise.all([
+      title.evaluate((element) => getComputedStyle(element).color),
+      previewParagraph.evaluate((element) => getComputedStyle(element).color),
+    ]);
+    await page.evaluate(() => document.documentElement.classList.add('dark'));
+    const darkColors = await Promise.all([
+      title.evaluate((element) => getComputedStyle(element).color),
+      previewParagraph.evaluate((element) => getComputedStyle(element).color),
+    ]);
+    expect(darkColors[0]).not.toBe(darkColors[1]);
+    expect(darkColors[0]).not.toBe(lightColors[0]);
+    expect(darkColors[1]).not.toBe(lightColors[1]);
+    expect([...lightColors, ...darkColors].every((color) => color !== 'transparent')).toBe(true);
+  }
+);

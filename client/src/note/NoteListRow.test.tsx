@@ -51,6 +51,7 @@ const summary = (overrides: Partial<NoteSummary> = {}): NoteSummary => ({
 });
 
 describe('NoteListRow', () => {
+  // @covers AC-70.4
   it('shows a file count for attachment-only notes when files are committed', () => {
     render(<NoteListRow note={summary({ title: null, preview: null, attachmentCount: 2 })} />);
 
@@ -58,6 +59,7 @@ describe('NoteListRow', () => {
     expect(screen.queryByLabelText('0 attached files')).toBeNull();
   });
 
+  // @covers AC-70.4
   it('uses the same canonical route and shows a single-line text excerpt', () => {
     render(<NoteListRow note={summary()} />);
 
@@ -68,10 +70,13 @@ describe('NoteListRow', () => {
     expect(screen.getByText(/Updated/)).toHaveAttribute('dateTime', '2026-11-09T10:00:00Z');
   });
 
-  it('shows Untitled note for blank titles and remains readable without a preview', () => {
-    const { container } = render(<NoteListRow note={summary({ title: ' ', preview: null })} />);
+  // @covers AC-70.5
+  it.each([null, ' '])('shows Untitled note for title %s without a preview', (title) => {
+    const note = Object.freeze(summary({ title, preview: null }));
+    const { container } = render(<NoteListRow note={note} />);
 
     expect(screen.getByRole('link', { name: /Untitled note/ })).toHaveAttribute('href', '/notes/7');
+    expect(note.title).toBe(title);
     expect(container.querySelector('img')).toBeNull();
     expect(
       screen.getByRole('button', { name: 'More actions for Untitled note' })
@@ -114,6 +119,7 @@ describe('NoteListRow', () => {
     expect(lifecycle.run).not.toHaveBeenCalled();
   });
 
+  // @covers AC-70.4
   it('shows Tags in a responsive metadata column without changing the note link', () => {
     render(
       <NoteListRow

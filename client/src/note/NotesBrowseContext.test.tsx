@@ -36,6 +36,7 @@ function SessionHarness({ userId, children }: { userId: number; children?: React
 describe('Notes browse context', () => {
   afterEach(() => localStorage.clear());
 
+  // @covers AC-70.1
   it('retains collection, sort, view, and scroll while the workspace child remounts', () => {
     render(
       <NotesBrowseProvider userId={1}>

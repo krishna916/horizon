@@ -1,4 +1,4 @@
-import type { APIRequestContext } from '@playwright/test';
+import type { APIRequestContext, APIResponse } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
 export interface CreateTaskInput {
@@ -79,10 +79,98 @@ export interface NoteDetail {
   title: string | null;
   version: number;
   content: unknown;
+  attachmentCount: number;
+  imageCount: number;
+  inbox: boolean;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  tags: TaskTag[];
+}
+
+export interface NoteSummary {
+  id: number;
+  title: string | null;
+  preview: unknown;
+  version: number;
+  attachmentCount: number;
+  imageCount: number;
+  inbox: boolean;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  tags: TaskTag[];
+}
+
+export interface NoteListCounts {
+  active: number;
+  archived: number;
+}
+
+export interface NoteListResponse {
+  items: NoteSummary[];
+  page: number;
+  size: number;
+  hasNext: boolean;
+  counts: NoteListCounts;
+}
+
+export interface NoteListParams {
+  collection?: 'active' | 'archived';
+  page?: number;
+  size?: number;
+  sort?: 'updated_desc' | 'updated_asc' | 'title_asc';
+}
+
+export interface NoteListRawParams {
+  collection?: string;
+  page?: number;
+  size?: number;
+  sort?: string;
+}
+
+export interface CreateNoteInput {
+  title?: string | null;
+  content?: unknown;
+  tags?: TaskTagInput[];
+}
+
+export interface UpdateNoteInput {
+  title?: string | null;
+  content?: unknown;
+  expectedVersion: number;
 }
 
 /** Seeds data through the real HTTP API as the user owning `request`'s session. */
 export function createApi(request: APIRequestContext) {
+  const createNoteRaw = (
+    input: CreateNoteInput | string,
+    idempotencyKey: string | null = randomUUID()
+  ): Promise<APIResponse> =>
+    request.post('/api/v1/notes', {
+      data: input,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(idempotencyKey === null ? {} : { 'Idempotency-Key': idempotencyKey }),
+      },
+    });
+  const updateNoteRaw = (id: number, patch: UpdateNoteInput | string): Promise<APIResponse> =>
+    request.patch(`/api/v1/notes/${id}`, {
+      data: patch,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  const getNoteRaw = (id: number): Promise<APIResponse> => request.get(`/api/v1/notes/${id}`);
+  const archiveNote = (id: number, expectedVersion: number): Promise<APIResponse> =>
+    request.post(`/api/v1/notes/${id}/archive`, {
+      headers: { 'X-Expected-Version': String(expectedVersion) },
+    });
+  const deleteNote = (id: number, expectedVersion: number): Promise<APIResponse> =>
+    request.delete(`/api/v1/notes/${id}`, {
+      headers: { 'X-Expected-Version': String(expectedVersion) },
+    });
+  const listNotesRaw = (params: NoteListRawParams): Promise<APIResponse> =>
+    request.get('/api/v1/notes', { params });
+
   return {
     async createTask(input: CreateTaskInput): Promise<CreatedTask> {
       const response = await request.post('/api/v1/tasks', { data: input });
@@ -225,11 +313,10 @@ export function createApi(request: APIRequestContext) {
       return (await response.json()) as TaskDetail;
     },
 
-    async createNote(input: { title?: string | null; content?: unknown }): Promise<CreatedNote> {
-      const response = await request.post('/api/v1/notes', {
-        data: input,
-        headers: { 'Idempotency-Key': randomUUID() },
-      });
+    createNoteRaw,
+
+    async createNote(input: CreateNoteInput): Promise<CreatedNote> {
+      const response = await createNoteRaw(input);
       if (response.status() !== 201) {
         throw new Error(`Creating Note failed: HTTP ${response.status()} ${await response.text()}`);
       }
@@ -237,11 +324,13 @@ export function createApi(request: APIRequestContext) {
       return { id, title, version };
     },
 
+    updateNoteRaw,
+
     async updateNote(
       id: number,
-      patch: { title?: string | null; content?: unknown; expectedVersion: number }
+      patch: UpdateNoteInput
     ): Promise<{ status: number; version?: number }> {
-      const response = await request.patch(`/api/v1/notes/${id}`, { data: patch });
+      const response = await updateNoteRaw(id, patch);
       if (response.status() === 409) return { status: 409 };
       if (response.status() !== 200) {
         throw new Error(`Updating Note failed: HTTP ${response.status()} ${await response.text()}`);
@@ -250,13 +339,27 @@ export function createApi(request: APIRequestContext) {
       return { status: 200, version };
     },
 
+    getNoteRaw,
+
     async getNote(id: number): Promise<{ status: number; note?: NoteDetail }> {
-      const response = await request.get(`/api/v1/notes/${id}`);
+      const response = await getNoteRaw(id);
       if (response.status() === 404) return { status: 404 };
       if (response.status() !== 200) {
         throw new Error(`Getting Note failed: HTTP ${response.status()} ${await response.text()}`);
       }
       return { status: 200, note: (await response.json()) as NoteDetail };
     },
+
+    async listNotes(params: NoteListParams = {}): Promise<NoteListResponse> {
+      const response = await listNotesRaw(params);
+      if (response.status() !== 200) {
+        throw new Error(`Listing Notes failed: HTTP ${response.status()} ${await response.text()}`);
+      }
+      return (await response.json()) as NoteListResponse;
+    },
+
+    listNotesRaw,
+    archiveNote,
+    deleteNote,
   };
 }

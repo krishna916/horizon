@@ -52,6 +52,7 @@ const summary = (overrides: Partial<NoteSummary> = {}): NoteSummary => ({
 });
 
 describe('NoteCard', () => {
+  // @covers AC-70.4
   it('shows a file count for attachment-only notes when files are committed', () => {
     render(<NoteCard note={summary({ title: null, preview: null, attachmentCount: 3 })} />);
 
@@ -59,6 +60,7 @@ describe('NoteCard', () => {
     expect(screen.queryByLabelText('0 attached files')).toBeNull();
   });
 
+  // @covers AC-70.4
   it('opens the canonical full-page route as a keyboard-focusable link', () => {
     render(<NoteCard note={summary()} />);
     const link = screen.getByRole('link', { name: /Trip notes/ });
@@ -69,19 +71,26 @@ describe('NoteCard', () => {
     expect(link).not.toContainElement(screen.queryByRole('button'));
   });
 
-  it('uses a display-only title fallback and renders no invented metadata', () => {
-    const { container } = render(<NoteCard note={summary({ title: null, preview: null })} />);
+  // @covers AC-70.5
+  it.each([null, ' '])(
+    'uses a display-only title fallback for %s and renders no invented metadata',
+    (title) => {
+      const note = Object.freeze(summary({ title, preview: null }));
+      const { container } = render(<NoteCard note={note} />);
 
-    expect(screen.getByRole('heading', { name: 'Untitled note' })).toBeInTheDocument();
-    expect(screen.getByRole('link')).toHaveAttribute('href', '/notes/7');
-    expect(container.querySelector('img')).toBeNull();
-    expect(
-      screen.getByRole('button', { name: 'More actions for Untitled note' })
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/tag|file/i)).toBeNull();
-    expect(container.querySelector('article[data-note-row]')).toBeInTheDocument();
-  });
+      expect(screen.getByRole('heading', { name: 'Untitled note' })).toBeInTheDocument();
+      expect(note.title).toBe(title);
+      expect(screen.getByRole('link')).toHaveAttribute('href', '/notes/7');
+      expect(container.querySelector('img')).toBeNull();
+      expect(
+        screen.getByRole('button', { name: 'More actions for Untitled note' })
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/tag|file/i)).toBeNull();
+      expect(container.querySelector('article[data-note-row]')).toBeInTheDocument();
+    }
+  );
 
+  // @covers AC-70.4
   it('shows the first two Tags in stable order with an overflow count inside the linked card', () => {
     render(
       <NoteCard
