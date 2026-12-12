@@ -26,14 +26,15 @@ class TagModuleBoundaryTest {
     private static final Pattern TAG_MODULE_REFERENCE =
             Pattern.compile(
                     "\\bcom\\s*\\.\\s*krishnamurti\\s*\\.\\s*horizon\\s*\\.\\s*tag"
-                            + "\\s*\\.\\s*([\\w$]+(?:\\s*\\.\\s*[\\w$]+)+)\\b");
+                            + "\\s*\\.\\s*([\\w$]+(?:\\s*\\.\\s*(?:[\\w$]+|\\*))+)(?![\\w$])");
     private static final Pattern TAG_API_IMPLEMENTATION_REFERENCE =
             Pattern.compile(
                     "\\b(?:jakarta\\s*\\.\\s*persistence\\s*\\.\\s*[\\w$]+"
                             + "(?:\\s*\\.\\s*[\\w$]+)*"
                             + "|com\\s*\\.\\s*krishnamurti\\s*\\.\\s*horizon\\s*\\.\\s*tag"
-                            + "\\s*\\.\\s*(?:domain|infrastructure)\\s*\\.\\s*[\\w$]+"
-                            + "(?:\\s*\\.\\s*[\\w$]+)*)\\b");
+                            + "\\s*\\.\\s*(?:domain|infrastructure|application|web)"
+                            + "\\s*\\.\\s*(?:[\\w$]+|\\*)"
+                            + "(?:\\s*\\.\\s*(?:[\\w$]+|\\*))*)(?![\\w$])");
 
     // @covers AC-57.6, AC-27.5
     @Test
@@ -100,7 +101,7 @@ class TagModuleBoundaryTest {
             if (outsideTagModule) {
                 Matcher referenceMatcher = TAG_MODULE_REFERENCE.matcher(remainingCode);
                 while (referenceMatcher.find()) {
-                    String tagModuleReference = referenceMatcher.group(1);
+                    String tagModuleReference = referenceMatcher.group(1).replaceAll("\\s+", "");
                     String location =
                             sourceFile
                                     + ":"
@@ -140,7 +141,8 @@ class TagModuleBoundaryTest {
                         + String.join(System.lineSeparator(), crossModuleInternalTagReferences));
         assertTrue(
                 forbiddenTagApiReferences.isEmpty(),
-                "Tag API types must not reference persistence or Tag implementation packages:\n"
+                "Tag API types must not reference persistence or Tag implementation packages"
+                        + " (domain, infrastructure, application, web):\n"
                         + String.join(System.lineSeparator(), forbiddenTagApiReferences));
     }
 
@@ -256,7 +258,9 @@ class TagModuleBoundaryTest {
     private static boolean isForbiddenTagApiImport(String importedType) {
         return isPackageOrSubpackage(importedType, "jakarta.persistence")
                 || isPackageOrSubpackage(importedType, TAG_PACKAGE_PREFIX + "domain")
-                || isPackageOrSubpackage(importedType, TAG_PACKAGE_PREFIX + "infrastructure");
+                || isPackageOrSubpackage(importedType, TAG_PACKAGE_PREFIX + "infrastructure")
+                || isPackageOrSubpackage(importedType, TAG_PACKAGE_PREFIX + "application")
+                || isPackageOrSubpackage(importedType, TAG_PACKAGE_PREFIX + "web");
     }
 
     private static boolean isPackageOrSubpackage(String importedType, String packageName) {

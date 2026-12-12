@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { createApi, type CreatedTask, type TaskDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { createOtherOwnerContext, onlyTag, uniqueTagName } from '../support/tag-test-helpers';
@@ -63,6 +63,16 @@ async function openTaskDetail(page: Page, task: CreatedTask): Promise<void> {
   ).toBeVisible();
 }
 
+function detailPane(page: Page) {
+  return page.getByTestId('task-detail-pane');
+}
+
+/** Saves the tag draft and waits until the field is back in read mode, i.e. the PATCH succeeded. */
+async function saveTags(detail: Locator): Promise<void> {
+  await detail.getByRole('button', { name: 'Save tags' }).click();
+  await expect(detail.getByRole('button', { name: 'Edit tags' })).toBeVisible();
+}
+
 async function addTagThroughDetail(
   page: Page,
   task: CreatedTask,
@@ -79,12 +89,8 @@ async function addTagThroughDetail(
   const option = detail.getByRole('option', { name: optionName, exact: true });
   await expect(option).toBeVisible();
   await option.click();
-  await detail.getByRole('button', { name: 'Save tags' }).click();
+  await saveTags(detail);
   await expect(detail.getByText(displayName, { exact: true })).toBeVisible();
-}
-
-function detailPane(page: Page) {
-  return page.getByTestId('task-detail-pane');
 }
 
 test(
@@ -156,7 +162,7 @@ test(
     const detail = detailPane(page);
     await detail.getByRole('button', { name: 'Edit tags' }).click();
     await detail.getByRole('button', { name: `Remove tag ${name}`, exact: true }).click();
-    await detail.getByRole('button', { name: 'Save tags' }).click();
+    await saveTags(detail);
 
     await page.reload();
     await expect(detail.getByText('No tags yet', { exact: true })).toBeVisible();
@@ -201,7 +207,7 @@ test(
     });
     await expect(createOption).toBeVisible();
     await createOption.click();
-    await detailPane(page).getByRole('button', { name: 'Save tags' }).click();
+    await saveTags(detailPane(page));
 
     await page.reload();
     const updatedDetail = await requireTask(api, created.id);
