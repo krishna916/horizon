@@ -165,6 +165,7 @@ describe('RichTextEditor', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  // @covers AC-24.5
   it('toggles marks and block formatting and emits JSON documents', async () => {
     const onChange = vi.fn();
     render(
@@ -304,6 +305,7 @@ describe('RichTextEditor', () => {
     });
   });
 
+  // @covers AC-24.5
   it('pastes Markdown as structure and rich HTML as formatting in the live editor', async () => {
     const onChange = vi.fn();
     render(<RichTextEditor value={null} onChange={onChange} ariaLabel="Task description" />);

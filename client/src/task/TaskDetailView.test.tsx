@@ -282,7 +282,7 @@ describe('TaskDetailView', () => {
     }
   });
 
-  // @covers AC-20.1
+  // @covers AC-20.1, AC-24.3
   it('saves descriptions explicitly, blocks concurrent scalar edits, and cancels without PATCH', async () => {
     const updatedDescription = {
       type: 'doc',
@@ -336,7 +336,40 @@ describe('TaskDetailView', () => {
     expect(screen.getByRole('button', { name: 'Edit task description' })).toBeDisabled();
   });
 
-  // @covers AC-20.5, AC-20.6
+  // @covers AC-24.3
+  it('does not save a description draft on blur and keeps the stored content unchanged', async () => {
+    let storedDescription = task.description;
+    const updateSpy = vi.spyOn(taskApi, 'update').mockImplementation(async (_taskId, patch) => {
+      if ('description' in patch) storedDescription = patch.description;
+      return { data: { ...task, description: storedDescription } } as never;
+    });
+    render(<TaskDetailView task={task} userId={1} />, { wrapper: createWrapper() });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit task description' }));
+    const editor = await screen.findByLabelText('Task description editor');
+    fireEvent.keyDown(editor, { key: 'a', ctrlKey: true });
+    fireEvent.paste(editor, {
+      clipboardData: {
+        types: ['text/plain'],
+        getData: (type: string) => (type === 'text/plain' ? 'Uncommitted release notes.' : ''),
+      },
+    });
+    const cancelButton = screen.getByRole('button', { name: 'Cancel' });
+    fireEvent.focus(editor);
+    fireEvent.blur(editor, { relatedTarget: cancelButton });
+
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(storedDescription).toEqual(task.description);
+    expect(editor).toHaveTextContent('Uncommitted release notes.');
+
+    fireEvent.click(cancelButton);
+    expect(await screen.findByText('Check the release notes.')).toBeInTheDocument();
+    expect(screen.queryByText('Uncommitted release notes.')).not.toBeInTheDocument();
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(storedDescription).toEqual(task.description);
+  });
+
+  // @covers AC-20.5, AC-20.6, AC-24.5
   it('retains the description draft and offers Save retry after a failed PATCH', async () => {
     const updateSpy = vi
       .spyOn(taskApi, 'update')

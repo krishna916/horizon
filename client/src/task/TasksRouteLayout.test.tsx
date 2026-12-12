@@ -304,6 +304,7 @@ describe('TasksRouteLayout', () => {
     return router;
   }
 
+  // @covers AC-26.2
   it('sortModeDefaultsToNewest', async () => {
     renderRouter(createTestRouter('/tasks'));
 

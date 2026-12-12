@@ -452,6 +452,7 @@ describe('TaskWorkspace', () => {
     await waitFor(() => expect(getSectionTaskIds('Active')).toEqual([8, 7]));
   });
 
+  // @covers AC-25.4, AC-26.4
   it('sortDoesNotEndActiveCompletionRetentionOrTriggerRequests', async () => {
     const active = task(1, 'Retained sort task', { createdAt: '2026-10-20T10:00:00Z' });
     listSpy.mockResolvedValue(response([active]) as never);
@@ -483,6 +484,7 @@ describe('TaskWorkspace', () => {
     expect(screen.getByRole('heading', { name: 'Active' }).parentElement).toHaveTextContent('1');
     expect(screen.getByRole('checkbox', { name: 'Reopen TASK-1' })).toBeInTheDocument();
     expect(listSpy).toHaveBeenCalledTimes(listCallsAfterCompletion);
+    expect(completeSpy).toHaveBeenCalledTimes(1);
     expect(reopenSpy).not.toHaveBeenCalled();
     expect(updateSpy).not.toHaveBeenCalled();
     expect(archiveSpy).not.toHaveBeenCalled();
@@ -490,6 +492,7 @@ describe('TaskWorkspace', () => {
     expect(deleteSpy).not.toHaveBeenCalled();
   });
 
+  // @covers AC-25.4, AC-25.5
   it('independently reveals history and archived tasks with stable counts when sections collapse', async () => {
     const today = new Date();
     const tasks = [
@@ -512,6 +515,7 @@ describe('TaskWorkspace', () => {
     listSpy.mockResolvedValue(response(tasks) as never);
     const completeSpy = vi.spyOn(taskApi, 'complete');
     const reopenSpy = vi.spyOn(taskApi, 'reopen');
+    const updateSpy = vi.spyOn(taskApi, 'update');
     const archiveSpy = vi.spyOn(taskApi, 'archive');
     const restoreSpy = vi.spyOn(taskApi, 'restoreArchive');
     const deleteSpy = vi.spyOn(taskApi, 'softDelete');
@@ -557,6 +561,20 @@ describe('TaskWorkspace', () => {
       'true'
     );
 
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Completed section' }));
+    expect(screen.getByRole('button', { name: 'Collapse Completed section' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    expect(
+      screen.getByRole('button', { name: 'Open TASK-3: Completed yesterday' })
+    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('2');
+    expect(screen.getByRole('button', { name: 'Collapse Archived section' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+
     fireEvent.click(screen.getByRole('switch', { name: 'Completed history' }));
     expect(screen.getByRole('heading', { name: 'Completed' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('1');
@@ -566,11 +584,196 @@ describe('TaskWorkspace', () => {
     expect(screen.getByText('Archived completed')).toBeInTheDocument();
     expect(completeSpy).not.toHaveBeenCalled();
     expect(reopenSpy).not.toHaveBeenCalled();
+    expect(updateSpy).not.toHaveBeenCalled();
     expect(archiveSpy).not.toHaveBeenCalled();
     expect(restoreSpy).not.toHaveBeenCalled();
     expect(deleteSpy).not.toHaveBeenCalled();
     expect(listSpy).toHaveBeenCalledTimes(1);
   });
+
+  // @covers AC-25.4
+  it('collapses and expands Archived independently with stable counts and no task mutations', async () => {
+    const today = new Date();
+    const tasks = [
+      task(1, 'Active commitment'),
+      task(2, 'Completed today', { completedAt: today.toISOString() }),
+      task(3, 'Archived task', { archivedAt: today.toISOString() }),
+    ];
+    listSpy.mockResolvedValue(response(tasks) as never);
+    const completeSpy = vi.spyOn(taskApi, 'complete');
+    const reopenSpy = vi.spyOn(taskApi, 'reopen');
+    const updateSpy = vi.spyOn(taskApi, 'update');
+    const archiveSpy = vi.spyOn(taskApi, 'archive');
+    const restoreSpy = vi.spyOn(taskApi, 'restoreArchive');
+    const deleteSpy = vi.spyOn(taskApi, 'softDelete');
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace />, { wrapper: Wrapper });
+    expect(
+      await screen.findByRole('button', { name: 'Open TASK-1: Active commitment' })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('switch', { name: 'Archived tasks' }));
+
+    expect(screen.getByRole('heading', { name: 'Active' }).parentElement).toHaveTextContent('1');
+    expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('1');
+    expect(screen.getByRole('heading', { name: 'Archived' }).parentElement).toHaveTextContent('1');
+    expect(screen.getByRole('button', { name: 'Open TASK-3: Archived task' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse Archived section' }));
+
+    expect(screen.getByRole('button', { name: 'Expand Archived section' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Open TASK-3: Archived task' })
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Archived' }).parentElement).toHaveTextContent('1');
+    expect(screen.getByRole('button', { name: 'Collapse Active section' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: 'Collapse Completed section' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    expect(
+      screen.getByRole('button', { name: 'Open TASK-1: Active commitment' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Open TASK-2: Completed today' })
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Archived section' }));
+
+    expect(screen.getByRole('button', { name: 'Collapse Archived section' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: 'Open TASK-3: Archived task' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Active' }).parentElement).toHaveTextContent('1');
+    expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('1');
+    expect(screen.getByRole('heading', { name: 'Archived' }).parentElement).toHaveTextContent('1');
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(completeSpy).not.toHaveBeenCalled();
+    expect(reopenSpy).not.toHaveBeenCalled();
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(archiveSpy).not.toHaveBeenCalled();
+    expect(restoreSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  // @covers AC-26.1, AC-26.5
+  it.each([
+    ['newest', [3, 2, 4, 1], [13, 12, 11, 14], [23, 22, 21, 24]],
+    ['oldest', [1, 4, 2, 3], [14, 11, 12, 13], [24, 21, 22, 23]],
+    ['due-earliest', [2, 1, 4, 3], [13, 12, 11, 14], [24, 22, 21, 23]],
+    ['due-latest', [4, 2, 1, 3], [12, 11, 13, 14], [22, 21, 24, 23]],
+    ['priority-highest', [2, 1, 4, 3], [13, 12, 11, 14], [23, 22, 21, 24]],
+    ['priority-lowest', [4, 2, 1, 3], [12, 11, 13, 14], [22, 21, 23, 24]],
+  ] as const)(
+    'sorts every section by %s with deterministic ties and missing values',
+    async (mode, activeIds, completedIds, archivedIds) => {
+      const today = new Date();
+      const completedAt = new Date(
+        today.getFullYear(),
+        today.getMonth(),
+        today.getDate(),
+        12
+      ).toISOString();
+      const tasks = [
+        task(1, 'Active old high', {
+          createdAt: '2026-10-20T10:00:00Z',
+          dueDate: '2026-10-20',
+          priority: 'HIGH',
+        }),
+        task(2, 'Active new high', {
+          createdAt: '2026-10-22T10:00:00Z',
+          dueDate: '2026-10-20',
+          priority: 'HIGH',
+        }),
+        task(3, 'Active new missing', {
+          createdAt: '2026-10-22T10:00:00Z',
+          dueDate: null,
+          priority: null,
+        }),
+        task(4, 'Active middle low', {
+          createdAt: '2026-10-21T10:00:00Z',
+          dueDate: '2026-10-25',
+          priority: 'LOW',
+        }),
+        task(11, 'Completed old low', {
+          createdAt: '2026-10-18T10:00:00Z',
+          dueDate: '2026-10-25',
+          priority: 'LOW',
+          completedAt,
+        }),
+        task(12, 'Completed old low tie', {
+          createdAt: '2026-10-18T10:00:00Z',
+          dueDate: '2026-10-25',
+          priority: 'LOW',
+          completedAt,
+        }),
+        task(13, 'Completed new critical', {
+          createdAt: '2026-10-19T10:00:00Z',
+          dueDate: '2026-10-22',
+          priority: 'CRITICAL',
+          completedAt,
+        }),
+        task(14, 'Completed oldest missing', {
+          createdAt: '2026-10-17T10:00:00Z',
+          dueDate: null,
+          priority: null,
+          completedAt,
+        }),
+        task(21, 'Archived old low', {
+          createdAt: '2026-10-21T10:00:00Z',
+          dueDate: '2026-10-23',
+          priority: 'LOW',
+          archivedAt: completedAt,
+        }),
+        task(22, 'Archived old low tie', {
+          createdAt: '2026-10-21T10:00:00Z',
+          dueDate: '2026-10-23',
+          priority: 'LOW',
+          archivedAt: completedAt,
+        }),
+        task(23, 'Archived new high', {
+          createdAt: '2026-10-23T10:00:00Z',
+          dueDate: null,
+          priority: 'HIGH',
+          archivedAt: completedAt,
+        }),
+        task(24, 'Archived oldest missing', {
+          createdAt: '2026-10-20T10:00:00Z',
+          dueDate: '2026-10-22',
+          priority: null,
+          archivedAt: completedAt,
+        }),
+      ];
+      listSpy.mockResolvedValue(response(tasks) as never);
+      const { Wrapper } = createWrapper();
+
+      render(<TaskWorkspace />, { wrapper: Wrapper });
+      await screen.findByRole('button', { name: 'Open TASK-1: Active old high' });
+      fireEvent.click(screen.getByRole('switch', { name: 'Completed history' }));
+      fireEvent.click(screen.getByRole('switch', { name: 'Archived tasks' }));
+      const sort = screen.getByRole('combobox', { name: 'Sort' });
+      if (mode !== 'newest') {
+        fireEvent.change(sort, { target: { value: mode } });
+      }
+      expect(sort).toHaveValue(mode);
+
+      const taskIdsIn = (sectionName: string) => {
+        const section = screen.getByRole('heading', { name: sectionName }).closest('section');
+        return within(section!)
+          .queryAllByRole('button', { name: /^Open TASK-/ })
+          .map((button) => Number(button.getAttribute('aria-label')?.match(/TASK-(\d+)/)?.[1]));
+      };
+      expect(taskIdsIn('Active')).toEqual(activeIds);
+      expect(taskIdsIn('Completed')).toEqual(completedIds);
+      expect(taskIdsIn('Archived')).toEqual(archivedIds);
+    }
+  );
 
   it.each([
     ['empty', []],

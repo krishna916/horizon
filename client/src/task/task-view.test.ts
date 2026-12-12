@@ -189,6 +189,7 @@ describe('classifyTasks', () => {
     expect(sections).toEqual({ active: [], completed: [], archived: [archivedCompleted] });
   });
 
+  // @covers AC-25.5
   it('independentArchivedAndHistorySwitches', () => {
     const historical = summary(1, { completedAt: '2026-10-16T09:00:00Z' });
     const archived = summary(2, { archivedAt: '2026-10-17T10:00:00Z' });
@@ -243,6 +244,7 @@ describe('classifyTasks', () => {
     expect(sections).toEqual({ active: [retained, reopened], completed: [], archived: [] });
   });
 
+  // @covers AC-25.5
   it('kolkataMidnightOffsetBoundary', () => {
     const originalTimeZone = process.env.TZ;
     process.env.TZ = 'Asia/Kolkata';

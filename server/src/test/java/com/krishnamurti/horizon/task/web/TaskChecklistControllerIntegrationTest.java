@@ -169,6 +169,7 @@ class TaskChecklistControllerIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    // @covers AC-22.6
     @Test
     void nonOwnerOrForeignTaskItemReturns404() throws Exception {
         createTask("Checklist owner first task");
@@ -289,6 +290,7 @@ class TaskChecklistControllerIntegrationTest {
         assertThat(positionFor(added)).isEqualTo(2);
     }
 
+    // @covers AC-22.6
     @Test
     void foreignChildInReorderReturns404() throws Exception {
         createTask("Checklist reorder first parent");

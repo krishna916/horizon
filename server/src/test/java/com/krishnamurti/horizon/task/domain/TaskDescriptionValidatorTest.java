@@ -33,6 +33,7 @@ class TaskDescriptionValidatorTest {
                 .isNull();
     }
 
+    // @covers AC-24.5
     @Test
     void structuralEmptyTableAndHorizontalRuleArePreserved() {
         Map<String, Object> emptyTable =
@@ -55,6 +56,7 @@ class TaskDescriptionValidatorTest {
                 .isEqualTo(doc(node("horizontalRule")));
     }
 
+    // @covers AC-24.5
     @Test
     void acceptsAllSupportedTiptapNodesAndMarks() {
         Map<String, Object> linkMark =
@@ -219,6 +221,7 @@ class TaskDescriptionValidatorTest {
         assertDescriptionInvalid(doc(paragraph(text("docs", List.of(unsafeTitle)))));
     }
 
+    // @covers AC-24.5
     @ParameterizedTest(name = "rejects invalid rich-text document: {0}")
     @MethodSource("invalidDocuments")
     void rejectsInvalidRichTextDocuments(String name, Map<String, Object> invalid) {

@@ -194,6 +194,7 @@ describe('RichTextViewer', () => {
     expect(screen.getByRole('status')).toHaveTextContent('This description can’t be displayed.');
   });
 
+  // @covers AC-24.5
   it('does not render an unsafe legacy link or crash on malformed legacy JSON', () => {
     const unsafe = {
       type: 'doc',
