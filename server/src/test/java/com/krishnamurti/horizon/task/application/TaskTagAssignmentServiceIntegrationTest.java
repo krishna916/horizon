@@ -38,6 +38,7 @@ class TaskTagAssignmentServiceIntegrationTest {
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private JdbcTemplate jdbcTemplate;
 
+    // @covers AC-27.6
     @Test
     void foreignTagIdIsNotResolvedAndDoesNotChangeExistingLinks() {
         Long ownerId = createUserId();
@@ -127,6 +128,7 @@ class TaskTagAssignmentServiceIntegrationTest {
                 .isIn(firstSet, secondSet);
     }
 
+    // @covers AC-27.6
     @Test
     void sameResolvedSetIsNoOpAndNewNameCreatesReusableTag() {
         Long ownerId = createUserId();

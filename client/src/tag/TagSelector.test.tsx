@@ -27,6 +27,7 @@ const response = (items: Tag[]) => ({ data: { items } });
 describe('TagSelector', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  // @covers AC-27.6
   it('uses the accessible combobox keyboard flow to select an existing Tag by ID', async () => {
     vi.mocked(tagApi.suggest).mockResolvedValue(response([{ id: 12, name: 'Planning' }]) as never);
     const { onChange } = renderSelector({ createLabel: 'add' });
@@ -63,6 +64,7 @@ describe('TagSelector', () => {
     expect(screen.queryByRole('option', { name: /Add tag/i })).not.toBeInTheDocument();
   });
 
+  // @covers AC-27.6
   it('keeps suggestions scoped by owner in the query key', async () => {
     vi.mocked(tagApi.suggest).mockResolvedValue(response([{ id: 12, name: 'Planning' }]) as never);
     const { queryClient } = renderSelector({ userId: 42 });
