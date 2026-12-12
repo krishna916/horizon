@@ -1,0 +1,329 @@
+import type { Page } from '@playwright/test';
+import { createApi, type NoteDetail } from '../support/api';
+import { expect, test } from '../support/fixtures';
+import { onlyTag, uniqueTagName } from '../support/tag-test-helpers';
+import { requireTask, taskRow, uniqueTitle } from '../support/task-visibility';
+
+type NotesApi = ReturnType<typeof createApi>;
+
+interface RecordedApiRequest {
+  method: string;
+  pathname: string;
+  body?: unknown;
+}
+
+function recordApiRequests(page: Page): RecordedApiRequest[] {
+  const requests: RecordedApiRequest[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (!pathname.startsWith('/api/v1/')) return;
+    const record: RecordedApiRequest = { method: request.method(), pathname };
+    if (record.method === 'POST' && pathname === '/api/v1/notes') {
+      record.body = request.postDataJSON();
+    }
+    requests.push(record);
+  });
+  return requests;
+}
+
+async function requireNote(api: NotesApi, id: number): Promise<NoteDetail> {
+  const result = await api.getNote(id);
+  expect(result.status).toBe(200);
+  if (!result.note) throw new Error(`Note ${id} was not returned`);
+  return result.note;
+}
+
+async function waitForNoteTagNames(
+  page: Page,
+  api: NotesApi,
+  noteId: number,
+  expectedNames: string[]
+): Promise<NoteDetail> {
+  const expected = [...expectedNames].sort();
+  await expect
+    .poll(async () => (await requireNote(api, noteId)).tags.map((tag) => tag.name).sort())
+    .toEqual(expected);
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  return requireNote(api, noteId);
+}
+
+async function addNewNoteTag(page: Page, name: string): Promise<void> {
+  const input = page.getByRole('combobox', { name: 'Add tags' });
+  await input.fill(name);
+  const createOption = page.getByRole('option', { name: `Add tag “${name}”`, exact: true });
+  await expect(createOption).toBeVisible();
+  await createOption.click();
+}
+
+async function addSuggestedNoteTag(page: Page, prefix: string, name: string): Promise<void> {
+  const input = page.getByRole('combobox', { name: 'Add tags' });
+  await input.fill(prefix);
+  const suggestion = page.getByRole('option', { name, exact: true });
+  await expect(suggestion).toBeVisible();
+  await suggestion.click();
+}
+
+test(
+  'creates one Note with a Task tag suggestion and a new staged tag',
+  { tag: ['@AC-72.1', '@AC-72.3', '@AC-72.8'] },
+  async ({ api, page }) => {
+    const taskCreated = await api.createTask({
+      title: uniqueTitle('Task tag suggested in Notes'),
+      tags: [{ name: uniqueTagName() }],
+    });
+    const taskTag = onlyTag(await requireTask(api, taskCreated.id));
+    const newTagName = uniqueTagName();
+    const noteTitle = uniqueTitle('Note with staged shared tags');
+    const requests = recordApiRequests(page);
+
+    await page.goto('/notes/new');
+    await addSuggestedNoteTag(page, taskTag.name, taskTag.name);
+    await addNewNoteTag(page, newTagName);
+
+    const createResponsePromise = page.waitForResponse((response) => {
+      return (
+        new URL(response.url()).pathname === '/api/v1/notes' &&
+        response.request().method() === 'POST'
+      );
+    });
+    await page.getByRole('textbox', { name: 'Note title' }).fill(noteTitle);
+    const createResponse = await createResponsePromise;
+    expect(createResponse.status()).toBe(201);
+    await expect(page).toHaveURL(/\/notes\/\d+$/);
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+
+    const createRequests = requests.filter(
+      (request) => request.method === 'POST' && request.pathname === '/api/v1/notes'
+    );
+    expect(createRequests).toHaveLength(1);
+    expect(createRequests[0]?.body).toMatchObject({
+      title: noteTitle,
+      tags: expect.arrayContaining([{ id: taskTag.id }, { name: newTagName }]),
+    });
+
+    const noteId = Number(new URL(page.url()).pathname.split('/').at(-1));
+    expect(noteId).toBeGreaterThan(0);
+    await page.reload();
+    const persisted = await requireNote(api, noteId);
+    expect(persisted.tags.map((tag) => tag.name).sort()).toEqual([taskTag.name, newTagName].sort());
+    const createdTag = persisted.tags.find((tag) => tag.name === newTagName);
+    if (!createdTag) throw new Error('Expected the Note to retain its newly staged Tag');
+    expect(persisted.tags.map((tag) => tag.id).sort((left, right) => left - right)).toEqual(
+      [taskTag.id, createdTag.id].sort((left, right) => left - right)
+    );
+    expect(persisted.tags.find((tag) => tag.id === taskTag.id)).toEqual(taskTag);
+    await expect(page.getByRole('button', { name: `Remove tag ${taskTag.name}` })).toBeVisible();
+    await expect(page.getByRole('button', { name: `Remove tag ${newTagName}` })).toBeVisible();
+
+    const notes = await api.listNotes({ size: 100 });
+    expect(notes.items.map((note) => note.id)).toEqual([noteId]);
+    expect(notes.counts).toEqual({ active: 1, archived: 0 });
+    expect(await api.suggestTags(taskTag.name)).toEqual([taskTag]);
+    expect(await api.suggestTags(newTagName)).toEqual([createdTag]);
+  }
+);
+
+test(
+  'suggests a Note-created tag in the Task detail editor and reuses its identity',
+  { tag: ['@AC-72.1', '@AC-72.8'] },
+  async ({ api, page }) => {
+    const noteTagName = uniqueTagName();
+    const noteTitle = uniqueTitle('Note tag suggested in Tasks');
+
+    await page.goto('/notes/new');
+    await addNewNoteTag(page, noteTagName);
+    const createResponsePromise = page.waitForResponse((response) => {
+      return (
+        new URL(response.url()).pathname === '/api/v1/notes' &&
+        response.request().method() === 'POST'
+      );
+    });
+    await page.getByRole('textbox', { name: 'Note title' }).fill(noteTitle);
+    expect((await createResponsePromise).status()).toBe(201);
+    await expect(page).toHaveURL(/\/notes\/\d+$/);
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+    const noteId = Number(new URL(page.url()).pathname.split('/').at(-1));
+    const noteTag = (await requireNote(api, noteId)).tags[0];
+    if (!noteTag) throw new Error('Expected the Note editor to save its Tag');
+    expect(noteTag.name).toBe(noteTagName);
+
+    const taskCreated = await api.createTask({ title: uniqueTitle('Task reusing Note tag') });
+    await page.reload();
+    await page.goto('/tasks');
+    const taskOpener = taskRow(page, 'Active', taskCreated);
+    await expect(taskOpener).toBeVisible();
+    await taskOpener.click();
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${taskCreated.id}$`));
+    const detail = page.getByTestId('task-detail-pane');
+    await detail.getByRole('button', { name: 'Edit tags' }).click();
+    const taskTagInput = detail.getByRole('combobox', { name: 'Add tags' });
+    await taskTagInput.fill(noteTagName);
+    const suggestion = detail.getByRole('option', { name: noteTagName, exact: true });
+    await expect(suggestion).toBeVisible();
+    await suggestion.click();
+    await detail.getByRole('button', { name: 'Save tags' }).click();
+    await expect(detail.getByRole('button', { name: 'Edit tags' })).toBeVisible();
+
+    await expect
+      .poll(async () => (await requireTask(api, taskCreated.id)).tags.map((tag) => tag.id))
+      .toEqual([noteTag.id]);
+    expect((await requireTask(api, taskCreated.id)).tags).toEqual([noteTag]);
+    await page.reload();
+    await expect(detail.getByText(noteTagName, { exact: true })).toBeVisible();
+    expect((await requireTask(api, taskCreated.id)).tags).toEqual([noteTag]);
+  }
+);
+
+test(
+  'keeps tag-only drafts local, preserves them on Stay, and discards them on leave',
+  { tag: ['@AC-72.2'] },
+  async ({ api, page }) => {
+    const sourceTask = await api.createTask({
+      title: uniqueTitle('Existing tag for a Note draft'),
+      tags: [{ name: uniqueTagName() }],
+    });
+    const sourceTag = onlyTag(await requireTask(api, sourceTask.id));
+    const stagedTagName = uniqueTagName();
+    const requests = recordApiRequests(page);
+
+    await page.goto('/notes/new');
+    await expect(page.getByRole('combobox', { name: 'Add tags' })).toBeVisible();
+    const tagInteractionStart = requests.length;
+    await addSuggestedNoteTag(page, sourceTag.name, sourceTag.name);
+    await addNewNoteTag(page, stagedTagName);
+    await page.getByRole('button', { name: `Remove tag ${sourceTag.name}`, exact: true }).click();
+
+    const tagRequests = requests.slice(tagInteractionStart);
+    expect(tagRequests.length).toBeGreaterThan(0);
+    expect(
+      tagRequests.every(
+        (request) => request.method === 'GET' && request.pathname === '/api/v1/tags/suggestions'
+      )
+    ).toBe(true);
+
+    await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
+    await expect(page.getByRole('dialog')).toContainText('Tags');
+    const beforeStay = requests.length;
+    await page.getByRole('button', { name: 'Stay', exact: true }).click();
+    await expect(page.getByRole('button', { name: `Remove tag ${stagedTagName}` })).toBeVisible();
+    await expect(page.getByRole('button', { name: `Remove tag ${sourceTag.name}` })).toHaveCount(0);
+    expect(requests).toHaveLength(beforeStay);
+
+    await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
+    await expect(page.getByRole('dialog')).toContainText('Leave without adding these Tags?');
+    await page.getByRole('button', { name: 'Discard Tags and Leave', exact: true }).click();
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    expect(
+      requests.filter((request) => ['POST', 'PATCH', 'DELETE'].includes(request.method))
+    ).toEqual([]);
+
+    const notes = await api.listNotes();
+    expect(notes.items).toEqual([]);
+    expect(notes.counts).toEqual({ active: 0, archived: 0 });
+    expect(await api.suggestTags(stagedTagName)).toEqual([]);
+  }
+);
+
+test(
+  'adds and removes persisted Note tags through the editor and reuses the unassigned Tag',
+  { tag: ['@AC-72.4'] },
+  async ({ api, page }) => {
+    const tagName = uniqueTagName();
+    const firstCreated = await api.createNote({ title: uniqueTitle('Note for tag editing') });
+    const firstBefore = await requireNote(api, firstCreated.id);
+    await page.goto(`/notes/${firstCreated.id}`);
+
+    await addNewNoteTag(page, tagName);
+    const afterAdd = await waitForNoteTagNames(page, api, firstCreated.id, [tagName]);
+    expect(afterAdd.version).toBe(firstBefore.version + 1);
+    const originalTag = afterAdd.tags[0];
+    if (!originalTag) throw new Error('Expected the editor to persist the new Tag');
+
+    await page.reload();
+    await expect(page.getByRole('button', { name: `Remove tag ${tagName}` })).toBeVisible();
+    const afterAddReload = await requireNote(api, firstCreated.id);
+    expect(afterAddReload.tags).toEqual([originalTag]);
+    expect(afterAddReload.version).toBe(afterAdd.version);
+
+    await page.getByRole('button', { name: `Remove tag ${tagName}`, exact: true }).click();
+    const afterRemove = await waitForNoteTagNames(page, api, firstCreated.id, []);
+    expect(afterRemove.version).toBe(afterAdd.version + 1);
+    await page.reload();
+    await expect(page.getByRole('button', { name: `Remove tag ${tagName}` })).toHaveCount(0);
+    expect((await requireNote(api, firstCreated.id)).tags).toEqual([]);
+    expect(await api.suggestTags(tagName)).toEqual([originalTag]);
+
+    const secondCreated = await api.createNote({ title: uniqueTitle('Note reusing removed Tag') });
+    const secondBefore = await requireNote(api, secondCreated.id);
+    await page.goto(`/notes/${secondCreated.id}`);
+    await addSuggestedNoteTag(page, tagName, tagName);
+    const reused = await waitForNoteTagNames(page, api, secondCreated.id, [tagName]);
+    expect(reused.version).toBe(secondBefore.version + 1);
+    expect(reused.tags).toEqual([originalTag]);
+    await page.reload();
+    expect((await requireNote(api, secondCreated.id)).tags).toEqual([originalTag]);
+    await expect(page.getByRole('button', { name: `Remove tag ${tagName}` })).toBeVisible();
+  }
+);
+
+test(
+  'shows the sorted Note tag set in the editor, Card, and List after replacing one tag',
+  { tag: ['@AC-72.5'] },
+  async ({ api, page }) => {
+    const stem = uniqueTagName();
+    const alpha = `${stem}-alpha`;
+    const bravo = `${stem}-bravo`;
+    const charlie = `${stem}-charlie`;
+    const delta = `${stem}-delta`;
+    const title = uniqueTitle('Note with multiple Tags');
+    const created = await api.createNote({ title });
+    let note = await requireNote(api, created.id);
+    await page.goto(`/notes/${created.id}`);
+
+    for (const name of [alpha, bravo, charlie]) {
+      const previousVersion = note.version;
+      await addNewNoteTag(page, name);
+      note = await waitForNoteTagNames(page, api, created.id, [
+        ...note.tags.map((tag) => tag.name),
+        name,
+      ]);
+      expect(note.version).toBe(previousVersion + 1);
+    }
+
+    await page.getByRole('button', { name: `Remove tag ${bravo}`, exact: true }).click();
+    note = await waitForNoteTagNames(page, api, created.id, [alpha, charlie]);
+    expect(note.version).toBe(created.version + 4);
+    await addNewNoteTag(page, delta);
+    note = await waitForNoteTagNames(page, api, created.id, [alpha, charlie, delta]);
+    expect(note.version).toBe(created.version + 5);
+
+    await page.reload();
+    const expectedNames = [alpha, charlie, delta].sort();
+    expect((await requireNote(api, created.id)).tags.map((tag) => tag.name)).toEqual(expectedNames);
+    for (const name of expectedNames) {
+      await expect(
+        page.getByRole('button', { name: `Remove tag ${name}`, exact: true })
+      ).toBeVisible();
+    }
+
+    await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
+    await expect(page.getByRole('list', { name: 'Notes cards' })).toBeVisible();
+    const card = page.locator('article[data-note-row]').filter({ hasText: title });
+    const cardTagGroup = card.locator('[aria-label="Note Tags"]');
+    const cardTags = (await cardTagGroup.locator(':scope > span').allTextContents()).map((text) =>
+      text.trim()
+    );
+    expect(cardTags).toEqual([expectedNames[0], expectedNames[1], '+1']);
+
+    await page.getByRole('button', { name: 'List', exact: true }).click();
+    const notesList = page.getByRole('list', { name: 'Notes list' });
+    await expect(notesList).toBeVisible();
+    const row = notesList.getByRole('listitem').filter({ hasText: title });
+    const rowTagGroup = row.locator('[aria-label="Note Tags"]');
+    const rowTags = (await rowTagGroup.locator(':scope > span').allTextContents()).map((text) =>
+      text.trim()
+    );
+    expect(rowTags).toEqual(expectedNames);
+    expect(rowTags).not.toContain(bravo);
+  }
+);
