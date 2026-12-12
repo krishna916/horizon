@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import type { TaskDetail, TaskSummary } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { openTaskCreateForm } from '../support/task-create';
 
 type TaskApi = ReturnType<typeof import('../support/api').createApi>;
 
@@ -16,16 +17,10 @@ function taskOpenerName(task: TaskSummary): string {
   return `Open ${task.key}: ${task.title}`;
 }
 
-async function openCreateForm(page: Page): Promise<void> {
-  await page.goto('/tasks');
-  await page.getByRole('button', { name: 'Add a task to Active…' }).click();
-  await expect(page).toHaveURL(/\/tasks\?create=true$/);
-}
-
 async function createTitleOnly(page: Page, title: string): Promise<void> {
-  await openCreateForm(page);
-  await page.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
-  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const createForm = await openTaskCreateForm(page);
+  await createForm.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
+  await createForm.getByRole('button', { name: 'Create', exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\?task=\d+$/);
 }
 
@@ -99,12 +94,12 @@ test.describe('AC-18.3 optional task fields', { tag: ['@AC-18.3'] }, () => {
     const title = uniqueTitle('Optional fields task');
     const descriptionText = `Saved task description ${randomUUID()}`;
 
-    await openCreateForm(page);
-    await page.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
-    await page.getByLabel('Priority (optional)').selectOption('HIGH');
-    await page.getByLabel('Due date (optional)').fill(dueDate);
-    await page.getByLabel('Description (optional) editor').fill(descriptionText);
-    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    const createForm = await openTaskCreateForm(page);
+    await createForm.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
+    await createForm.getByLabel('Priority (optional)').selectOption('HIGH');
+    await createForm.getByLabel('Due date (optional)').fill(dueDate);
+    await createForm.getByLabel('Description (optional) editor').fill(descriptionText);
+    await createForm.getByRole('button', { name: 'Create', exact: true }).click();
     await expect(page).toHaveURL(/\/tasks\?task=\d+$/);
 
     const listedTask = await taskForTitle(api, title);

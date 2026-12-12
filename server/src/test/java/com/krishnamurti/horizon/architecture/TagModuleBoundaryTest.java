@@ -35,7 +35,7 @@ class TagModuleBoundaryTest {
                             + "\\s*\\.\\s*(?:domain|infrastructure)\\s*\\.\\s*[\\w$]+"
                             + "(?:\\s*\\.\\s*[\\w$]+)*)\\b");
 
-    // @covers AC-57.6
+    // @covers AC-57.6, AC-27.5
     @Test
     void tagModuleUsesOnlyItsPublicApiAcrossModuleBoundaries() throws IOException {
         assertTrue(

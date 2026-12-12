@@ -1,49 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import type { Browser, BrowserContext } from '@playwright/test';
-import { createApi, type TaskDetail } from '../support/api';
+import { createApi, type TaskTag } from '../support/api';
 import { expect, test } from '../support/fixtures';
-import { registerUser } from '../support/users';
-
-type TaskApi = ReturnType<typeof createApi>;
-type TaskTag = { id: number; name: string };
-
-function uniqueTagName(): string {
-  return `Horizon-${randomUUID().slice(0, 8)}`;
-}
-
-function uniqueTaskTitle(label: string): string {
-  return `${label} ${randomUUID()}`;
-}
-
-function onlyTag(task: TaskDetail): TaskTag {
-  expect(task.tags).toHaveLength(1);
-  const tag = task.tags[0];
-  if (!tag) throw new Error(`Task ${task.id} did not return its tag`);
-  return tag;
-}
-
-async function requireTask(api: TaskApi, id: number): Promise<TaskDetail> {
-  const result = await api.getTask(id);
-  expect(result.status).toBe(200);
-  if (!result.task) throw new Error(`Task ${id} was not returned`);
-  return result.task;
-}
-
-async function createOtherOwnerContext(
-  browser: Browser,
-  baseURL: string | undefined
-): Promise<BrowserContext> {
-  if (!baseURL) throw new Error('The real e2e baseURL is required to register another owner');
-
-  const context = await browser.newContext({ baseURL });
-  try {
-    await registerUser(context.request);
-    return context;
-  } catch (error) {
-    await context.close();
-    throw error;
-  }
-}
+import { createOtherOwnerContext, onlyTag, uniqueTagName } from '../support/tag-test-helpers';
+import { requireTask, uniqueTitle } from '../support/task-visibility';
 
 function caseVariant(name: string, mask: number): string {
   let letterIndex = 0;
@@ -72,7 +30,7 @@ test(
 
     for (const [index, variant] of variants.entries()) {
       const created = await api.createTask({
-        title: uniqueTaskTitle(`Tag case variant ${index}`),
+        title: uniqueTitle(`Tag case variant ${index}`),
         tags: [{ name: variant }],
       });
       tasks.push(await requireTask(api, created.id));
@@ -96,7 +54,7 @@ test(
   async ({ api, browser, baseURL }) => {
     const name = uniqueTagName();
     const ownerTask = await api.createTask({
-      title: uniqueTaskTitle('First owner shared tag'),
+      title: uniqueTitle('First owner shared tag'),
       tags: [{ name }],
     });
     const ownerTag = onlyTag(await requireTask(api, ownerTask.id));
@@ -105,7 +63,7 @@ test(
     try {
       const otherApi = createApi(otherContext.request);
       const otherTask = await otherApi.createTask({
-        title: uniqueTaskTitle('Second owner shared tag'),
+        title: uniqueTitle('Second owner shared tag'),
         tags: [{ name }],
       });
       const otherTag = onlyTag(await requireTask(otherApi, otherTask.id));
@@ -127,7 +85,7 @@ test(
     expect(await api.suggestTags(name)).toEqual([]);
 
     const created = await api.createTask({
-      title: uniqueTaskTitle('Tag suggestion creation'),
+      title: uniqueTitle('Tag suggestion creation'),
       tags: [{ name }],
     });
     const tag = onlyTag(await requireTask(api, created.id));
@@ -142,7 +100,7 @@ test(
   async ({ api }) => {
     const name = uniqueTagName();
     const firstTask = await api.createTask({
-      title: uniqueTaskTitle('Unreferenced tag task'),
+      title: uniqueTitle('Unreferenced tag task'),
       tags: [{ name }],
     });
     const originalTag = onlyTag(await requireTask(api, firstTask.id));
@@ -153,7 +111,7 @@ test(
     expect(await api.suggestTags(name)).toEqual([originalTag]);
 
     const secondTask = await api.createTask({
-      title: uniqueTaskTitle('Reused unreferenced tag task'),
+      title: uniqueTitle('Reused unreferenced tag task'),
       tags: [{ name }],
     });
     expect(onlyTag(await requireTask(api, secondTask.id))).toEqual(originalTag);
@@ -167,7 +125,7 @@ test(
   async ({ api, browser, baseURL }) => {
     const prefix = uniqueTagName();
     const ownerTask = await api.createTask({
-      title: uniqueTaskTitle('Private suggestion tag'),
+      title: uniqueTitle('Private suggestion tag'),
       tags: [{ name: `${prefix}-private` }],
     });
     const ownerTag = onlyTag(await requireTask(api, ownerTask.id));
@@ -203,7 +161,7 @@ test(
     const createdTasks = await Promise.all(
       variants.map((variant, index) =>
         api.createTask({
-          title: uniqueTaskTitle(`Concurrent tag task ${index}`),
+          title: uniqueTitle(`Concurrent tag task ${index}`),
           tags: [{ name: variant }],
         })
       )
@@ -226,7 +184,7 @@ test(
   async ({ api, browser, baseURL, request }) => {
     const name = uniqueTagName();
     const task = await api.createTask({
-      title: uniqueTaskTitle('Authenticated tag suggestions'),
+      title: uniqueTitle('Authenticated tag suggestions'),
       tags: [{ name }],
     });
     const tag = onlyTag(await requireTask(api, task.id));
