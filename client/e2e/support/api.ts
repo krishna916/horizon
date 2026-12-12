@@ -138,6 +138,7 @@ export interface CreateNoteInput {
 export interface UpdateNoteInput {
   title?: string | null;
   content?: unknown;
+  tags?: TaskTagInput[];
   expectedVersion: number;
 }
 
@@ -164,8 +165,16 @@ export function createApi(request: APIRequestContext) {
     request.post(`/api/v1/notes/${id}/archive`, {
       headers: { 'X-Expected-Version': String(expectedVersion) },
     });
+  const restoreArchivedNote = (id: number, expectedVersion: number): Promise<APIResponse> =>
+    request.post(`/api/v1/notes/${id}/restore`, {
+      headers: { 'X-Expected-Version': String(expectedVersion) },
+    });
   const deleteNote = (id: number, expectedVersion: number): Promise<APIResponse> =>
     request.delete(`/api/v1/notes/${id}`, {
+      headers: { 'X-Expected-Version': String(expectedVersion) },
+    });
+  const restoreDeletedNote = (id: number, expectedVersion: number): Promise<APIResponse> =>
+    request.post(`/api/v1/notes/${id}/restore-deleted`, {
       headers: { 'X-Expected-Version': String(expectedVersion) },
     });
   const listNotesRaw = (params: NoteListRawParams): Promise<APIResponse> =>
@@ -315,8 +324,11 @@ export function createApi(request: APIRequestContext) {
 
     createNoteRaw,
 
-    async createNote(input: CreateNoteInput): Promise<CreatedNote> {
-      const response = await createNoteRaw(input);
+    async createNote(
+      input: CreateNoteInput,
+      idempotencyKey: string = randomUUID()
+    ): Promise<CreatedNote> {
+      const response = await createNoteRaw(input, idempotencyKey);
       if (response.status() !== 201) {
         throw new Error(`Creating Note failed: HTTP ${response.status()} ${await response.text()}`);
       }
@@ -360,6 +372,8 @@ export function createApi(request: APIRequestContext) {
 
     listNotesRaw,
     archiveNote,
+    restoreArchivedNote,
     deleteNote,
+    restoreDeletedNote,
   };
 }

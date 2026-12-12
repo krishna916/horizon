@@ -232,86 +232,96 @@ async function installApi(page: Page) {
   };
 }
 
-test('archives from a Card and restores the same Note with persistent Undo', async ({ page }) => {
-  const api = await installApi(page);
-  await page.goto('/notes');
-  await expect(page.getByRole('button', { name: 'Active 1' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Archived 1' })).toBeVisible();
+test(
+  'archives from a Card and restores the same Note with persistent Undo',
+  { tag: ['@AC-73.5'] },
+  async ({ page }) => {
+    const api = await installApi(page);
+    await page.goto('/notes');
+    await expect(page.getByRole('button', { name: 'Active 1' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Archived 1' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'More actions for Lifecycle active note' }).click();
-  await page.getByRole('menuitem', { name: 'Archive' }).click();
-  await expect(page.getByRole('status')).toContainText('Note 1 archived');
-  await expect(page.getByRole('button', { name: 'Active 0' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Archived 2' })).toBeVisible();
-  expect(api.mutations).toEqual([
-    { method: 'POST', path: '/api/v1/notes/1/archive', expectedVersion: '4' },
-  ]);
+    await page.getByRole('button', { name: 'More actions for Lifecycle active note' }).click();
+    await page.getByRole('menuitem', { name: 'Archive' }).click();
+    await expect(page.getByRole('status')).toContainText('Note 1 archived');
+    await expect(page.getByRole('button', { name: 'Active 0' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Archived 2' })).toBeVisible();
+    expect(api.mutations).toEqual([
+      { method: 'POST', path: '/api/v1/notes/1/archive', expectedVersion: '4' },
+    ]);
 
-  await page.getByRole('button', { name: 'Undo Note 1 archive' }).click();
-  await expect(page.getByRole('button', { name: 'Active 1' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Lifecycle active note' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Note updates' })).toHaveCount(0);
-});
+    await page.getByRole('button', { name: 'Undo Note 1 archive' }).click();
+    await expect(page.getByRole('button', { name: 'Active 1' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Lifecycle active note' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Note updates' })).toHaveCount(0);
+  }
+);
 
-test('updates the editor lifecycle controls when archive Undo restores the Note', async ({
-  page,
-}) => {
-  const api = await installApi(page);
-  await page.goto('/notes/1');
-  await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeVisible();
+test(
+  'updates the editor lifecycle controls when archive Undo restores the Note',
+  { tag: ['@AC-73.5'] },
+  async ({ page }) => {
+    const api = await installApi(page);
+    await page.goto('/notes/1');
+    await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Archive', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
-  await page.getByRole('button', { name: 'Undo Note 1 archive' }).click();
+    await page.getByRole('button', { name: 'Archive', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
+    await page.getByRole('button', { name: 'Undo Note 1 archive' }).click();
 
-  await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Restore from Archive' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Restore from Archive' })).toHaveCount(0);
 
-  await page.getByRole('textbox', { name: 'Note title' }).fill('Lifecycle note edited after Undo');
-  await expect
-    .poll(() => api.mutations.at(-1))
-    .toEqual({
-      method: 'PATCH',
-      path: '/api/v1/notes/1',
-      expectedVersion: '6',
-    });
+    await page
+      .getByRole('textbox', { name: 'Note title' })
+      .fill('Lifecycle note edited after Undo');
+    await expect
+      .poll(() => api.mutations.at(-1))
+      .toEqual({
+        method: 'PATCH',
+        path: '/api/v1/notes/1',
+        expectedVersion: '6',
+      });
 
-  await page
-    .getByRole('button', { name: 'More actions for Lifecycle note edited after Undo' })
-    .click();
-  await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
-  await expect(page).toHaveURL(/\/notes$/);
-  expect(api.mutations).toEqual([
-    { method: 'POST', path: '/api/v1/notes/1/archive', expectedVersion: '4' },
-    { method: 'POST', path: '/api/v1/notes/1/restore', expectedVersion: '5' },
-    { method: 'PATCH', path: '/api/v1/notes/1', expectedVersion: '6' },
-    { method: 'DELETE', path: '/api/v1/notes/1', expectedVersion: '7' },
-  ]);
-});
+    await page
+      .getByRole('button', { name: 'More actions for Lifecycle note edited after Undo' })
+      .click();
+    await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
+    await expect(page).toHaveURL(/\/notes$/);
+    expect(api.mutations).toEqual([
+      { method: 'POST', path: '/api/v1/notes/1/archive', expectedVersion: '4' },
+      { method: 'POST', path: '/api/v1/notes/1/restore', expectedVersion: '5' },
+      { method: 'PATCH', path: '/api/v1/notes/1', expectedVersion: '6' },
+      { method: 'DELETE', path: '/api/v1/notes/1', expectedVersion: '7' },
+    ]);
+  }
+);
 
-test('keeps editor autosave held after an uncertain Delete until the receipt retry completes', async ({
-  page,
-}) => {
-  const api = await installApi(page);
-  api.failNextDelete();
-  await page.goto('/notes/1');
-  await page.getByRole('button', { name: 'More actions for Lifecycle active note' }).click();
-  await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
+test(
+  'keeps editor autosave held after an uncertain Delete until the receipt retry completes',
+  { tag: ['@AC-73.5'] },
+  async ({ page }) => {
+    const api = await installApi(page);
+    api.failNextDelete();
+    await page.goto('/notes/1');
+    await page.getByRole('button', { name: 'More actions for Lifecycle active note' }).click();
+    await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
 
-  await expect(page.getByRole('button', { name: 'Retry delete for Note 1' })).toBeVisible();
-  await expect(page.getByRole('textbox', { name: 'Note title' })).toBeDisabled();
-  await page.getByRole('button', { name: 'Retry delete for Note 1' }).click();
-  await expect(page).toHaveURL(/\/notes$/);
-  await expect
-    .poll(() => page.evaluate(() => document.activeElement?.textContent ?? ''))
-    .toContain('Active');
-  expect(api.mutations.filter((mutation) => mutation.method === 'DELETE')).toEqual([
-    { method: 'DELETE', path: '/api/v1/notes/1', expectedVersion: '4' },
-    { method: 'DELETE', path: '/api/v1/notes/1', expectedVersion: '4' },
-  ]);
-});
+    await expect(page.getByRole('button', { name: 'Retry delete for Note 1' })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Note title' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Retry delete for Note 1' }).click();
+    await expect(page).toHaveURL(/\/notes$/);
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.textContent ?? ''))
+      .toContain('Active');
+    expect(api.mutations.filter((mutation) => mutation.method === 'DELETE')).toEqual([
+      { method: 'DELETE', path: '/api/v1/notes/1', expectedVersion: '4' },
+      { method: 'DELETE', path: '/api/v1/notes/1', expectedVersion: '4' },
+    ]);
+  }
+);
 
 test('recovers an uncertain editor Delete after a 409 using a readable Note and preserves its draft', async ({
   page,
@@ -344,40 +354,44 @@ test('recovers an uncertain editor Delete after a 409 using a readable Note and 
   ]);
 });
 
-test('keeps autosave paused when reconciliation GET fails and offers a status-only recheck', async ({
-  page,
-}) => {
-  const api = await installApi(page);
-  api.failNextDelete();
-  api.conflictNextDelete();
-  await page.goto('/notes/1');
-  await page.getByRole('button', { name: 'More actions for Lifecycle active note' }).click();
-  await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
-  api.failNextNoteGet();
-  await page.getByRole('button', { name: 'Retry delete for Note 1' }).click();
+test(
+  'keeps autosave paused when reconciliation GET fails and offers a status-only recheck',
+  { tag: ['@AC-73.5'] },
+  async ({ page }) => {
+    const api = await installApi(page);
+    api.failNextDelete();
+    api.conflictNextDelete();
+    await page.goto('/notes/1');
+    await page.getByRole('button', { name: 'More actions for Lifecycle active note' }).click();
+    await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
+    api.failNextNoteGet();
+    await page.getByRole('button', { name: 'Retry delete for Note 1' }).click();
 
-  const pausedMessage = page.getByRole('alert').filter({ hasText: 'Editing remains paused' });
-  await expect(pausedMessage).toBeVisible();
-  const title = page.getByRole('textbox', { name: 'Note title' });
-  await expect(title).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Check note status' })).toBeVisible();
-  expect(api.mutations.filter((mutation) => mutation.method === 'PATCH')).toHaveLength(0);
-  expect(api.mutations.filter((mutation) => mutation.method === 'DELETE')).toHaveLength(2);
+    const pausedMessage = page.getByRole('alert').filter({ hasText: 'Editing remains paused' });
+    await expect(pausedMessage).toBeVisible();
+    const title = page.getByRole('textbox', { name: 'Note title' });
+    await expect(title).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Check note status' })).toBeVisible();
+    expect(api.mutations.filter((mutation) => mutation.method === 'PATCH')).toHaveLength(0);
+    expect(api.mutations.filter((mutation) => mutation.method === 'DELETE')).toHaveLength(2);
 
-  await page.getByRole('button', { name: 'Back to Notes' }).click();
-  const cardActions = page.getByRole('button', { name: 'More actions for Lifecycle active note' });
-  await expect(cardActions).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Check note status' })).toBeVisible();
-  await page.getByRole('button', { name: 'Check note status' }).click();
-  await expect(cardActions).toBeEnabled();
-  const noteLink = page.getByRole('link', { name: 'Lifecycle active note' });
-  await expect(noteLink).toBeVisible();
-  await noteLink.click();
-  await expect(page.getByRole('textbox', { name: 'Note title' })).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Check note status' })).toHaveCount(0);
-  expect(api.mutations.filter((mutation) => mutation.method === 'DELETE')).toHaveLength(2);
-});
+    await page.getByRole('button', { name: 'Back to Notes' }).click();
+    const cardActions = page.getByRole('button', {
+      name: 'More actions for Lifecycle active note',
+    });
+    await expect(cardActions).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Check note status' })).toBeVisible();
+    await page.getByRole('button', { name: 'Check note status' }).click();
+    await expect(cardActions).toBeEnabled();
+    const noteLink = page.getByRole('link', { name: 'Lifecycle active note' });
+    await expect(noteLink).toBeVisible();
+    await noteLink.click();
+    await expect(page.getByRole('textbox', { name: 'Note title' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Check note status' })).toHaveCount(0);
+    expect(api.mutations.filter((mutation) => mutation.method === 'DELETE')).toHaveLength(2);
+  }
+);
 
 test('keeps an exact-version editor receipt retry available after dismissing uncertain Delete notice', async ({
   page,
@@ -469,42 +483,46 @@ test('keeps a timed-out delete unconfirmed and retries at the original version',
   ]);
 });
 
-test('surfaces version conflicts for review without rebasing the lifecycle request', async ({
-  page,
-}) => {
-  const api = await installApi(page);
-  api.conflictNextArchive();
-  await page.goto('/notes');
-  await page.getByRole('button', { name: 'More actions for Lifecycle active note' }).click();
-  await page.getByRole('menuitem', { name: 'Archive' }).click();
+test(
+  'surfaces version conflicts for review without rebasing the lifecycle request',
+  { tag: ['@AC-73.5'] },
+  async ({ page }) => {
+    const api = await installApi(page);
+    api.conflictNextArchive();
+    await page.goto('/notes');
+    await page.getByRole('button', { name: 'More actions for Lifecycle active note' }).click();
+    await page.getByRole('menuitem', { name: 'Archive' }).click();
 
-  await expect(page.getByRole('alert')).toContainText('This note changed elsewhere');
-  expect(api.mutations).toEqual([
-    { method: 'POST', path: '/api/v1/notes/1/archive', expectedVersion: '4' },
-  ]);
-  await expect(page.getByRole('heading', { name: 'Lifecycle active note' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Note updates' })).toHaveCount(0);
-});
+    await expect(page.getByRole('alert')).toContainText('This note changed elsewhere');
+    expect(api.mutations).toEqual([
+      { method: 'POST', path: '/api/v1/notes/1/archive', expectedVersion: '4' },
+    ]);
+    await expect(page.getByRole('heading', { name: 'Lifecycle active note' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Note updates' })).toHaveCount(0);
+  }
+);
 
-test('a DELETE 409 stays a visible conflict and never becomes an unconfirmed-delete notice', async ({
-  page,
-}) => {
-  const api = await installApi(page);
-  api.conflictNextDelete();
-  await page.goto('/notes');
-  await page.getByRole('button', { name: 'More actions for Lifecycle active note' }).click();
-  await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
-  const dialog = page.getByRole('alertdialog', { name: 'Move Lifecycle active note to Trash?' });
-  await dialog.getByRole('button', { name: 'Move to Trash' }).click();
+test(
+  'a DELETE 409 stays a visible conflict and never becomes an unconfirmed-delete notice',
+  { tag: ['@AC-73.5'] },
+  async ({ page }) => {
+    const api = await installApi(page);
+    api.conflictNextDelete();
+    await page.goto('/notes');
+    await page.getByRole('button', { name: 'More actions for Lifecycle active note' }).click();
+    await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+    const dialog = page.getByRole('alertdialog', { name: 'Move Lifecycle active note to Trash?' });
+    await dialog.getByRole('button', { name: 'Move to Trash' }).click();
 
-  await expect(dialog).toContainText('changed elsewhere');
-  await expect(page.getByRole('region', { name: 'Note updates' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Undo Note 1 delete' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Retry delete for Note 1' })).toHaveCount(0);
-  expect(api.mutations).toEqual([
-    { method: 'DELETE', path: '/api/v1/notes/1', expectedVersion: '4' },
-  ]);
-});
+    await expect(dialog).toContainText('changed elsewhere');
+    await expect(page.getByRole('region', { name: 'Note updates' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Undo Note 1 delete' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Retry delete for Note 1' })).toHaveCount(0);
+    expect(api.mutations).toEqual([
+      { method: 'DELETE', path: '/api/v1/notes/1', expectedVersion: '4' },
+    ]);
+  }
+);
 
 test('Load latest conflict recovery updates archived metadata without remounting the editor', async ({
   page,
@@ -554,18 +572,22 @@ test('waits for delayed editor autosave and uses the acknowledged version to Arc
   await expect(title).toHaveValue('Updated before archive');
 });
 
-test('does not dispatch Archive when the editor save fails', async ({ page }) => {
-  const api = await installApi(page);
-  api.failNextUpdate();
-  await page.goto('/notes/1');
-  const title = page.getByRole('textbox', { name: 'Note title' });
-  await title.fill('Unsaved title stays in the editor');
-  await page.getByRole('button', { name: 'Archive' }).click();
+test(
+  'does not dispatch Archive when the editor save fails',
+  { tag: ['@AC-73.5'] },
+  async ({ page }) => {
+    const api = await installApi(page);
+    api.failNextUpdate();
+    await page.goto('/notes/1');
+    const title = page.getByRole('textbox', { name: 'Note title' });
+    await title.fill('Unsaved title stays in the editor');
+    await page.getByRole('button', { name: 'Archive' }).click();
 
-  await expect(title).toHaveValue('Unsaved title stays in the editor');
-  await expect.poll(() => api.mutations.length).toBe(1);
-  expect(api.mutations).toEqual([
-    { method: 'PATCH', path: '/api/v1/notes/1', expectedVersion: '4' },
-  ]);
-  await expect(page).toHaveURL(/\/notes\/1$/);
-});
+    await expect(title).toHaveValue('Unsaved title stays in the editor');
+    await expect.poll(() => api.mutations.length).toBe(1);
+    expect(api.mutations).toEqual([
+      { method: 'PATCH', path: '/api/v1/notes/1', expectedVersion: '4' },
+    ]);
+    await expect(page).toHaveURL(/\/notes\/1$/);
+  }
+);

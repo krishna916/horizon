@@ -356,6 +356,7 @@ describe('NoteEditorPage', () => {
   });
 
   // @covers AC-71.3
+  // @covers AC-73.5
   it('allows archived notes to be edited and keeps retry visible after a save failure', () => {
     state.note = archivedNote;
     state.snapshot = {
@@ -503,6 +504,7 @@ describe('NoteEditorPage', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Note title' })).toBeEnabled());
   });
 
+  // @covers AC-73.5
   it('keeps the editor mounted after Archive and displays returned lifecycle metadata', async () => {
     state.note = { ...archivedNote, title: 'Keep editing', archivedAt: null };
     state.snapshot = {
@@ -526,6 +528,7 @@ describe('NoteEditorPage', () => {
     expect(state.completeLifecycleMutation).toHaveBeenCalledWith(archived);
   });
 
+  // @covers AC-73.5
   it('does not dispatch after a failed save and retains the draft after lifecycle conflict', async () => {
     state.note = { ...archivedNote, title: 'Preserved draft', archivedAt: null };
     state.snapshot = {

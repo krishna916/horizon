@@ -36,7 +36,7 @@ class TagModuleBoundaryTest {
                             + "\\s*\\.\\s*(?:[\\w$]+|\\*)"
                             + "(?:\\s*\\.\\s*(?:[\\w$]+|\\*))*)(?![\\w$])");
 
-    // @covers AC-57.6, AC-27.5
+    // @covers AC-57.6, AC-27.5, AC-72.7
     @Test
     void tagModuleUsesOnlyItsPublicApiAcrossModuleBoundaries() throws IOException {
         assertTrue(
@@ -66,7 +66,9 @@ class TagModuleBoundaryTest {
                 tagApiSourceFiles.add(sourceFile.toString());
             }
 
-            String sanitizedSource = stripCommentsAndStringLiterals(Files.readString(sourceFile));
+            String sanitizedSource =
+                    JavaSourceSanitizer.stripCommentsAndStringLiterals(
+                            Files.readString(sourceFile));
             String[] lines = sanitizedSource.split("\n", -1);
             StringBuilder codeWithoutImports = new StringBuilder(sanitizedSource.length());
             for (int index = 0; index < lines.length; index++) {
@@ -105,7 +107,8 @@ class TagModuleBoundaryTest {
                     String location =
                             sourceFile
                                     + ":"
-                                    + lineNumberAt(remainingCode, referenceMatcher.start())
+                                    + JavaSourceSanitizer.lineNumberAt(
+                                            remainingCode, referenceMatcher.start())
                                     + " references "
                                     + referenceMatcher.group();
                     if (tagModuleReference.startsWith("api.")) {
@@ -122,7 +125,8 @@ class TagModuleBoundaryTest {
                     forbiddenTagApiReferences.add(
                             sourceFile
                                     + ":"
-                                    + lineNumberAt(remainingCode, referenceMatcher.start())
+                                    + JavaSourceSanitizer.lineNumberAt(
+                                            remainingCode, referenceMatcher.start())
                                     + " references "
                                     + referenceMatcher.group());
                 }
@@ -146,115 +150,6 @@ class TagModuleBoundaryTest {
                         + String.join(System.lineSeparator(), forbiddenTagApiReferences));
     }
 
-    private static String stripCommentsAndStringLiterals(String source) {
-        StringBuilder sanitized = new StringBuilder(source.length());
-        SourceState state = SourceState.CODE;
-        boolean escaped = false;
-        int textBlockBackslashes = 0;
-
-        for (int index = 0; index < source.length(); index++) {
-            char current = source.charAt(index);
-            char next = index + 1 < source.length() ? source.charAt(index + 1) : '\0';
-            boolean startsTextBlock =
-                    current == '"'
-                            && index + 2 < source.length()
-                            && next == '"'
-                            && source.charAt(index + 2) == '"';
-
-            switch (state) {
-                case CODE -> {
-                    if (current == '/' && next == '/') {
-                        sanitized.append("  ");
-                        index++;
-                        state = SourceState.LINE_COMMENT;
-                    } else if (current == '/' && next == '*') {
-                        sanitized.append("  ");
-                        index++;
-                        state = SourceState.BLOCK_COMMENT;
-                    } else if (startsTextBlock) {
-                        sanitized.append("   ");
-                        index += 2;
-                        state = SourceState.TEXT_BLOCK;
-                        textBlockBackslashes = 0;
-                    } else if (current == '"') {
-                        sanitized.append(' ');
-                        state = SourceState.STRING;
-                        escaped = false;
-                    } else if (current == '\'') {
-                        sanitized.append(' ');
-                        state = SourceState.CHARACTER;
-                        escaped = false;
-                    } else {
-                        sanitized.append(current);
-                    }
-                }
-                case LINE_COMMENT -> {
-                    appendSpaceOrLineBreak(sanitized, current);
-                    if (isLineBreak(current)) {
-                        state = SourceState.CODE;
-                    }
-                }
-                case BLOCK_COMMENT -> {
-                    if (current == '*' && next == '/') {
-                        sanitized.append("  ");
-                        index++;
-                        state = SourceState.CODE;
-                    } else {
-                        appendSpaceOrLineBreak(sanitized, current);
-                    }
-                }
-                case STRING, CHARACTER -> {
-                    if (isLineBreak(current)) {
-                        sanitized.append(current);
-                        state = SourceState.CODE;
-                        escaped = false;
-                    } else {
-                        sanitized.append(' ');
-                        if (escaped) {
-                            escaped = false;
-                        } else if (current == '\\') {
-                            escaped = true;
-                        } else if ((state == SourceState.STRING && current == '"')
-                                || (state == SourceState.CHARACTER && current == '\'')) {
-                            state = SourceState.CODE;
-                        }
-                    }
-                }
-                case TEXT_BLOCK -> {
-                    if (startsTextBlock && textBlockBackslashes % 2 == 0) {
-                        sanitized.append("   ");
-                        index += 2;
-                        state = SourceState.CODE;
-                        textBlockBackslashes = 0;
-                    } else {
-                        appendSpaceOrLineBreak(sanitized, current);
-                        textBlockBackslashes = current == '\\' ? textBlockBackslashes + 1 : 0;
-                    }
-                }
-            }
-        }
-
-        return sanitized.toString();
-    }
-
-    private static void appendSpaceOrLineBreak(StringBuilder destination, char value) {
-        destination.append(isLineBreak(value) ? value : ' ');
-    }
-
-    private static boolean isLineBreak(char value) {
-        return value == '\n' || value == '\r';
-    }
-
-    private static int lineNumberAt(String source, int index) {
-        int lineNumber = 1;
-        for (int position = 0; position < index; position++) {
-            if (source.charAt(position) == '\n') {
-                lineNumber++;
-            }
-        }
-        return lineNumber;
-    }
-
     private static boolean isForbiddenTagApiImport(String importedType) {
         return isPackageOrSubpackage(importedType, "jakarta.persistence")
                 || isPackageOrSubpackage(importedType, TAG_PACKAGE_PREFIX + "domain")
@@ -265,14 +160,5 @@ class TagModuleBoundaryTest {
 
     private static boolean isPackageOrSubpackage(String importedType, String packageName) {
         return importedType.equals(packageName) || importedType.startsWith(packageName + ".");
-    }
-
-    private enum SourceState {
-        CODE,
-        LINE_COMMENT,
-        BLOCK_COMMENT,
-        STRING,
-        CHARACTER,
-        TEXT_BLOCK
     }
 }
