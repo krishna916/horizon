@@ -1084,7 +1084,7 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
-  // @covers AC-71.3
+  // @covers AC-71.3, AC-79.2
   it('keeps an unchanged-version update retryable without retrying automatically', async () => {
     vi.useFakeTimers();
     const initial: NoteDraft = { title: 'Existing', content: null };

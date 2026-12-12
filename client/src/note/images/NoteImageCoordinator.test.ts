@@ -775,6 +775,7 @@ describe('NoteImageCoordinator', () => {
     }
   });
 
+  // @covers AC-79.2
   it('retries an earlier failed upload while later verified images await ordered commits', async () => {
     const ids = [
       '188aee42-c020-43b5-8d04-a7514dd1027c',
@@ -1447,6 +1448,7 @@ describe('NoteImageCoordinator', () => {
     harness.coordinator.dispose();
   });
 
+  // @covers AC-79.2
   it('leaves the editor draft intact on a 409 until explicit conflict resolution', async () => {
     const finalize = vi
       .fn()

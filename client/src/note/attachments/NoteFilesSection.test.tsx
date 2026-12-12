@@ -97,6 +97,7 @@ describe('NoteFilesSection', () => {
     expect(props.onFilesSelected).toHaveBeenNthCalledWith(2, [pdf]);
   });
 
+  // @covers AC-78.6
   it('shows per-file progress and keeps verified attachments separate from failed uploads', () => {
     renderFiles({
       entries: [

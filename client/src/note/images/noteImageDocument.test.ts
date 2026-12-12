@@ -50,6 +50,7 @@ describe('Note image document validation', () => {
     expect(normalizeNoteRichTextDocument(document)).toEqual(document);
   });
 
+  // @covers AC-79.5
   it('rejects inline and structural image positions while Task rich text stays image-free', () => {
     const invalidDocuments = [
       { type: 'doc', content: [{ type: 'paragraph', content: [image()] }] },
@@ -69,6 +70,7 @@ describe('Note image document validation', () => {
     expect(isSupportedRichTextDocument({ type: 'doc', content: [image()] })).toBe(false);
   });
 
+  // @covers AC-79.5
   it('requires a canonical File UUID and rejects unsupported image properties', () => {
     const invalidImages = [
       { type: 'image' },
@@ -143,6 +145,7 @@ describe('Note image document validation', () => {
     expect(imageReferenceCounts(null)).toEqual(new Map());
   });
 
+  // @covers AC-79.5
   it('keeps the Note serialization and nesting limits', () => {
     const oversized = {
       type: 'doc',

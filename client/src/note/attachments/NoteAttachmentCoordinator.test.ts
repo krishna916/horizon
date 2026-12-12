@@ -178,6 +178,7 @@ describe('NoteAttachmentCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-78.6
   it('keeps a per-file failure independent while another selected file succeeds', async () => {
     const api = transport({
       prepare: vi.fn(async (_noteId, _key, descriptor) => {
@@ -348,6 +349,7 @@ describe('NoteAttachmentCoordinator', () => {
     coordinator.dispose();
   });
 
+  // @covers AC-78.6
   it('retries an upload whose transfer and first status check both have unknown outcomes', async () => {
     const api = transport({
       transfer: vi

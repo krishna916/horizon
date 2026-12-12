@@ -1334,69 +1334,71 @@ test('mocked API archive, trash, and restore preserve an image-only Note', async
   expect(api.originalReads.at(-1)).toBe(imageOnlyFileId);
 });
 
-test('four-image retry releases shared upload permits for a concurrent attachment', async ({
-  page,
-}) => {
-  const imageBytes = await readFile(
-    new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
-  );
-  const api = await createNoteWithImage(page, imageBytes);
-  api.failTransferForFilename('image-A.webp');
-  const editor = page.getByLabel('Note content editor');
-  await editor.click();
-  await page.keyboard.press('Control+End');
-  await page.getByRole('button', { name: 'Insert image' }).click();
-  await page.getByLabel('Choose inline images').setInputFiles(
-    ['image-A.webp', 'image-B.webp', 'image-C.webp', 'image-D.webp'].map((name) => ({
-      name,
-      mimeType: 'image/webp',
-      buffer: imageBytes,
-    }))
-  );
+test(
+  'four-image retry releases shared upload permits for a concurrent attachment',
+  { tag: ['@AC-79.2'] },
+  async ({ page }) => {
+    const imageBytes = await readFile(
+      new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+    );
+    const api = await createNoteWithImage(page, imageBytes);
+    api.failTransferForFilename('image-A.webp');
+    const editor = page.getByLabel('Note content editor');
+    await editor.click();
+    await page.keyboard.press('Control+End');
+    await page.getByRole('button', { name: 'Insert image' }).click();
+    await page.getByLabel('Choose inline images').setInputFiles(
+      ['image-A.webp', 'image-B.webp', 'image-C.webp', 'image-D.webp'].map((name) => ({
+        name,
+        mimeType: 'image/webp',
+        buffer: imageBytes,
+      }))
+    );
 
-  const placeholders = page.locator('[data-note-image-placeholder]');
-  await expect(placeholders).toHaveCount(4);
-  const failedA = placeholders.filter({ hasText: 'image-A.webp' });
-  await expect(failedA.getByRole('button', { name: 'Retry image upload' })).toBeVisible();
-  await expect.poll(() => api.transferBodies.length).toBe(5);
-  await page.getByLabel('Choose note files').setInputFiles({
-    name: 'concurrent.pdf',
-    mimeType: 'application/pdf',
-    buffer: Buffer.from('%PDF-1.7 concurrent upload'),
-  });
-  await expect.poll(() => api.attachmentTransferBodies.length).toBe(1);
-  await expect.poll(() => api.attachmentFiles.length).toBe(1);
-  expect(api.finalizeBodies).toHaveLength(1);
+    const placeholders = page.locator('[data-note-image-placeholder]');
+    await expect(placeholders).toHaveCount(4);
+    const failedA = placeholders.filter({ hasText: 'image-A.webp' });
+    await expect(failedA.getByRole('button', { name: 'Retry image upload' })).toBeVisible();
+    await expect.poll(() => api.transferBodies.length).toBe(5);
+    await page.getByLabel('Choose note files').setInputFiles({
+      name: 'concurrent.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.7 concurrent upload'),
+    });
+    await expect.poll(() => api.attachmentTransferBodies.length).toBe(1);
+    await expect.poll(() => api.attachmentFiles.length).toBe(1);
+    expect(api.finalizeBodies).toHaveLength(1);
 
-  await failedA.getByRole('button', { name: 'Retry image upload' }).click();
-  await expect.poll(() => api.finalizeBodies.length).toBe(5);
-  await expect(placeholders).toHaveCount(0);
-  expect(api.transferBodies).toHaveLength(6);
-  expect(
-    api.finalizeBodies.map((body) => imageNodes(body.content).map((node) => node.attrs?.fileId))
-  ).toEqual([
-    [api.imageFileByName.get('browser-proof.webp')],
-    [api.imageFileByName.get('browser-proof.webp'), api.imageFileByName.get('image-A.webp')],
-    [
-      api.imageFileByName.get('browser-proof.webp'),
-      api.imageFileByName.get('image-A.webp'),
-      api.imageFileByName.get('image-B.webp'),
-    ],
-    [
-      api.imageFileByName.get('browser-proof.webp'),
-      api.imageFileByName.get('image-A.webp'),
-      api.imageFileByName.get('image-B.webp'),
-      api.imageFileByName.get('image-C.webp'),
-    ],
-    [
-      api.imageFileByName.get('browser-proof.webp'),
-      api.imageFileByName.get('image-A.webp'),
-      api.imageFileByName.get('image-B.webp'),
-      api.imageFileByName.get('image-C.webp'),
-      api.imageFileByName.get('image-D.webp'),
-    ],
-  ]);
-});
+    await failedA.getByRole('button', { name: 'Retry image upload' }).click();
+    await expect.poll(() => api.finalizeBodies.length).toBe(5);
+    await expect(placeholders).toHaveCount(0);
+    expect(api.transferBodies).toHaveLength(6);
+    expect(
+      api.finalizeBodies.map((body) => imageNodes(body.content).map((node) => node.attrs?.fileId))
+    ).toEqual([
+      [api.imageFileByName.get('browser-proof.webp')],
+      [api.imageFileByName.get('browser-proof.webp'), api.imageFileByName.get('image-A.webp')],
+      [
+        api.imageFileByName.get('browser-proof.webp'),
+        api.imageFileByName.get('image-A.webp'),
+        api.imageFileByName.get('image-B.webp'),
+      ],
+      [
+        api.imageFileByName.get('browser-proof.webp'),
+        api.imageFileByName.get('image-A.webp'),
+        api.imageFileByName.get('image-B.webp'),
+        api.imageFileByName.get('image-C.webp'),
+      ],
+      [
+        api.imageFileByName.get('browser-proof.webp'),
+        api.imageFileByName.get('image-A.webp'),
+        api.imageFileByName.get('image-B.webp'),
+        api.imageFileByName.get('image-C.webp'),
+        api.imageFileByName.get('image-D.webp'),
+      ],
+    ]);
+  }
+);
 
 test('mapped image upload progress exposes a working Cancel action', async ({ page }) => {
   const imageBytes = await readFile(

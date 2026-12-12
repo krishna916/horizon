@@ -73,6 +73,7 @@ class NoteImageReferencePolicyTest {
                 .isInstanceOf(NoteImageReferenceConflictException.class);
     }
 
+    // @covers AC-79.2
     @Test
     void patchRejectsPendingForeignWrongRoleAndDetachedReferences() {
         when(noteFileRepository.findLiveInlineImageIds(USER_ID, NOTE_ID, Set.of(FIRST)))

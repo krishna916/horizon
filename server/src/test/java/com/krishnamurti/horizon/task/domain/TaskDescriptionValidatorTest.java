@@ -221,7 +221,7 @@ class TaskDescriptionValidatorTest {
         assertDescriptionInvalid(doc(paragraph(text("docs", List.of(unsafeTitle)))));
     }
 
-    // @covers AC-24.5
+    // @covers AC-24.5, AC-79.5
     @ParameterizedTest(name = "rejects invalid rich-text document: {0}")
     @MethodSource("invalidDocuments")
     void rejectsInvalidRichTextDocuments(String name, Map<String, Object> invalid) {
