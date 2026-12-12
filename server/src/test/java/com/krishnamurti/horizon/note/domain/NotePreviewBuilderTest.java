@@ -82,6 +82,7 @@ class NotePreviewBuilderTest {
         assertThat(text(blockPreview)).isEqualTo("onetwothreefourfivesix");
     }
 
+    // @covers AC-69.9
     @Test
     void keepsDocumentOrderAndAtMostSixTopLevelBlocks() {
         Map<String, Object> document =
@@ -94,6 +95,7 @@ class NotePreviewBuilderTest {
         assertThat(NoteContentPolicy.validateAndCopy(preview)).isEqualTo(preview);
     }
 
+    // @covers AC-69.9
     @Test
     void truncatesAtFiveHundredTwentyGraphemeClusters() {
         String source = "a".repeat(519) + "👨‍👩‍👧‍👦" + "z";
@@ -105,6 +107,7 @@ class NotePreviewBuilderTest {
         assertThat(result.codePointCount(0, result.length())).isEqualTo(519);
     }
 
+    // @covers AC-69.9
     @Test
     void enforcesSerializedByteBudgetAndHandlesEmptyContent() throws Exception {
         Map<String, Object> source =

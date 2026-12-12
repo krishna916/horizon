@@ -52,6 +52,7 @@ const summary = (overrides: Partial<NoteSummary> = {}): NoteSummary => ({
 });
 
 describe('NoteCard', () => {
+  // @covers AC-70.4
   it('shows a file count for attachment-only notes when files are committed', () => {
     render(<NoteCard note={summary({ title: null, preview: null, attachmentCount: 3 })} />);
 
@@ -59,6 +60,7 @@ describe('NoteCard', () => {
     expect(screen.queryByLabelText('0 attached files')).toBeNull();
   });
 
+  // @covers AC-70.4
   it('opens the canonical full-page route as a keyboard-focusable link', () => {
     render(<NoteCard note={summary()} />);
     const link = screen.getByRole('link', { name: /Trip notes/ });
@@ -82,6 +84,7 @@ describe('NoteCard', () => {
     expect(container.querySelector('article[data-note-row]')).toBeInTheDocument();
   });
 
+  // @covers AC-70.4
   it('shows the first two Tags in stable order with an overflow count inside the linked card', () => {
     render(
       <NoteCard

@@ -83,6 +83,7 @@ class NoteControllerIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    // @covers AC-69.9, AC-69.11
     @Test
     void createReplaysIdempotentlyAndListUsesBoundedPreviewWhileDetailReturnsContent()
             throws Exception {
@@ -636,6 +637,7 @@ class NoteControllerIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    // @covers AC-69.9
     @Test
     void largeCollectionPageReturnsOnlyThirtyBoundedPreviewsAndFullDetailRemainsAvailable()
             throws Exception {

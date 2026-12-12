@@ -24,6 +24,7 @@ class NotePersistenceIntegrationTest {
     @Autowired private NoteRepository noteRepository;
     @Autowired private EntityManager entityManager;
 
+    // @covers AC-69.11
     @Test
     void migrationCreatesNoteAndCreationRequestTables() {
         assertThat(tableExists("note")).isTrue();

@@ -117,6 +117,7 @@ describe('NotesWorkspacePage', () => {
     retainedRecovery.entry = null;
   });
 
+  // @covers AC-70.1, AC-70.8
   it('starts in Cards, switches views without refetching, and uses server filters', async () => {
     const listSpy = vi.spyOn(noteApi, 'list').mockResolvedValue(page([summary(1)], 0, false));
     const detailSpy = vi.spyOn(noteApi, 'get');

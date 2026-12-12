@@ -51,6 +51,7 @@ const summary = (overrides: Partial<NoteSummary> = {}): NoteSummary => ({
 });
 
 describe('NoteListRow', () => {
+  // @covers AC-70.4
   it('shows a file count for attachment-only notes when files are committed', () => {
     render(<NoteListRow note={summary({ title: null, preview: null, attachmentCount: 2 })} />);
 
@@ -58,6 +59,7 @@ describe('NoteListRow', () => {
     expect(screen.queryByLabelText('0 attached files')).toBeNull();
   });
 
+  // @covers AC-70.4
   it('uses the same canonical route and shows a single-line text excerpt', () => {
     render(<NoteListRow note={summary()} />);
 
@@ -114,6 +116,7 @@ describe('NoteListRow', () => {
     expect(lifecycle.run).not.toHaveBeenCalled();
   });
 
+  // @covers AC-70.4
   it('shows Tags in a responsive metadata column without changing the note link', () => {
     render(
       <NoteListRow
