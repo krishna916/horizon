@@ -319,6 +319,13 @@ test(
     const match = /\/notes\/(\d+)$/.exec(new URL(page.url()).pathname);
     if (!match) throw new Error('The file-first Note route did not contain its new ID');
     const noteId = Number(match[1]);
+    await page.reload();
+    await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+    await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+    const attachedFiles = page.getByRole('list', { name: 'Attached files' });
+    await expect(attachedFiles.getByRole('listitem')).toHaveCount(1);
+    await expect(attachedFiles.getByText(TEXT_FILE.name, { exact: true })).toBeVisible();
+
     expect((await requireNote(api, noteId)).attachmentCount).toBe(1);
     expect((await api.listAttachments(noteId)).items.map((file) => file.originalFilename)).toEqual([
       TEXT_FILE.name,
