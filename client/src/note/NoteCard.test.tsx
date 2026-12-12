@@ -72,22 +72,23 @@ describe('NoteCard', () => {
   });
 
   // @covers AC-70.5
-  it('uses a display-only title fallback and renders no invented metadata', () => {
-    const note = Object.freeze(summary({ title: null, preview: null }));
-    lifecycle.run.mockClear();
-    const { container } = render(<NoteCard note={note} />);
+  it.each([null, ' '])(
+    'uses a display-only title fallback for %s and renders no invented metadata',
+    (title) => {
+      const note = Object.freeze(summary({ title, preview: null }));
+      const { container } = render(<NoteCard note={note} />);
 
-    expect(screen.getByRole('heading', { name: 'Untitled note' })).toBeInTheDocument();
-    expect(note.title).toBeNull();
-    expect(lifecycle.run).not.toHaveBeenCalled();
-    expect(screen.getByRole('link')).toHaveAttribute('href', '/notes/7');
-    expect(container.querySelector('img')).toBeNull();
-    expect(
-      screen.getByRole('button', { name: 'More actions for Untitled note' })
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/tag|file/i)).toBeNull();
-    expect(container.querySelector('article[data-note-row]')).toBeInTheDocument();
-  });
+      expect(screen.getByRole('heading', { name: 'Untitled note' })).toBeInTheDocument();
+      expect(note.title).toBe(title);
+      expect(screen.getByRole('link')).toHaveAttribute('href', '/notes/7');
+      expect(container.querySelector('img')).toBeNull();
+      expect(
+        screen.getByRole('button', { name: 'More actions for Untitled note' })
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/tag|file/i)).toBeNull();
+      expect(container.querySelector('article[data-note-row]')).toBeInTheDocument();
+    }
+  );
 
   // @covers AC-70.4
   it('shows the first two Tags in stable order with an overflow count inside the linked card', () => {

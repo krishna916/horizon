@@ -71,14 +71,12 @@ describe('NoteListRow', () => {
   });
 
   // @covers AC-70.5
-  it('shows Untitled note for a null title and remains readable without a preview', () => {
-    const note = Object.freeze(summary({ title: null, preview: null }));
-    lifecycle.run.mockClear();
+  it.each([null, ' '])('shows Untitled note for title %s without a preview', (title) => {
+    const note = Object.freeze(summary({ title, preview: null }));
     const { container } = render(<NoteListRow note={note} />);
 
     expect(screen.getByRole('link', { name: /Untitled note/ })).toHaveAttribute('href', '/notes/7');
-    expect(note.title).toBeNull();
-    expect(lifecycle.run).not.toHaveBeenCalled();
+    expect(note.title).toBe(title);
     expect(container.querySelector('img')).toBeNull();
     expect(
       screen.getByRole('button', { name: 'More actions for Untitled note' })

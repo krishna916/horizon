@@ -312,6 +312,18 @@ test(
     await readProblemDetails(staleUpdate, 409);
     expect(await requireNote(api, created.id)).toEqual(updated);
 
+    const invalidPatchTitle = uniqueTitle('Title from rejected mixed patch');
+    const invalidContentPatch = await api.updateNoteRaw(created.id, {
+      expectedVersion: updated.version,
+      title: invalidPatchTitle,
+      content: { type: 'doc', content: [{ type: 'unsupportedNode' }] },
+    });
+    await expectValidationProblem(invalidContentPatch);
+    const afterInvalidContentPatch = await requireNote(api, created.id);
+    expect(afterInvalidContentPatch.title).toBe(updated.title);
+    expect(afterInvalidContentPatch.content).toEqual(updated.content);
+    expect(afterInvalidContentPatch.version).toBe(updated.version);
+
     const clearTitle = await api.updateNoteRaw(created.id, {
       expectedVersion: updated.version,
       title: null,
@@ -321,6 +333,25 @@ test(
     expect(cleared.title).toBeNull();
     expect(cleared.content).toEqual(content);
     expect(cleared.version).toBe(updated.version + 1);
+
+    const titleToKeep = uniqueTitle('Title retained when content is cleared');
+    const setTitle = await api.updateNoteRaw(created.id, {
+      expectedVersion: cleared.version,
+      title: titleToKeep,
+    });
+    expect(setTitle.status()).toBe(200);
+    const titled = (await setTitle.json()) as NoteDetail;
+    expect(titled.content).toEqual(content);
+
+    const clearContent = await api.updateNoteRaw(created.id, {
+      expectedVersion: titled.version,
+      content: null,
+    });
+    expect(clearContent.status()).toBe(200);
+    const contentCleared = (await clearContent.json()) as NoteDetail;
+    expect(contentCleared.title).toBe(titleToKeep);
+    expect(contentCleared.content).toBeNull();
+    expect(contentCleared.version).toBe(titled.version + 1);
 
     const beforeNoOp = await requireNote(api, created.id);
     const noOpResponse = await api.updateNoteRaw(created.id, {

@@ -18,26 +18,34 @@ const timestamps = {
   createdAt: '2026-11-08T10:00:00Z',
   updatedAt: '2026-11-09T10:00:00Z',
 };
+const cardLinkSelector = 'a[href^="/notes/"]';
 
 function richText(text: string): Record<string, unknown> {
   return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] };
 }
 
 async function cardLinkTabOrder(page: Page, grid: Locator): Promise<number[]> {
-  const links = grid.getByRole('link');
+  const links = grid.locator(cardLinkSelector);
   const count = await links.count();
   if (count === 0) return [];
 
   const activeLinkIndex = () =>
-    grid.evaluate((element) =>
-      Array.from(element.querySelectorAll('a')).indexOf(document.activeElement as HTMLAnchorElement)
+    grid.evaluate(
+      (element, selector) =>
+        Array.from(element.querySelectorAll(selector)).indexOf(document.activeElement as Element),
+      cardLinkSelector
     );
   const order: number[] = [];
   await links.first().focus();
   order.push(await activeLinkIndex());
 
-  for (let attempts = 0; order.length < count && attempts < count * 3; attempts += 1) {
+  const safetyLimit = Math.max(100, count * 10);
+  for (let attempts = 0; attempts < safetyLimit; attempts += 1) {
     await page.keyboard.press('Tab');
+    const focusRemainsInGrid = await grid.evaluate((element) =>
+      element.contains(document.activeElement)
+    );
+    if (!focusRemainsInGrid) break;
     const index = await activeLinkIndex();
     if (index >= 0) order.push(index);
   }
@@ -97,7 +105,12 @@ function detail(id: number, ownerId: number): NoteDetail {
   };
 }
 
-async function installNotesApi(page: Page, initialOwner = 1, archivedCount = 3) {
+async function installNotesApi(
+  page: Page,
+  initialOwner = 1,
+  archivedCount = 3,
+  activeTitles: string[] = []
+) {
   let ownerId = initialOwner;
   let ownerLabels = false;
   let nextUserGate: Promise<void> | null = null;
@@ -181,7 +194,7 @@ async function installNotesApi(page: Page, initialOwner = 1, archivedCount = 3) 
             summary(201 + index, 'archived', undefined, ownerId, ownerLabels)
           )
         : Array.from({ length: 40 }, (_, index) =>
-            summary(index + 1, 'active', undefined, ownerId, ownerLabels)
+            summary(index + 1, 'active', activeTitles[index], ownerId, ownerLabels)
           );
     if (collection === 'active') all.unshift(...createdNotes);
     for (const [id, updated] of changedNotes) {
@@ -189,7 +202,17 @@ async function installNotesApi(page: Page, initialOwner = 1, archivedCount = 3) 
       if (index >= 0)
         all[index] = { ...all[index]!, title: updated.title, updatedAt: updated.updatedAt };
     }
-    if (sort === 'title_asc') all.reverse();
+    if (sort === 'title_asc') {
+      all.sort((left, right) => {
+        const leftTitle = left.title?.toLowerCase() ?? null;
+        const rightTitle = right.title?.toLowerCase() ?? null;
+        if (leftTitle === null || rightTitle === null) {
+          if (leftTitle === rightTitle) return left.id - right.id;
+          return leftTitle === null ? 1 : -1;
+        }
+        return leftTitle.localeCompare(rightTitle) || left.id - right.id;
+      });
+    }
     const items = all.slice(pageNumber * size, (pageNumber + 1) * size);
     await route.fulfill({
       status: 200,
@@ -329,7 +352,7 @@ test(
     await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
 
     await page.getByRole('button', { name: 'Active' }).click();
-    await expect(page.getByRole('link', { name: /Note 040/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /Note 001/ })).toBeVisible();
     expect(api.listRequests.filter((request) => request.collection === 'active')).toHaveLength(3);
     expect(api.listRequests.at(-1)).toMatchObject({
       collection: 'active',
@@ -511,19 +534,31 @@ test(
   'tabs through cards in rendered order after each sort',
   { tag: ['@AC-70.6'] },
   async ({ page }) => {
-    await installNotesApi(page);
+    const fixtureTitles = Array.from(
+      { length: 40 },
+      (_, index) => `Note ${String(index + 1).padStart(3, '0')}`
+    );
+    fixtureTitles[0] = 'Zulu';
+    fixtureTitles[1] = 'Alpha';
+    await installNotesApi(page, 1, 3, fixtureTitles);
     await page.goto('/notes');
     const grid = page.getByRole('list', { name: 'Notes cards' });
-    await expect(grid.getByRole('link').first()).toContainText('Note 001');
+    const headings = grid.getByRole('heading', { level: 2 });
+    await expect(headings.first()).toHaveText('Zulu');
 
-    const initialOrder = await grid.getByRole('link').allTextContents();
+    const initialOrder = await headings.allTextContents();
+    expect(initialOrder).toEqual(fixtureTitles.slice(0, 20));
     expect(await cardLinkTabOrder(page, grid)).toEqual(
       Array.from({ length: initialOrder.length }, (_, index) => index)
     );
 
+    const expectedTitleAsc = [...fixtureTitles]
+      .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase()))
+      .slice(0, 20);
     await page.getByLabel('Sort notes').selectOption('title_asc');
-    await expect(grid.getByRole('link').first()).toContainText('Note 040');
-    const sortedOrder = await grid.getByRole('link').allTextContents();
+    await expect(headings.first()).toHaveText(expectedTitleAsc[0] ?? '');
+    const sortedOrder = await headings.allTextContents();
+    expect(sortedOrder).toEqual(expectedTitleAsc);
     expect(sortedOrder).not.toEqual(initialOrder);
     expect(await cardLinkTabOrder(page, grid)).toEqual(
       Array.from({ length: sortedOrder.length }, (_, index) => index)

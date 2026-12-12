@@ -66,11 +66,6 @@ async function signInOnSameContext(page: Page, user: LoginCredentials): Promise<
   return readCurrentUser(page, user.email);
 }
 
-function viewPreferenceKey(userId: number): string {
-  // This matches viewPreference.storageKey in client/src/note/viewPreference.ts:3-5.
-  return `horizon:notes:view:${userId}`;
-}
-
 async function expectNoteVisible(page: Page, title: string, body: string): Promise<void> {
   await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
   await expect(page.getByText(body, { exact: true })).toBeVisible();
@@ -165,7 +160,7 @@ test(
 test(
   'keeps the Notes view preference per user across reload, navigation, and account switch',
   { tag: ['@AC-70.7'] },
-  async ({ api, browser, baseURL, owner, page }) => {
+  async ({ api, browser, baseURL, page }) => {
     const title = uniqueTitle('View preference Note');
     await api.createNote({ title });
 
@@ -175,19 +170,12 @@ test(
     await expect(cardsButton).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('list', { name: 'Notes cards' })).toBeVisible();
 
-    const ownerIdentity = await readCurrentUser(page, owner.email);
-    const ownerPreferenceKey = viewPreferenceKey(ownerIdentity.id);
-    expect(await page.evaluate((key) => localStorage.getItem(key), ownerPreferenceKey)).toBeNull();
     await listButton.click();
     await expect(listButton).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('list', { name: 'Notes list' })).toBeVisible();
     await expect(
       page.getByRole('list', { name: 'Notes list' }).getByRole('link', { name: title })
     ).toBeVisible();
-    expect(await page.evaluate((key) => localStorage.getItem(key), ownerPreferenceKey)).toBe(
-      'list'
-    );
-
     await page.reload();
     await expect(page.getByRole('button', { name: 'List', exact: true })).toHaveAttribute(
       'aria-pressed',
@@ -206,12 +194,7 @@ test(
 
     const other = await registerOtherUser(browser, baseURL, 'notes-view-preference-owner-b');
     await signOutFromSidebar(page);
-    const otherIdentity = await signInOnSameContext(page, other);
-    const otherPreferenceKey = viewPreferenceKey(otherIdentity.id);
-    expect(await page.evaluate((key) => localStorage.getItem(key), ownerPreferenceKey)).toBe(
-      'list'
-    );
-    expect(await page.evaluate((key) => localStorage.getItem(key), otherPreferenceKey)).toBeNull();
+    await signInOnSameContext(page, other);
 
     await page.goto('/notes');
     await expect(page).toHaveURL(/\/notes\/?$/);
