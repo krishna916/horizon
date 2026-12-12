@@ -1,5 +1,6 @@
 package com.krishnamurti.horizon.architecture;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -72,12 +73,11 @@ class NoteTaskIndependenceTest {
 
         List<String> references = references(source, TASK_MODULE_REFERENCE);
 
-        assertTrue(
-                references.equals(
-                        List.of(
-                                "6: com.krishnamurti.horizon.task.domain.Task",
-                                "7: com.krishnamurti.horizon.task.api.TaskQueryApi")),
-                "Unexpected scan result: " + references);
+        assertEquals(
+                List.of(
+                        "6: com.krishnamurti.horizon.task.domain.Task",
+                        "7: com.krishnamurti.horizon.task.api.TaskQueryApi"),
+                references);
     }
 
     private static List<Path> javaSources(Path sourceRoot) throws IOException {
