@@ -1,5 +1,6 @@
 import type { APIRequestContext, APIResponse } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
+import type { FileFixture } from './files';
 
 export interface CreateTaskInput {
   title: string;
@@ -142,10 +143,49 @@ export interface UpdateNoteInput {
   expectedVersion: number;
 }
 
+export interface NoteAttachment {
+  fileId: string;
+  originalFilename: string;
+  format: string;
+  sizeBytes: number;
+  attachedAt: string;
+}
+
+export interface NoteAttachmentList {
+  items: NoteAttachment[];
+}
+
+export interface NoteUploadPolicy {
+  maxFileSizeBytes: number;
+  supportedFormats: string[];
+}
+
+export interface NoteUploadSnapshot {
+  fileId: string;
+  lifecycle: string;
+  expiresAt: string;
+  attachedAt: string | null;
+  removedAt: string | null;
+}
+
+export interface NoteImageMutationResponse {
+  committedVersion: number;
+  note: NoteDetail;
+}
+
+export interface InsertedNoteImage {
+  fileId: string;
+  receipt: NoteImageMutationResponse;
+}
+
+interface CreateFileFirstNoteInput extends CreateNoteInput {
+  creationIntent: 'FILE_FIRST';
+}
+
 /** Seeds data through the real HTTP API as the user owning `request`'s session. */
 export function createApi(request: APIRequestContext) {
   const createNoteRaw = (
-    input: CreateNoteInput | string,
+    input: CreateNoteInput | CreateFileFirstNoteInput | string,
     idempotencyKey: string | null = randomUUID()
   ): Promise<APIResponse> =>
     request.post('/api/v1/notes', {
@@ -179,6 +219,115 @@ export function createApi(request: APIRequestContext) {
     });
   const listNotesRaw = (params: NoteListRawParams): Promise<APIResponse> =>
     request.get('/api/v1/notes', { params });
+
+  const fileDescriptor = (fixture: FileFixture) => ({
+    originalFilename: fixture.name,
+    declaredContentType: fixture.mimeType,
+    expectedSize: fixture.buffer.length,
+    expectedSha256: fixture.sha256Hex(),
+  });
+  const prepareAttachmentRaw = (
+    noteId: number,
+    fixture: FileFixture,
+    idempotencyKey: string = randomUUID()
+  ): Promise<APIResponse> =>
+    request.post(`/api/v1/notes/${noteId}/files/prepare`, {
+      data: fileDescriptor(fixture),
+      headers: { 'Idempotency-Key': idempotencyKey },
+    });
+  const transferAttachmentRaw = (
+    noteId: number,
+    fileId: string,
+    fixture: FileFixture
+  ): Promise<APIResponse> =>
+    request.put(`/api/v1/notes/${noteId}/files/${fileId}/content`, {
+      data: fixture.buffer,
+      headers: { 'Content-Type': 'application/octet-stream' },
+    });
+  const inspectAttachmentUploadRaw = (noteId: number, fileId: string): Promise<APIResponse> =>
+    request.get(`/api/v1/notes/${noteId}/files/${fileId}/upload`);
+  const listAttachmentsRaw = (noteId: number): Promise<APIResponse> =>
+    request.get(`/api/v1/notes/${noteId}/files`);
+  const downloadAttachmentRaw = (noteId: number, fileId: string): Promise<APIResponse> =>
+    request.get(`/api/v1/notes/${noteId}/files/${fileId}/download`);
+  const finalizeAttachmentRaw = (
+    noteId: number,
+    fileId: string,
+    expectedVersion: number
+  ): Promise<APIResponse> =>
+    request.post(`/api/v1/notes/${noteId}/files/${fileId}/finalize`, {
+      headers: { 'X-Expected-Version': String(expectedVersion) },
+    });
+  const removeAttachmentRaw = (
+    noteId: number,
+    fileId: string,
+    expectedVersion?: number
+  ): Promise<APIResponse> =>
+    request.delete(`/api/v1/notes/${noteId}/files/${fileId}`, {
+      headers:
+        expectedVersion === undefined ? {} : { 'X-Expected-Version': String(expectedVersion) },
+    });
+  const prepareImageRaw = (
+    noteId: number,
+    fixture: FileFixture,
+    idempotencyKey: string = randomUUID()
+  ): Promise<APIResponse> =>
+    request.post(`/api/v1/notes/${noteId}/images/prepare`, {
+      data: fileDescriptor(fixture),
+      headers: { 'Idempotency-Key': idempotencyKey },
+    });
+  const transferImageRaw = (
+    noteId: number,
+    fileId: string,
+    fixture: FileFixture
+  ): Promise<APIResponse> =>
+    request.put(`/api/v1/notes/${noteId}/images/${fileId}/content`, {
+      data: fixture.buffer,
+      headers: { 'Content-Type': 'application/octet-stream' },
+    });
+  const inspectImageUploadRaw = (noteId: number, fileId: string): Promise<APIResponse> =>
+    request.get(`/api/v1/notes/${noteId}/images/${fileId}/upload`);
+  const finalizeImageRaw = (
+    noteId: number,
+    fileId: string,
+    expectedVersion: number,
+    content: unknown,
+    idempotencyKey: string = randomUUID()
+  ): Promise<APIResponse> =>
+    request.post(`/api/v1/notes/${noteId}/images/${fileId}/finalize`, {
+      data: { content },
+      headers: {
+        'Idempotency-Key': idempotencyKey,
+        'X-Expected-Version': String(expectedVersion),
+      },
+    });
+  const removeImagesRaw = (
+    noteId: number,
+    expectedVersion: number,
+    content: unknown,
+    idempotencyKey: string = randomUUID()
+  ): Promise<APIResponse> =>
+    request.post(`/api/v1/notes/${noteId}/images/remove`, {
+      data: { content },
+      headers: {
+        'Idempotency-Key': idempotencyKey,
+        'X-Expected-Version': String(expectedVersion),
+      },
+    });
+  const getImageContentRaw = (noteId: number, fileId: string): Promise<APIResponse> =>
+    request.get(`/api/v1/notes/${noteId}/images/${fileId}/content`);
+  const getImageThumbnailRaw = (noteId: number, fileId: string): Promise<APIResponse> =>
+    request.get(`/api/v1/notes/${noteId}/images/${fileId}/thumbnail`);
+
+  const expectStatus = async (
+    response: APIResponse,
+    expectedStatus: number,
+    action: string
+  ): Promise<void> => {
+    if (response.status() !== expectedStatus) {
+      throw new Error(`${action} failed: HTTP ${response.status()} ${await response.text()}`);
+    }
+  };
 
   return {
     async createTask(input: CreateTaskInput): Promise<CreatedTask> {
@@ -375,5 +524,96 @@ export function createApi(request: APIRequestContext) {
     restoreArchivedNote,
     deleteNote,
     restoreDeletedNote,
+
+    async getFilePolicy(): Promise<NoteUploadPolicy> {
+      const response = await request.get('/api/v1/notes/files/policy');
+      await expectStatus(response, 200, 'Getting Note file policy');
+      return (await response.json()) as NoteUploadPolicy;
+    },
+
+    prepareAttachmentRaw,
+    transferAttachmentRaw,
+    inspectAttachmentUploadRaw,
+    listAttachmentsRaw,
+    downloadAttachmentRaw,
+    finalizeAttachmentRaw,
+    removeAttachmentRaw,
+
+    async uploadAttachment(
+      noteId: number,
+      fixture: FileFixture,
+      expectedVersion: number
+    ): Promise<{ fileId: string; note: NoteDetail }> {
+      const prepared = await prepareAttachmentRaw(noteId, fixture);
+      await expectStatus(prepared, 200, 'Preparing Note attachment');
+      const { fileId } = (await prepared.json()) as NoteUploadSnapshot;
+      const transferred = await transferAttachmentRaw(noteId, fileId, fixture);
+      await expectStatus(transferred, 200, 'Transferring Note attachment');
+      const finalized = await finalizeAttachmentRaw(noteId, fileId, expectedVersion);
+      await expectStatus(finalized, 200, 'Finalizing Note attachment');
+      return { fileId, note: (await finalized.json()) as NoteDetail };
+    },
+
+    async listAttachments(noteId: number): Promise<NoteAttachmentList> {
+      const response = await listAttachmentsRaw(noteId);
+      await expectStatus(response, 200, 'Listing Note attachments');
+      return (await response.json()) as NoteAttachmentList;
+    },
+
+    async removeAttachment(
+      noteId: number,
+      fileId: string,
+      expectedVersion: number
+    ): Promise<NoteDetail> {
+      const response = await removeAttachmentRaw(noteId, fileId, expectedVersion);
+      await expectStatus(response, 200, 'Removing Note attachment');
+      return (await response.json()) as NoteDetail;
+    },
+
+    async createFileFirstNote(input: CreateNoteInput): Promise<CreatedNote> {
+      const response = await createNoteRaw({ ...input, creationIntent: 'FILE_FIRST' });
+      await expectStatus(response, 201, 'Creating file-first Note');
+      const { id, title, version } = (await response.json()) as CreatedNote;
+      return { id, title, version };
+    },
+
+    prepareImageRaw,
+    transferImageRaw,
+    inspectImageUploadRaw,
+    finalizeImageRaw,
+    removeImagesRaw,
+    getImageContentRaw,
+    getImageThumbnailRaw,
+
+    async insertImage(
+      noteId: number,
+      fixture: FileFixture,
+      options: { version: number; contentBuilder: (fileId: string) => unknown }
+    ): Promise<InsertedNoteImage> {
+      const prepared = await prepareImageRaw(noteId, fixture);
+      await expectStatus(prepared, 200, 'Preparing Note inline image');
+      const { fileId } = (await prepared.json()) as NoteUploadSnapshot;
+      const transferred = await transferImageRaw(noteId, fileId, fixture);
+      await expectStatus(transferred, 200, 'Transferring Note inline image');
+      const finalized = await finalizeImageRaw(
+        noteId,
+        fileId,
+        options.version,
+        options.contentBuilder(fileId)
+      );
+      await expectStatus(finalized, 200, 'Finalizing Note inline image');
+      return { fileId, receipt: (await finalized.json()) as NoteImageMutationResponse };
+    },
+
+    async removeImages(
+      noteId: number,
+      expectedVersion: number,
+      content: unknown,
+      idempotencyKey: string = randomUUID()
+    ): Promise<NoteImageMutationResponse> {
+      const response = await removeImagesRaw(noteId, expectedVersion, content, idempotencyKey);
+      await expectStatus(response, 200, 'Removing Note inline images');
+      return (await response.json()) as NoteImageMutationResponse;
+    },
   };
 }
