@@ -5,6 +5,9 @@ import { createApi } from '../support/api';
 import type { NoteDetail } from '../support/api';
 import { createOtherOwnerContext, uniqueTagName } from '../support/tag-test-helpers';
 
+// A positive id that no test user can own, so the lookup reaches the ownership check.
+const MISSING_NOTE_ID = Number.MAX_SAFE_INTEGER;
+
 function uniqueTitle(label: string): string {
   return `${label} ${randomUUID()}`;
 }
@@ -209,7 +212,7 @@ test(
     const contentEditor = page.getByLabel('Note content editor');
     await titleInput.fill(updatedTitle);
     await contentEditor.click();
-    await page.keyboard.press('Control+A');
+    await page.keyboard.press('ControlOrMeta+A');
     await page.keyboard.type(updatedBody);
     await expect(titleInput).toHaveValue(updatedTitle);
     await expect(contentEditor).toContainText(updatedBody);
@@ -276,7 +279,7 @@ test(
 
       for (const { name, request } of cases) {
         const foreignResponse = await request(created.id);
-        const missingResponse = await request(-1);
+        const missingResponse = await request(MISSING_NOTE_ID);
         expect(foreignResponse.status(), `${name} foreign Note status`).toBe(404);
         expect(missingResponse.status(), `${name} missing Note status`).toBe(404);
         expect(await foreignResponse.json(), `${name} foreign and missing problem details`).toEqual(
@@ -379,11 +382,13 @@ test(
     const restored = (await restoreResponse.json()) as NoteDetail;
     expect(restored).toMatchObject({
       title: preservedTitle,
+      content: textDocument('Preserved body'),
       archivedAt: archived.archivedAt,
       tags: archived.tags,
     });
     await expectNoteEventually(api, preservedCreated.id, {
       title: preservedTitle,
+      content: textDocument('Preserved body'),
       archivedAt: archived.archivedAt,
       tags: archived.tags,
     });

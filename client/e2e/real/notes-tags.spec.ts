@@ -33,18 +33,45 @@ async function requireNote(api: NotesApi, id: number): Promise<NoteDetail> {
   return result.note;
 }
 
-async function waitForNoteTagNames(
+function sortedTagNames(note: NoteDetail): string[] {
+  return note.tags.map((tag) => tag.name).sort();
+}
+
+/**
+ * Runs an editor tag action and waits for the autosave PATCH that persists exactly
+ * `expectedNames`, so a "Saved" label left over from an earlier save cannot satisfy it.
+ */
+async function saveNoteTags(
   page: Page,
   api: NotesApi,
   noteId: number,
-  expectedNames: string[]
+  expectedNames: string[],
+  action: () => Promise<void>
 ): Promise<NoteDetail> {
   const expected = [...expectedNames].sort();
-  await expect
-    .poll(async () => (await requireNote(api, noteId)).tags.map((tag) => tag.name).sort())
-    .toEqual(expected);
+  const saved = page.waitForResponse(async (response) => {
+    if (response.request().method() !== 'PATCH') return false;
+    if (new URL(response.url()).pathname !== `/api/v1/notes/${noteId}`) return false;
+    if (response.status() !== 200) return false;
+    const body = (await response.json()) as NoteDetail;
+    return JSON.stringify(sortedTagNames(body)) === JSON.stringify(expected);
+  });
+  await action();
+  const savedNote = (await (await saved).json()) as NoteDetail;
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
-  return requireNote(api, noteId);
+  const persisted = await requireNote(api, noteId);
+  expect(sortedTagNames(persisted)).toEqual(expected);
+  expect(persisted.version).toBe(savedNote.version);
+  return persisted;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Matches the visible chip texts in order, whatever elements or spacing render them. */
+function orderedChipText(parts: string[]): RegExp {
+  return new RegExp(`^\\s*${parts.map(escapeRegExp).join('\\s*')}\\s*$`);
 }
 
 async function addNewNoteTag(page: Page, name: string): Promise<void> {
@@ -147,8 +174,10 @@ test(
     if (!noteTag) throw new Error('Expected the Note editor to save its Tag');
     expect(noteTag.name).toBe(noteTagName);
 
-    const taskCreated = await api.createTask({ title: uniqueTitle('Task reusing Note tag') });
     await page.reload();
+    await expect(page.getByRole('button', { name: `Remove tag ${noteTagName}` })).toBeVisible();
+
+    const taskCreated = await api.createTask({ title: uniqueTitle('Task reusing Note tag') });
     await page.goto('/tasks');
     const taskOpener = taskRow(page, 'Active', taskCreated);
     await expect(taskOpener).toBeVisible();
@@ -233,8 +262,9 @@ test(
     const firstBefore = await requireNote(api, firstCreated.id);
     await page.goto(`/notes/${firstCreated.id}`);
 
-    await addNewNoteTag(page, tagName);
-    const afterAdd = await waitForNoteTagNames(page, api, firstCreated.id, [tagName]);
+    const afterAdd = await saveNoteTags(page, api, firstCreated.id, [tagName], () =>
+      addNewNoteTag(page, tagName)
+    );
     expect(afterAdd.version).toBe(firstBefore.version + 1);
     const originalTag = afterAdd.tags[0];
     if (!originalTag) throw new Error('Expected the editor to persist the new Tag');
@@ -245,8 +275,9 @@ test(
     expect(afterAddReload.tags).toEqual([originalTag]);
     expect(afterAddReload.version).toBe(afterAdd.version);
 
-    await page.getByRole('button', { name: `Remove tag ${tagName}`, exact: true }).click();
-    const afterRemove = await waitForNoteTagNames(page, api, firstCreated.id, []);
+    const afterRemove = await saveNoteTags(page, api, firstCreated.id, [], () =>
+      page.getByRole('button', { name: `Remove tag ${tagName}`, exact: true }).click()
+    );
     expect(afterRemove.version).toBe(afterAdd.version + 1);
     await page.reload();
     await expect(page.getByRole('button', { name: `Remove tag ${tagName}` })).toHaveCount(0);
@@ -256,8 +287,9 @@ test(
     const secondCreated = await api.createNote({ title: uniqueTitle('Note reusing removed Tag') });
     const secondBefore = await requireNote(api, secondCreated.id);
     await page.goto(`/notes/${secondCreated.id}`);
-    await addSuggestedNoteTag(page, tagName, tagName);
-    const reused = await waitForNoteTagNames(page, api, secondCreated.id, [tagName]);
+    const reused = await saveNoteTags(page, api, secondCreated.id, [tagName], () =>
+      addSuggestedNoteTag(page, tagName, tagName)
+    );
     expect(reused.version).toBe(secondBefore.version + 1);
     expect(reused.tags).toEqual([originalTag]);
     await page.reload();
@@ -282,19 +314,23 @@ test(
 
     for (const name of [alpha, bravo, charlie]) {
       const previousVersion = note.version;
-      await addNewNoteTag(page, name);
-      note = await waitForNoteTagNames(page, api, created.id, [
-        ...note.tags.map((tag) => tag.name),
-        name,
-      ]);
+      note = await saveNoteTags(
+        page,
+        api,
+        created.id,
+        [...note.tags.map((tag) => tag.name), name],
+        () => addNewNoteTag(page, name)
+      );
       expect(note.version).toBe(previousVersion + 1);
     }
 
-    await page.getByRole('button', { name: `Remove tag ${bravo}`, exact: true }).click();
-    note = await waitForNoteTagNames(page, api, created.id, [alpha, charlie]);
+    note = await saveNoteTags(page, api, created.id, [alpha, charlie], () =>
+      page.getByRole('button', { name: `Remove tag ${bravo}`, exact: true }).click()
+    );
     expect(note.version).toBe(created.version + 4);
-    await addNewNoteTag(page, delta);
-    note = await waitForNoteTagNames(page, api, created.id, [alpha, charlie, delta]);
+    note = await saveNoteTags(page, api, created.id, [alpha, charlie, delta], () =>
+      addNewNoteTag(page, delta)
+    );
     expect(note.version).toBe(created.version + 5);
 
     await page.reload();
@@ -310,17 +346,14 @@ test(
     await expect(page.getByRole('list', { name: 'Notes cards' })).toBeVisible();
     const card = page.locator('article[data-note-row]').filter({ hasText: title });
     const cardTagGroup = card.locator('[aria-label="Note Tags"]');
-    await expect(cardTagGroup.locator(':scope > span')).toHaveText([
-      ...expectedNames.slice(0, 2),
-      '+1',
-    ]);
+    await expect(cardTagGroup).toHaveText(orderedChipText([...expectedNames.slice(0, 2), '+1']));
 
     await page.getByRole('button', { name: 'List', exact: true }).click();
     const notesList = page.getByRole('list', { name: 'Notes list' });
     await expect(notesList).toBeVisible();
     const row = notesList.getByRole('listitem').filter({ hasText: title });
     const rowTagGroup = row.locator('[aria-label="Note Tags"]');
-    await expect(rowTagGroup.locator(':scope > span')).toHaveText(expectedNames);
+    await expect(rowTagGroup).toHaveText(orderedChipText(expectedNames));
     await expect(rowTagGroup).not.toContainText(bravo);
   }
 );
