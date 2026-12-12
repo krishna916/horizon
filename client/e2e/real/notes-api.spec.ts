@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { APIResponse } from '@playwright/test';
-import { createApi, type CreateNoteInput, type CreatedNote, type NoteDetail } from '../support/api';
+import {
+  createApi,
+  type CreateNoteInput,
+  type CreatedNote,
+  type NoteDetail,
+  type NoteListRawParams,
+} from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { createOtherOwnerContext, uniqueTagName } from '../support/tag-test-helpers';
 
@@ -24,6 +30,26 @@ function textDocument(text: string): Record<string, unknown> {
     type: 'doc',
     content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
   };
+}
+
+function epochNanoseconds(value: string): bigint {
+  const epochMilliseconds = Date.parse(value);
+  if (Number.isNaN(epochMilliseconds)) throw new Error(`Invalid Note timestamp: ${value}`);
+  const fraction = value.match(/\.(\d+)(?=Z$|[+-]\d{2}:\d{2}$)/)?.[1] ?? '';
+  const fractionNanoseconds = BigInt(fraction.padEnd(9, '0').slice(0, 9) || '0');
+  return BigInt(epochMilliseconds) * 1_000_000n + (fractionNanoseconds % 1_000_000n);
+}
+
+function sortByUpdatedAt(notes: NoteDetail[], direction: 'asc' | 'desc'): NoteDetail[] {
+  return [...notes].sort((left, right) => {
+    const leftTime = epochNanoseconds(left.updatedAt);
+    const rightTime = epochNanoseconds(right.updatedAt);
+    if (leftTime !== rightTime) {
+      const ascending = leftTime < rightTime ? -1 : 1;
+      return direction === 'asc' ? ascending : -ascending;
+    }
+    return direction === 'asc' ? left.id - right.id : right.id - left.id;
+  });
 }
 
 async function readProblemDetails(
@@ -79,7 +105,7 @@ function expectSameProblemShape(problems: NoteProblemDetails[]): void {
 
 test(
   'keeps Note reads, writes, lists, and counts scoped to the owner',
-  { tag: ['@AC-69.1', '@AC-69.8'] },
+  { tag: ['@AC-69.1', '@AC-69.7', '@AC-69.8'] },
   async ({ api, browser, baseURL }) => {
     const firstActive = await api.createNote({ title: uniqueTitle('Owner A active') });
     const secondActive = await api.createNote({ title: uniqueTitle('Owner A active') });
@@ -165,6 +191,245 @@ test(
       expect((await requireNote(otherApi, foreign.id)).title).toBe(foreignTitle);
     } finally {
       await otherContext.close();
+    }
+  }
+);
+
+test(
+  'requires canonical idempotency keys, replays one Note, and rejects conflicting reuse',
+  { tag: ['@AC-69.5'] },
+  async ({ api }) => {
+    const input = { title: uniqueTitle('Idempotent Note') };
+    await expectValidationProblem(await api.createNoteRaw(input, null));
+    await expectValidationProblem(await api.createNoteRaw(input, 'not-a-uuid'));
+    await expectNoNotes(api);
+
+    const key = randomUUID();
+    const firstResponse = await api.createNoteRaw(input, key);
+    const replayResponse = await api.createNoteRaw(input, key);
+
+    // NoteController.create (server/src/main/java/com/krishnamurti/horizon/note/web/NoteController.java:47-57)
+    // uses ResponseEntity.created for both new and replayed results.
+    expect([firstResponse.status(), replayResponse.status()]).toEqual([201, 201]);
+    const [first, replay] = await Promise.all([
+      firstResponse.json() as Promise<NoteDetail>,
+      replayResponse.json() as Promise<NoteDetail>,
+    ]);
+    expect(replay.id).toBe(first.id);
+    expect(replay.title).toBe(first.title);
+    const persisted = await api.listNotes({ size: 100 });
+    expect(persisted.items.map((note) => note.id)).toEqual([first.id]);
+    expect(persisted.counts).toEqual({ active: 1, archived: 0 });
+
+    const conflictResponse = await api.createNoteRaw(
+      { title: uniqueTitle('Conflicting idempotent Note') },
+      key
+    );
+    await readProblemDetails(conflictResponse, 409);
+    expect((await api.listNotes({ size: 100 })).items.map((note) => note.id)).toEqual([first.id]);
+  }
+);
+
+test(
+  'coalesces concurrent idempotent creates and lets a failed body reuse its key',
+  { tag: ['@AC-69.5'] },
+  async ({ api }) => {
+    const failedKey = randomUUID();
+    await expectValidationProblem(await api.createNoteRaw({}, failedKey));
+    await expectNoNotes(api);
+
+    const recoveredTitle = uniqueTitle('Recovered idempotent Note');
+    const recoveredResponse = await api.createNoteRaw({ title: recoveredTitle }, failedKey);
+    expect(recoveredResponse.status()).toBe(201);
+    const recovered = (await recoveredResponse.json()) as NoteDetail;
+    expect((await requireNote(api, recovered.id)).title).toBe(recoveredTitle);
+
+    const concurrentKey = randomUUID();
+    const concurrentTitle = uniqueTitle('Concurrent idempotent Note');
+    const responses = await Promise.all(
+      Array.from({ length: 8 }, () => api.createNoteRaw({ title: concurrentTitle }, concurrentKey))
+    );
+    const statuses = responses.map((response) => response.status());
+    // Concurrent replays pass through the same 201 response mapping as the original create.
+    expect(statuses).toEqual(Array.from({ length: 8 }, () => 201));
+    const results = await Promise.all(
+      responses.map((response) => response.json() as Promise<NoteDetail>)
+    );
+    const createdId = results[0]?.id;
+    if (createdId === undefined) throw new Error('Expected an idempotent Note result');
+    expect(results.map((note) => note.id)).toEqual(Array.from({ length: 8 }, () => createdId));
+    expect(results.every((note) => note.title === concurrentTitle)).toBe(true);
+
+    const persisted = await api.listNotes({ size: 100 });
+    expect(persisted.items).toHaveLength(2);
+    expect(new Set(persisted.items.map((note) => note.id))).toEqual(
+      new Set([recovered.id, createdId])
+    );
+  }
+);
+
+test(
+  'requires expectedVersion, distinguishes null from missing, and preserves no-op timestamps',
+  { tag: ['@AC-69.6'] },
+  async ({ api }) => {
+    const content = textDocument('Content retained when title is cleared.');
+    const created = await api.createNote({ title: uniqueTitle('Versioned Note'), content });
+    const beforeInvalidPatch = await requireNote(api, created.id);
+
+    const missingVersion = await api.updateNoteRaw(
+      created.id,
+      JSON.stringify({ title: uniqueTitle('Missing expected version') })
+    );
+    const missingVersionProblem = await readProblemDetails(missingVersion, 400);
+    expect(Object.keys(missingVersionProblem.errors ?? {})).toContain('expectedVersion');
+    expect(await requireNote(api, created.id)).toEqual(beforeInvalidPatch);
+
+    const firstUpdate = await api.updateNoteRaw(created.id, {
+      expectedVersion: beforeInvalidPatch.version,
+      title: uniqueTitle('Updated versioned Note'),
+    });
+    expect(firstUpdate.status()).toBe(200);
+    const updated = (await firstUpdate.json()) as NoteDetail;
+    expect(updated.version).toBe(beforeInvalidPatch.version + 1);
+
+    const staleUpdate = await api.updateNoteRaw(created.id, {
+      expectedVersion: beforeInvalidPatch.version,
+      title: uniqueTitle('Stale Note update'),
+    });
+    await readProblemDetails(staleUpdate, 409);
+    expect(await requireNote(api, created.id)).toEqual(updated);
+
+    const clearTitle = await api.updateNoteRaw(created.id, {
+      expectedVersion: updated.version,
+      title: null,
+    });
+    expect(clearTitle.status()).toBe(200);
+    const cleared = (await clearTitle.json()) as NoteDetail;
+    expect(cleared.title).toBeNull();
+    expect(cleared.content).toEqual(content);
+    expect(cleared.version).toBe(updated.version + 1);
+
+    const beforeNoOp = await requireNote(api, created.id);
+    const noOpResponse = await api.updateNoteRaw(created.id, {
+      expectedVersion: beforeNoOp.version,
+    });
+    expect(noOpResponse.status()).toBe(200);
+    const noOpResult = (await noOpResponse.json()) as NoteDetail;
+    expect(noOpResult.version).toBe(beforeNoOp.version);
+    expect(noOpResult.updatedAt).toBe(beforeNoOp.updatedAt);
+    const afterNoOp = await requireNote(api, created.id);
+    expect(afterNoOp.version).toBe(beforeNoOp.version);
+    expect(afterNoOp.updatedAt).toBe(beforeNoOp.updatedAt);
+    expect(afterNoOp).toEqual(beforeNoOp);
+  }
+);
+
+test(
+  'allows only one concurrent Note patch at the same expectedVersion',
+  { tag: ['@AC-69.6'] },
+  async ({ api }) => {
+    const created = await api.createNote({ title: uniqueTitle('Racing Note') });
+    const candidates = [uniqueTitle('Race winner candidate'), uniqueTitle('Race winner candidate')];
+    const responses = await Promise.all(
+      candidates.map((title) =>
+        api.updateNoteRaw(created.id, { expectedVersion: created.version, title })
+      )
+    );
+
+    expect(
+      responses.map((response) => response.status()).sort((left, right) => left - right)
+    ).toEqual([200, 409]);
+    const winnerIndex = responses.findIndex((response) => response.status() === 200);
+    const conflictIndex = responses.findIndex((response) => response.status() === 409);
+    if (winnerIndex < 0 || conflictIndex < 0)
+      throw new Error('Expected one winner and one conflict');
+
+    const winnerResponse = responses[winnerIndex];
+    const conflictResponse = responses[conflictIndex];
+    if (!winnerResponse || !conflictResponse) throw new Error('Expected both race responses');
+    const winner = (await winnerResponse.json()) as NoteDetail;
+    await readProblemDetails(conflictResponse, 409);
+    expect(winner.title).toBe(candidates[winnerIndex]);
+    expect(winner.version).toBe(created.version + 1);
+    expect(await requireNote(api, created.id)).toEqual(winner);
+  }
+);
+
+test(
+  'sorts and paginates the owner’s Active Notes with validated parameters',
+  { tag: ['@AC-69.7'] },
+  async ({ api }) => {
+    const titlePrefix = uniqueTitle('Sortable Note');
+    const createdNotes: CreatedNote[] = [];
+    for (let index = 0; index < 31; index += 1) {
+      createdNotes.push(
+        await api.createNote({
+          title: `${titlePrefix} ${String(index).padStart(2, '0')}`,
+        })
+      );
+    }
+    const seededNotes = await Promise.all(createdNotes.map((note) => requireNote(api, note.id)));
+    expect(seededNotes).toHaveLength(31);
+
+    // NoteController.list defaults page/size to 0/30 and caps size at 100
+    // (server/src/main/java/com/krishnamurti/horizon/note/web/NoteController.java:126-136).
+    // NoteRequestMapper.parseSort defaults to updated_desc
+    // (server/src/main/java/com/krishnamurti/horizon/note/web/NoteRequestMapper.java:175-181).
+    // NoteCollectionRepository.findPage orders title_asc by LOWER(title) ASC with nulls last,
+    // updated_desc by updated_at DESC then id DESC, and updated_asc by updated_at ASC then id ASC
+    // (server/src/main/java/com/krishnamurti/horizon/note/infrastructure/NoteCollectionRepository.java:31-35).
+    const expectedUpdatedDesc = sortByUpdatedAt(seededNotes, 'desc');
+    const defaultPage = await api.listNotes();
+    expect(defaultPage.page).toBe(0);
+    expect(defaultPage.size).toBe(30);
+    expect(defaultPage.hasNext).toBe(true);
+    expect(defaultPage.counts).toEqual({ active: 31, archived: 0 });
+    expect(defaultPage.items.map((note) => note.id)).toEqual(
+      expectedUpdatedDesc.slice(0, 30).map((note) => note.id)
+    );
+
+    const secondPage = await api.listNotes({ page: 1 });
+    expect(secondPage.page).toBe(1);
+    expect(secondPage.size).toBe(30);
+    expect(secondPage.hasNext).toBe(false);
+    expect(secondPage.items.map((note) => note.id)).toEqual(
+      expectedUpdatedDesc.slice(30).map((note) => note.id)
+    );
+
+    const maximumPage = await api.listNotes({ size: 100 });
+    expect(maximumPage.page).toBe(0);
+    expect(maximumPage.size).toBe(100);
+    expect(maximumPage.hasNext).toBe(false);
+    expect(maximumPage.items.map((note) => note.id)).toEqual(
+      expectedUpdatedDesc.map((note) => note.id)
+    );
+
+    const updatedAscending = await api.listNotes({ sort: 'updated_asc', size: 100 });
+    expect(updatedAscending.items.map((note) => note.id)).toEqual(
+      sortByUpdatedAt(seededNotes, 'asc').map((note) => note.id)
+    );
+    const expectedTitleAscending = [...seededNotes].sort((left, right) => {
+      const leftTitle = left.title?.toLowerCase() ?? null;
+      const rightTitle = right.title?.toLowerCase() ?? null;
+      if (leftTitle === null && rightTitle !== null) return 1;
+      if (leftTitle !== null && rightTitle === null) return -1;
+      if (leftTitle !== rightTitle) return (leftTitle ?? '') < (rightTitle ?? '') ? -1 : 1;
+      return left.id - right.id;
+    });
+    const titleAscending = await api.listNotes({ sort: 'title_asc', size: 100 });
+    expect(titleAscending.items.map((note) => note.id)).toEqual(
+      expectedTitleAscending.map((note) => note.id)
+    );
+
+    const invalidQueries: NoteListRawParams[] = [
+      { size: 101 },
+      { size: 0 },
+      { page: -1 },
+      { collection: 'bogus' },
+      { sort: 'bogus' },
+    ];
+    for (const params of invalidQueries) {
+      await expectValidationProblem(await api.listNotesRaw(params));
     }
   }
 );

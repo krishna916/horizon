@@ -122,6 +122,13 @@ export interface NoteListParams {
   sort?: 'updated_desc' | 'updated_asc' | 'title_asc';
 }
 
+export interface NoteListRawParams {
+  collection?: string;
+  page?: number;
+  size?: number;
+  sort?: string;
+}
+
 export interface CreateNoteInput {
   title?: string | null;
   content?: unknown;
@@ -138,11 +145,14 @@ export interface UpdateNoteInput {
 export function createApi(request: APIRequestContext) {
   const createNoteRaw = (
     input: CreateNoteInput | string,
-    idempotencyKey = randomUUID()
+    idempotencyKey: string | null = randomUUID()
   ): Promise<APIResponse> =>
     request.post('/api/v1/notes', {
       data: input,
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(idempotencyKey === null ? {} : { 'Idempotency-Key': idempotencyKey }),
+      },
     });
   const updateNoteRaw = (id: number, patch: UpdateNoteInput | string): Promise<APIResponse> =>
     request.patch(`/api/v1/notes/${id}`, {
@@ -158,6 +168,8 @@ export function createApi(request: APIRequestContext) {
     request.delete(`/api/v1/notes/${id}`, {
       headers: { 'X-Expected-Version': String(expectedVersion) },
     });
+  const listNotesRaw = (params: NoteListRawParams): Promise<APIResponse> =>
+    request.get('/api/v1/notes', { params });
 
   return {
     async createTask(input: CreateTaskInput): Promise<CreatedTask> {
@@ -339,13 +351,14 @@ export function createApi(request: APIRequestContext) {
     },
 
     async listNotes(params: NoteListParams = {}): Promise<NoteListResponse> {
-      const response = await request.get('/api/v1/notes', { params });
+      const response = await listNotesRaw(params);
       if (response.status() !== 200) {
         throw new Error(`Listing Notes failed: HTTP ${response.status()} ${await response.text()}`);
       }
       return (await response.json()) as NoteListResponse;
     },
 
+    listNotesRaw,
     archiveNote,
     deleteNote,
   };
