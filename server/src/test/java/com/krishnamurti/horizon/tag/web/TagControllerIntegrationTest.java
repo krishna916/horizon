@@ -43,12 +43,14 @@ class TagControllerIntegrationTest {
         ownerCookie = login(ownerEmail);
     }
 
+    // @covers AC-57.7
     @Test
     void rejectsUnauthenticatedSuggestions() throws Exception {
         mockMvc.perform(get("/api/v1/tags/suggestions").param("q", "h"))
                 .andExpect(status().isUnauthorized());
     }
 
+    // @covers AC-57.7
     @Test
     void suggestionsUseSessionOwnerAndIgnoreClientOwnerParameters() throws Exception {
         Long ownTagId = insertTag(ownerId, "Horizon");
@@ -75,6 +77,7 @@ class TagControllerIntegrationTest {
                 .andExpect(jsonPath("$.items[0].name").value("Horizon Private"));
     }
 
+    // @covers AC-57.7
     @Test
     void requiresQueryParameterAndReturnsEmptyForPresentBlankValue() throws Exception {
         mockMvc.perform(get("/api/v1/tags/suggestions").cookie(ownerCookie))
@@ -92,6 +95,7 @@ class TagControllerIntegrationTest {
                 .andExpect(jsonPath("$.items").isEmpty());
     }
 
+    // @covers AC-57.7
     @Test
     void rejectsControlsAndOverlongPrefixesButAcceptsOneHundredCodePoints() throws Exception {
         for (String prefix : new String[] {"\t", "Name\n", "😀".repeat(101)}) {

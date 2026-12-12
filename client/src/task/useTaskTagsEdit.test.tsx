@@ -86,6 +86,7 @@ describe('useTaskTagsEdit', () => {
     expect(result.current.draft).toEqual([{ id: 22 }]);
   });
 
+  // @covers AC-27.6
   it('ignores an old owner save after switching away and back while a new save is pending', async () => {
     const pending = deferredUpdates();
     const { Wrapper } = createWrapper();

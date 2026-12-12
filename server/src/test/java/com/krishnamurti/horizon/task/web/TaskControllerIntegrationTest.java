@@ -1282,6 +1282,7 @@ class TaskControllerIntegrationTest {
                 .andExpect(jsonPath("$.dueDate").value("2026-10-20"));
     }
 
+    // @covers AC-27.6
     @Test
     void patchTagSetsAreAtomicAndIndependentOfInboxAndTaskFields() throws Exception {
         createTask("Tag assignment", "{\"title\":\"Tag assignment\"}");
@@ -1336,6 +1337,7 @@ class TaskControllerIntegrationTest {
                 .isTrue();
     }
 
+    // @covers AC-27.6
     @Test
     void createResolvesExistingAndNewTagsWithinTheTaskSave() throws Exception {
         Long ownerId = userId(ownerEmail);
@@ -1408,6 +1410,7 @@ class TaskControllerIntegrationTest {
         assertThat(taskIdCountForTitle("Idempotent tags")).isEqualTo(1);
     }
 
+    // @covers AC-27.6
     @Test
     void patchForeignTagIdReturnsOwnerSafeNotFoundWithoutChangingLinks() throws Exception {
         createTask("Foreign tag assignment", "{\"title\":\"Foreign tag assignment\"}");

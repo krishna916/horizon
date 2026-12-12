@@ -31,6 +31,7 @@ class TaskTagAssociationRepositoryIntegrationTest {
         assertThat(indexExists("idx_task_tag_tag_id")).isTrue();
     }
 
+    // @covers AC-27.6
     @Test
     void associationReadsAndReplacementAreTaskOwnerScopedAndKeepUnassignedTags() {
         Long ownerId = createUserId();

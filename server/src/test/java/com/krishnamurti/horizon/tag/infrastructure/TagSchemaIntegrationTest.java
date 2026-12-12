@@ -31,6 +31,7 @@ class TagSchemaIntegrationTest {
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private PlatformTransactionManager transactionManager;
 
+    // @covers AC-56.1, AC-56.6
     @Test
     void schemaHasRequiredColumnsAndIndex() {
         assertThat(
@@ -85,6 +86,7 @@ class TagSchemaIntegrationTest {
         assertSqlState("23503", () -> insertTag(-1L, "Horizon"));
     }
 
+    // @covers AC-56.4
     @Test
     void concurrentCaseVariantsCommitOneTag() throws Exception {
         Long ownerId = createUserId();

@@ -151,7 +151,7 @@ async function installStatefulApi(page: Page, initialTasks: TaskDetail[] = []) {
   return { tasks, tags, requests };
 }
 
-test('createDraftCancelThenSaveAndReuseTag', async ({ page }) => {
+test('createDraftCancelThenSaveAndReuseTag', { tag: ['@AC-27.6'] }, async ({ page }) => {
   const fixture = await installStatefulApi(page);
   await page.goto('/tasks');
 
@@ -207,7 +207,7 @@ test('createDraftCancelThenSaveAndReuseTag', async ({ page }) => {
   expect([...fixture.tags.values()]).toEqual([architecture]);
 });
 
-test('editFullTagSetAndReload', async ({ page }) => {
+test('editFullTagSetAndReload', { tag: ['@AC-27.6'] }, async ({ page }) => {
   const fixture = await installStatefulApi(page, [
     task(7, 'Update the service guide', [
       { id: 1, name: 'Backend' },

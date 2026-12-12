@@ -55,6 +55,7 @@ class TagQueryServiceIntegrationTest {
                 .isEmpty();
     }
 
+    // @covers AC-27.6
     @Test
     void suggestionsAreOwnerScopedCaseInsensitiveLiteralPrefixAndIncludeUnusedTags() {
         Long ownerId = createUserId();

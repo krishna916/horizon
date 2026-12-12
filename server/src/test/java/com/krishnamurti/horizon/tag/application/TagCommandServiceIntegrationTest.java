@@ -39,6 +39,7 @@ class TagCommandServiceIntegrationTest {
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private PlatformTransactionManager transactionManager;
 
+    // @covers AC-27.6
     @Test
     void insertsAndReturnsFreshTag() {
         Long userId = createUserId();
@@ -52,6 +53,7 @@ class TagCommandServiceIntegrationTest {
         assertThat(countTags(userId, "horizon")).isEqualTo(1);
     }
 
+    // @covers AC-27.6
     @Test
     void resolvedTagIsSuggestedAfterCommitOnlyToItsOwner() {
         Long ownerId = createUserId();
@@ -66,6 +68,7 @@ class TagCommandServiceIntegrationTest {
         assertThat(tagQueryApi.suggest(otherOwnerId, "work")).isEmpty();
     }
 
+    // @covers AC-27.6
     @Test
     void reusesCaseInsensitiveNameAndPreservesFirstDisplaySpelling() {
         Long userId = createUserId();
@@ -148,6 +151,7 @@ class TagCommandServiceIntegrationTest {
         assertThat(timestamps(tag.id())).isEqualTo(before);
     }
 
+    // @covers AC-57.5
     @Test
     void concurrentCaseVariantsResolveToOneIdentity() throws Exception {
         Long userId = createUserId();

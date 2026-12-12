@@ -26,6 +26,7 @@ class TagRepositoryIntegrationTest {
     @Autowired private EntityManager entityManager;
     @Autowired private TagRepository tagRepository;
 
+    // @covers AC-56.1, AC-56.6
     @Test
     void persistsAndReloadsTagWithoutContentReference() {
         Long ownerId = createUserId();
