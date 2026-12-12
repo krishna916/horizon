@@ -168,6 +168,14 @@ export interface NoteUploadSnapshot {
   removedAt: string | null;
 }
 
+export type NoteTransferDisposition =
+  'VERIFIED' | 'ALREADY_VERIFIED' | 'RETRYABLE_FAILURE' | 'OUTCOME_UNKNOWN';
+
+export interface NoteTransferResponse {
+  disposition: NoteTransferDisposition;
+  upload: NoteUploadSnapshot;
+}
+
 export interface NoteImageMutationResponse {
   committedVersion: number;
   note: NoteDetail;
@@ -549,6 +557,15 @@ export function createApi(request: APIRequestContext) {
       const { fileId } = (await prepared.json()) as NoteUploadSnapshot;
       const transferred = await transferAttachmentRaw(noteId, fileId, fixture);
       await expectStatus(transferred, 200, 'Transferring Note attachment');
+      const transferResult = (await transferred.json()) as NoteTransferResponse;
+      if (
+        transferResult.disposition !== 'VERIFIED' &&
+        transferResult.disposition !== 'ALREADY_VERIFIED'
+      ) {
+        throw new Error(
+          `Transferring Note attachment did not verify: ${transferResult.disposition}`
+        );
+      }
       const finalized = await finalizeAttachmentRaw(noteId, fileId, expectedVersion);
       await expectStatus(finalized, 200, 'Finalizing Note attachment');
       return { fileId, note: (await finalized.json()) as NoteDetail };
@@ -595,6 +612,15 @@ export function createApi(request: APIRequestContext) {
       const { fileId } = (await prepared.json()) as NoteUploadSnapshot;
       const transferred = await transferImageRaw(noteId, fileId, fixture);
       await expectStatus(transferred, 200, 'Transferring Note inline image');
+      const transferResult = (await transferred.json()) as NoteTransferResponse;
+      if (
+        transferResult.disposition !== 'VERIFIED' &&
+        transferResult.disposition !== 'ALREADY_VERIFIED'
+      ) {
+        throw new Error(
+          `Transferring Note inline image did not verify: ${transferResult.disposition}`
+        );
+      }
       const finalized = await finalizeImageRaw(
         noteId,
         fileId,
