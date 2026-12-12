@@ -30,6 +30,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 @SpringBootTest(properties = "spring.jpa.hibernate.ddl-auto=validate")
 @AutoConfigureMockMvc
@@ -742,6 +743,65 @@ class NoteControllerIntegrationTest {
                 .andExpect(jsonPath("$.items[0].id").value(id))
                 .andExpect(jsonPath("$.counts.active").value(0))
                 .andExpect(jsonPath("$.counts.archived").value(1));
+    }
+
+    @Test
+    void lifecycleCommandResponseTimestampsEqualLaterReadBack() throws Exception {
+        String createBody =
+                mockMvc.perform(
+                                post("/api/v1/notes")
+                                        .cookie(ownerCookie)
+                                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content("{\"title\":\"Timestamp precision\"}"))
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        Number createdId = JsonPath.read(createBody, "$.id");
+        long id = createdId.longValue();
+        assertTimestampsMatchReadBack(id, createBody, "createdAt", "updatedAt");
+
+        // archivedAt is set by NoteCommandService itself, so it is the field that fails without the
+        // fix; createdAt/updatedAt are also truncated by BaseEntity's @PrePersist/@PreUpdate.
+        String archiveBody = lifecycleCommandBody(post("/api/v1/notes/{id}/archive", id), 0);
+        assertTimestampsMatchReadBack(id, archiveBody, "archivedAt", "createdAt", "updatedAt");
+
+        String restoreBody = lifecycleCommandBody(post("/api/v1/notes/{id}/restore", id), 1);
+        Map<String, Object> restored = JsonPath.read(restoreBody, "$");
+        assertThat(restored.get("archivedAt")).as("archivedAt after restore").isNull();
+        mockMvc.perform(get("/api/v1/notes/{id}", id).cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.archivedAt").doesNotExist());
+        assertTimestampsMatchReadBack(id, restoreBody, "createdAt", "updatedAt");
+    }
+
+    private String lifecycleCommandBody(MockHttpServletRequestBuilder request, long expectedVersion)
+            throws Exception {
+        return mockMvc.perform(
+                        request.cookie(ownerCookie)
+                                .header("X-Expected-Version", String.valueOf(expectedVersion)))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+    }
+
+    private void assertTimestampsMatchReadBack(long id, String commandBody, String... fields)
+            throws Exception {
+        String readBody =
+                mockMvc.perform(get("/api/v1/notes/{id}", id).cookie(ownerCookie))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        for (String field : fields) {
+            String commandValue = JsonPath.parse(commandBody).read("$." + field, String.class);
+            assertThat(commandValue).as(field).isNotNull();
+            assertThat(JsonPath.parse(readBody).read("$." + field, String.class))
+                    .as(field)
+                    .isEqualTo(commandValue);
+        }
     }
 
     private long createNote(String body) throws Exception {

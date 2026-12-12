@@ -1,12 +1,12 @@
 package com.krishnamurti.horizon.note.domain;
 
 import com.krishnamurti.horizon.shared.domain.BaseEntity;
+import com.krishnamurti.horizon.shared.domain.UtcTimestamps;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -96,7 +96,7 @@ public class Note extends BaseEntity {
     }
 
     public void touchMetadata() {
-        setUpdatedAt(OffsetDateTime.now(ZoneOffset.UTC));
+        setUpdatedAt(UtcTimestamps.now());
     }
 
     public Long getUserId() {

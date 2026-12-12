@@ -5,11 +5,10 @@ import com.krishnamurti.horizon.note.api.NoteRecoverySnapshot;
 import com.krishnamurti.horizon.note.domain.Note;
 import com.krishnamurti.horizon.note.domain.NoteCreationIntent;
 import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
+import com.krishnamurti.horizon.shared.domain.UtcTimestamps;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.persistence.OptimisticLockException;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -120,7 +119,7 @@ public class NoteCommandService implements NoteRecoveryApi {
                 switch (action) {
                     case ARCHIVE -> {
                         boolean wasArchived = note.getArchivedAt() != null;
-                        note.archive(OffsetDateTime.now(ZoneOffset.UTC));
+                        note.archive(UtcTimestamps.now());
                         yield !wasArchived;
                     }
                     case RESTORE_ARCHIVED -> {
@@ -130,7 +129,7 @@ public class NoteCommandService implements NoteRecoveryApi {
                     }
                     case DELETE -> {
                         boolean wasDeleted = note.getDeletedAt() != null;
-                        note.softDelete(OffsetDateTime.now(ZoneOffset.UTC));
+                        note.softDelete(UtcTimestamps.now());
                         yield !wasDeleted;
                     }
                     case RESTORE_DELETED -> {
