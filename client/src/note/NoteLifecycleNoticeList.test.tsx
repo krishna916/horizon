@@ -96,6 +96,7 @@ describe('NoteLifecycleNoticeList', () => {
     expect(screen.getByRole('button', { name: 'Undo Note 8 delete' })).toBeVisible();
   });
 
+  // @covers AC-73.5
   it('offers Retry but no Undo when delete outcome is unconfirmed', async () => {
     const remove = vi.spyOn(noteApi, 'softDelete').mockRejectedValueOnce(new Error('timeout'));
     setup();
@@ -169,6 +170,7 @@ describe('NoteLifecycleNoticeList', () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  // @covers AC-73.5
   it('disables same-Note Card/List actions while Undo is pending and re-enables them afterward', async () => {
     vi.spyOn(noteApi, 'archive').mockResolvedValue({
       data: note(7, 9, '2026-11-21T11:00:00Z'),

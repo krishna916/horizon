@@ -161,6 +161,7 @@ const httpError = (status: number) =>
   Object.assign(new Error(`HTTP ${status}`), { response: { status } });
 
 describe('NoteLifecycleProvider', () => {
+  // @covers AC-73.5
   it('uses the server returned version for archive Undo and removes the old list row', async () => {
     const archived = detail(8, '2026-11-21T11:00:00Z');
     const archive = vi.spyOn(noteApi, 'archive').mockResolvedValue({ data: archived } as never);
@@ -182,6 +183,7 @@ describe('NoteLifecycleProvider', () => {
     await waitFor(() => expect(restore).toHaveBeenCalledWith(7, 8));
   });
 
+  // @covers AC-73.5
   it('keeps uncertain deletion retryable at the original expected version', async () => {
     const remove = vi
       .spyOn(noteApi, 'softDelete')
@@ -453,6 +455,7 @@ describe('NoteLifecycleProvider', () => {
     setCurrentSessionEpoch(0);
   });
 
+  // @covers AC-73.5
   it('treats a DELETE 409 as a conflict, not an unconfirmed deletion', async () => {
     const remove = vi.spyOn(noteApi, 'softDelete').mockRejectedValue(httpError(409));
     setup();
