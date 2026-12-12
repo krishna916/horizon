@@ -138,6 +138,7 @@ export interface CreateNoteInput {
 export interface UpdateNoteInput {
   title?: string | null;
   content?: unknown;
+  tags?: TaskTagInput[];
   expectedVersion: number;
 }
 
@@ -315,8 +316,11 @@ export function createApi(request: APIRequestContext) {
 
     createNoteRaw,
 
-    async createNote(input: CreateNoteInput): Promise<CreatedNote> {
-      const response = await createNoteRaw(input);
+    async createNote(
+      input: CreateNoteInput,
+      idempotencyKey: string = randomUUID()
+    ): Promise<CreatedNote> {
+      const response = await createNoteRaw(input, idempotencyKey);
       if (response.status() !== 201) {
         throw new Error(`Creating Note failed: HTTP ${response.status()} ${await response.text()}`);
       }
