@@ -310,20 +310,17 @@ test(
     await expect(page.getByRole('list', { name: 'Notes cards' })).toBeVisible();
     const card = page.locator('article[data-note-row]').filter({ hasText: title });
     const cardTagGroup = card.locator('[aria-label="Note Tags"]');
-    const cardTags = (await cardTagGroup.locator(':scope > span').allTextContents()).map((text) =>
-      text.trim()
-    );
-    expect(cardTags).toEqual([expectedNames[0], expectedNames[1], '+1']);
+    await expect(cardTagGroup.locator(':scope > span')).toHaveText([
+      ...expectedNames.slice(0, 2),
+      '+1',
+    ]);
 
     await page.getByRole('button', { name: 'List', exact: true }).click();
     const notesList = page.getByRole('list', { name: 'Notes list' });
     await expect(notesList).toBeVisible();
     const row = notesList.getByRole('listitem').filter({ hasText: title });
     const rowTagGroup = row.locator('[aria-label="Note Tags"]');
-    const rowTags = (await rowTagGroup.locator(':scope > span').allTextContents()).map((text) =>
-      text.trim()
-    );
-    expect(rowTags).toEqual(expectedNames);
-    expect(rowTags).not.toContain(bravo);
+    await expect(rowTagGroup.locator(':scope > span')).toHaveText(expectedNames);
+    await expect(rowTagGroup).not.toContainText(bravo);
   }
 );
