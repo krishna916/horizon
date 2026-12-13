@@ -223,3 +223,15 @@ The changes in this proof update are limited to the Playwright spec and this evi
    ```
 
 The validator acceptance suite already passed after the shared synthetic PDF fixture construction was updated (`server/`: `./mvnw -o -Duser.timezone=UTC -Dtest=PdfFileValidatorTest test`, 7 tests). No fixture or validator code changed in X80-02, so that result remains applicable. If the role-aware production run or fallback proof fails, stop at the Task 3 gate and report the evidence before choosing another isolation mechanism.
+
+## Checkpoint 1 — complete (2026-12-13)
+
+The owner confirmed Checkpoint 1 complete after Tasks 1–3. The baseline evidence is in the baseline table above; the four concurrent SeaweedFS failures passed 11/11 in isolation, and client verification passed after the documented mocked Playwright rerun under normal load. Task 2 records exact stable dependency pins (`react-markdown` 10.1.0, `remark-gfm` 4.0.1, `mermaid` 12.4.1), no new audit advisory set, and successful development and production-preview Mermaid isolation proofs. Task 3 records the Chrome 158 native `<embed>` proof under X80-01/X80-02, the accepted hostile fixture set, and the headless fallback.
+
+Claude verified Task 3 as commit `8599419`: headed production-preview proof **1 passed** with role-aware frame, Horizon storage/cookie canary, network, sink, WebSocket, same-origin API, navigation and visible-marker checks; headless fallback **1 passed**; `PdfFileValidatorTest` **7/7 passed** with the unchanged validator. Claude reported lint passing with four pre-existing warnings and Prettier passing. The PDF preview variant is now selected as native `<embed>` within the approved #68 modal. Checkpoint 1 has no remaining feasibility gate; the recorded browser evidence remains specific to Chrome 158 and the residual risks listed above.
+
+## Task 4 — Note-local attachment preview policy
+
+The API audit confirmed `FileMetadata` and `FileFormat` are public records/types under `file.api.model`; the Note policy imports only those API types and does not depend on File infrastructure or upload configuration.
+
+The parameterized policy test covers all seven previewable formats at the inclusive byte cap and at cap plus one, all five download-only formats through both `maxBytes` and `requirePreviewable`, one-byte verified metadata, null format, typed reasons, and the generic message. The first local RED command was `server/`: `./mvnw -o -Duser.timezone=UTC -Dspotless.check.skip=true -Dtest=AttachmentPreviewPolicyTest test` → **expected compile failure** because `AttachmentPreviewPolicy` and `NoteAttachmentPreviewException` did not exist; Spotless was skipped, and no test assertions ran. After implementation, the same command → **PASS**, 27 tests, 0 failures/errors/skips. The command without `-Dspotless.check.skip=true`, after Claude runs `spotless:apply`, remains pending formatted verification.
