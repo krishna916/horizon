@@ -1,21 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { createApi, type NoteDetail } from '../support/api';
+import type { NoteDetail } from '../support/api';
 import { CSV_FILE, TEXT_FILE } from '../support/files';
 import { expect, test } from '../support/fixtures';
-
-type NotesApi = ReturnType<typeof createApi>;
-
-function uniqueTitle(label: string): string {
-  return `${label} ${randomUUID()}`;
-}
-
-function textDocument(text: string): Record<string, unknown> {
-  return {
-    type: 'doc',
-    content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
-  };
-}
+import {
+  instantNanoseconds,
+  requireNote,
+  textDocument,
+  uniqueTitle,
+} from '../support/note-file-helpers';
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -23,21 +16,6 @@ function escapeRegExp(value: string): string {
 
 function fileInput(fixture: { name: string; mimeType: string; buffer: Buffer }) {
   return { name: fixture.name, mimeType: fixture.mimeType, buffer: fixture.buffer };
-}
-
-function instantNanoseconds(value: string): bigint {
-  const match = /^(.*?)(?:\.(\d+))?Z$/.exec(value);
-  if (!match) throw new Error(`Expected an ISO-8601 UTC instant, received ${value}`);
-  const milliseconds = Date.parse(`${match[1]}Z`);
-  if (!Number.isFinite(milliseconds)) throw new Error(`Invalid instant ${value}`);
-  return BigInt(milliseconds) * 1_000_000n + BigInt((match[2] ?? '').padEnd(9, '0'));
-}
-
-async function requireNote(api: NotesApi, id: number): Promise<NoteDetail> {
-  const result = await api.getNote(id);
-  expect(result.status).toBe(200);
-  if (!result.note) throw new Error(`Note ${id} was not returned`);
-  return result.note;
 }
 
 test(
@@ -126,6 +104,93 @@ test(
     const afterReload = await requireNote(api, created.id);
     expect(afterReload.version).toBe(removed.version);
     expect(afterReload.attachmentCount).toBe(0);
+  }
+);
+
+test(
+  'saves a pending Note title before confirming attachment removal',
+  { tag: ['@AC-78.4'] },
+  async ({ api, page }) => {
+    const originalTitle = uniqueTitle('Save before attachment removal');
+    const updatedTitle = `${originalTitle} edited`;
+    const created = await api.createNote({ title: originalTitle });
+    const attached = await api.uploadAttachment(created.id, TEXT_FILE, created.version);
+    const notePath = `/api/v1/notes/${created.id}`;
+    const attachmentPath = `${notePath}/files/${attached.fileId}`;
+    const mutationOrder: string[] = [];
+    let deleteExpectedVersion: string | undefined;
+
+    await page.goto(`/notes/${created.id}`);
+    const titleInput = page.getByRole('textbox', { name: 'Note title' });
+    await expect(titleInput).toHaveValue(originalTitle);
+    const attachedFiles = page.getByRole('list', { name: 'Attached files' });
+    const remove = page.getByRole('button', { name: `Remove ${TEXT_FILE.name}`, exact: true });
+    await expect(attachedFiles.getByRole('listitem')).toHaveCount(1);
+
+    page.on('request', (request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (request.method() === 'PATCH' && pathname === notePath) {
+        mutationOrder.push('PATCH request');
+      }
+      if (request.method() === 'DELETE' && pathname === attachmentPath) {
+        mutationOrder.push('DELETE request');
+        deleteExpectedVersion = request.headers()['x-expected-version'];
+      }
+    });
+    page.on('response', (response) => {
+      if (
+        response.request().method() === 'PATCH' &&
+        new URL(response.url()).pathname === notePath
+      ) {
+        mutationOrder.push('PATCH response');
+      }
+    });
+    const patchResponsePromise = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PATCH' && new URL(response.url()).pathname === notePath
+    );
+
+    await titleInput.fill(updatedTitle);
+    await remove.click();
+    const dialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
+    await expect(dialog).toBeVisible();
+    const deleteResponsePromise = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'DELETE' &&
+        new URL(response.url()).pathname === attachmentPath
+    );
+    await dialog.getByRole('button', { name: 'Remove file', exact: true }).click();
+
+    const patchResponse = await patchResponsePromise;
+    expect(patchResponse.status()).toBe(200);
+    const patchedNote = (await patchResponse.json()) as NoteDetail;
+    expect(patchedNote.title).toBe(updatedTitle);
+    expect(patchedNote.version).toBe(attached.note.version + 1);
+    const patchResponseIndex = mutationOrder.indexOf('PATCH response');
+    const deleteRequestIndex = mutationOrder.indexOf('DELETE request');
+    expect(patchResponseIndex).toBeGreaterThanOrEqual(0);
+    expect(deleteRequestIndex).toBeGreaterThan(patchResponseIndex);
+    expect(deleteExpectedVersion).toBe(String(patchedNote.version));
+
+    const deleteResponse = await deleteResponsePromise;
+    expect(deleteResponse.status()).toBe(200);
+    const removedNote = (await deleteResponse.json()) as NoteDetail;
+    expect(removedNote.title).toBe(updatedTitle);
+    expect(removedNote.attachmentCount).toBe(0);
+    expect(removedNote.version).toBe(attached.note.version + 2);
+
+    await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
+    await page.reload();
+    await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
+    await expect(titleInput).toHaveValue(updatedTitle);
+    await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
+    await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
+
+    const persisted = await requireNote(api, created.id);
+    expect(persisted.title).toBe(updatedTitle);
+    expect(persisted.attachmentCount).toBe(0);
+    expect(persisted.version).toBe(attached.note.version + 2);
+    expect((await api.listAttachments(created.id)).items).toEqual([]);
   }
 );
 

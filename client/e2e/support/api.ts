@@ -155,11 +155,6 @@ export interface NoteAttachmentList {
   items: NoteAttachment[];
 }
 
-export interface NoteUploadPolicy {
-  maxFileSizeBytes: number;
-  supportedFormats: string[];
-}
-
 export interface NoteUploadSnapshot {
   fileId: string;
   lifecycle: string;
@@ -186,14 +181,10 @@ export interface InsertedNoteImage {
   receipt: NoteImageMutationResponse;
 }
 
-interface CreateFileFirstNoteInput extends CreateNoteInput {
-  creationIntent: 'FILE_FIRST';
-}
-
 /** Seeds data through the real HTTP API as the user owning `request`'s session. */
 export function createApi(request: APIRequestContext) {
   const createNoteRaw = (
-    input: CreateNoteInput | CreateFileFirstNoteInput | string,
+    input: CreateNoteInput | string,
     idempotencyKey: string | null = randomUUID()
   ): Promise<APIResponse> =>
     request.post('/api/v1/notes', {
@@ -533,12 +524,6 @@ export function createApi(request: APIRequestContext) {
     deleteNote,
     restoreDeletedNote,
 
-    async getFilePolicy(): Promise<NoteUploadPolicy> {
-      const response = await request.get('/api/v1/notes/files/policy');
-      await expectStatus(response, 200, 'Getting Note file policy');
-      return (await response.json()) as NoteUploadPolicy;
-    },
-
     prepareAttachmentRaw,
     transferAttachmentRaw,
     inspectAttachmentUploadRaw,
@@ -585,13 +570,6 @@ export function createApi(request: APIRequestContext) {
       const response = await removeAttachmentRaw(noteId, fileId, expectedVersion);
       await expectStatus(response, 200, 'Removing Note attachment');
       return (await response.json()) as NoteDetail;
-    },
-
-    async createFileFirstNote(input: CreateNoteInput): Promise<CreatedNote> {
-      const response = await createNoteRaw({ ...input, creationIntent: 'FILE_FIRST' });
-      await expectStatus(response, 201, 'Creating file-first Note');
-      const { id, title, version } = (await response.json()) as CreatedNote;
-      return { id, title, version };
     },
 
     prepareImageRaw,

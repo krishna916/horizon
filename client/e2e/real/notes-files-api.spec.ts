@@ -1,28 +1,21 @@
-import { randomUUID } from 'node:crypto';
 import type { APIResponse } from '@playwright/test';
 import { createApi, type NoteDetail } from '../support/api';
 import { CSV_FILE, PNG_IMAGE, SECOND_PNG_IMAGE, TEXT_FILE } from '../support/files';
 import { expect, test } from '../support/fixtures';
 import { createOtherOwnerContext, uniqueTagName } from '../support/tag-test-helpers';
-
-type NotesApi = ReturnType<typeof createApi>;
+import {
+  imageFileIds,
+  instantNanoseconds,
+  requireNote,
+  textDocument,
+  uniqueTitle,
+} from '../support/note-file-helpers';
 
 interface NoteProblemDetails {
   title?: string;
   status: number;
   detail?: string;
   instance?: string;
-}
-
-function uniqueTitle(label: string): string {
-  return `${label} ${randomUUID()}`;
-}
-
-function textDocument(text: string): Record<string, unknown> {
-  return {
-    type: 'doc',
-    content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
-  };
 }
 
 function imageDocument(fileId: string, occurrences = 1): Record<string, unknown> {
@@ -35,34 +28,6 @@ function imageDocument(fileId: string, occurrences = 1): Record<string, unknown>
   };
 }
 
-function imageFileIds(document: unknown): string[] {
-  const found: string[] = [];
-  const visit = (value: unknown): void => {
-    if (Array.isArray(value)) {
-      value.forEach(visit);
-      return;
-    }
-    if (typeof value !== 'object' || value === null) return;
-    const node = value as Record<string, unknown>;
-    if (node.type === 'image' && typeof node.attrs === 'object' && node.attrs !== null) {
-      const fileId = (node.attrs as Record<string, unknown>).fileId;
-      if (typeof fileId === 'string') found.push(fileId);
-    }
-    visit(node.content);
-  };
-  visit(document);
-  return found;
-}
-
-function instantNanoseconds(value: string): bigint {
-  const match = /^(.*?)(?:\.(\d+))?Z$/.exec(value);
-  if (!match) throw new Error(`Expected an ISO-8601 UTC instant, received ${value}`);
-  const milliseconds = Date.parse(`${match[1]}Z`);
-  if (!Number.isFinite(milliseconds)) throw new Error(`Invalid instant ${value}`);
-  const fractionalNanoseconds = BigInt((match[2] ?? '').padEnd(9, '0'));
-  return BigInt(milliseconds) * 1_000_000n + fractionalNanoseconds;
-}
-
 async function readProblemDetails(
   response: APIResponse,
   expectedStatus: number
@@ -72,13 +37,6 @@ async function readProblemDetails(
   const problem = (await response.json()) as NoteProblemDetails;
   expect(problem.status).toBe(expectedStatus);
   return problem;
-}
-
-async function requireNote(api: NotesApi, id: number): Promise<NoteDetail> {
-  const result = await api.getNote(id);
-  expect(result.status).toBe(200);
-  if (!result.note) throw new Error(`Note ${id} was not returned`);
-  return result.note;
 }
 
 function expectPrivateBody(body: string): void {
@@ -354,9 +312,10 @@ test(
 
     const archived = await api.archiveNote(created.id, inserted.receipt.note.version);
     expect(archived.status()).toBe(200);
+    const archivedNote = (await archived.json()) as NoteDetail;
     expect((await api.getImageContentRaw(created.id, inserted.fileId)).status()).toBe(200);
 
-    const deleted = await api.deleteNote(created.id, inserted.receipt.note.version + 1);
+    const deleted = await api.deleteNote(created.id, archivedNote.version);
     expect(deleted.status()).toBe(200);
     const deletion = (await deleted.json()) as { id: number; version: number };
     await readProblemDetails(await api.getImageContentRaw(created.id, inserted.fileId), 404);

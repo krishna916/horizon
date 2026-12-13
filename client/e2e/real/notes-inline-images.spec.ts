@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
-import { createApi, type NoteDetail } from '../support/api';
+import type { createApi } from '../support/api';
 import { PNG_IMAGE } from '../support/files';
 import { expect, test } from '../support/fixtures';
+import { imageFileIds, requireNote, textDocument, uniqueTitle } from '../support/note-file-helpers';
 
 type NotesApi = ReturnType<typeof createApi>;
 
@@ -10,17 +10,6 @@ interface ObservedRequest {
   method: string;
   origin: string;
   pathname: string;
-}
-
-function uniqueTitle(label: string): string {
-  return `${label} ${randomUUID()}`;
-}
-
-function textDocument(text: string): Record<string, unknown> {
-  return {
-    type: 'doc',
-    content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
-  };
 }
 
 function documentWithImage(fileId: string, text: string): Record<string, unknown> {
@@ -31,20 +20,6 @@ function documentWithImage(fileId: string, text: string): Record<string, unknown
       { type: 'image', attrs: { fileId, alt: 'Notes inline image fixture' } },
     ],
   };
-}
-
-function imageFileIds(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap(imageFileIds);
-  if (typeof value !== 'object' || value === null) return [];
-  const node = value as { type?: unknown; attrs?: unknown; content?: unknown };
-  const attributes =
-    typeof node.attrs === 'object' && node.attrs !== null
-      ? (node.attrs as Record<string, unknown>)
-      : null;
-  return [
-    ...(node.type === 'image' && typeof attributes?.fileId === 'string' ? [attributes.fileId] : []),
-    ...imageFileIds(node.content),
-  ];
 }
 
 function observeRequests(page: Page): ObservedRequest[] {
@@ -58,13 +33,6 @@ function observeRequests(page: Page): ObservedRequest[] {
 
 function expectRequestsStayOnApp(requests: ObservedRequest[], appOrigin: string): void {
   expect(requests.filter((request) => request.origin !== appOrigin)).toEqual([]);
-}
-
-async function requireNote(api: NotesApi, noteId: number): Promise<NoteDetail> {
-  const result = await api.getNote(noteId);
-  expect(result.status).toBe(200);
-  if (!result.note) throw new Error(`Note ${noteId} was not returned`);
-  return result.note;
 }
 
 async function seedImageNote(
@@ -244,21 +212,29 @@ test(
     await expect(trashDialog).toBeVisible();
     await trashDialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
+    await expect(page.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
+    expect((await api.getNote(noteId)).status).toBe(404);
+    expect((await api.getImageContentRaw(noteId, fileId)).status()).toBe(404);
     await page.getByRole('button', { name: `Undo Note ${noteId} delete` }).click();
 
     const restoredHeading = page.getByRole('heading', { name: title, exact: true });
     await expect(restoredHeading).toBeVisible();
     await restoredHeading.click();
     await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+    const readsBeforeReload = requests.filter(
+      (request) => request.method === 'GET' && request.pathname === contentPath
+    ).length;
     await page.reload();
     const image = page.locator('[data-note-image] img');
     await expect(image).toBeVisible();
     await expect(image).toHaveAttribute('src', /^blob:/);
     await expect
-      .poll(() =>
-        requests.some((request) => request.method === 'GET' && request.pathname === contentPath)
+      .poll(
+        () =>
+          requests.filter((request) => request.method === 'GET' && request.pathname === contentPath)
+            .length
       )
-      .toBe(true);
+      .toBeGreaterThan(readsBeforeReload);
 
     const persisted = await requireNote(api, noteId);
     expect(persisted.imageCount).toBe(1);
