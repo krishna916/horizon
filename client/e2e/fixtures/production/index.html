@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mermaid production proof harness</title>
+  </head>
+  <body>
+    <main>
+      <h1>Mermaid production proof harness</h1>
+      <label for="mermaid-source">Diagram source</label>
+      <textarea id="mermaid-source" data-testid="mermaid-source" rows="8" cols="60">
+flowchart TD
+  A[A] --> B[B]</textarea>
+      <label for="mermaid-theme">Theme</label>
+      <select id="mermaid-theme" data-testid="mermaid-theme">
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+      <button data-testid="render-mermaid" type="button">Render diagram</button>
+      <output data-testid="render-state" data-state="loading" aria-live="polite"
+        >Loading sandbox</output
+      >
+      <iframe data-testid="mermaid-frame" title="Mermaid diagram preview"></iframe>
+    </main>
+    <script type="module" src="../attachment-preview-harness.tsx"></script>
+  </body>
+</html>
