@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { lazy, Suspense, useId, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useNoteModal } from '../../useNoteModal';
@@ -7,6 +7,10 @@ import type { PreviewFailure } from './attachmentPreviewPolicy';
 import type { PreviewPayload, PreviewState } from './useAttachmentPreview';
 import { ImagePreview } from './ImagePreview';
 import { PdfPreview } from './PdfPreview';
+
+const LazyMarkdownPreview = lazy(() =>
+  import('./MarkdownPreview').then(({ MarkdownPreview }) => ({ default: MarkdownPreview }))
+);
 
 interface RendererFailure {
   readonly payloadKey: string;
@@ -84,7 +88,7 @@ export function AttachmentPreviewDialog({
         </Button>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+      <div data-preview-scroll-container className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
         {state.status === 'loading' && (
           <div
             role="status"
@@ -117,7 +121,7 @@ export function AttachmentPreviewDialog({
 
         {state.status === 'ready' &&
           !displayedFailure &&
-          renderPayload(state.payload, attachment, reportRendererFailure)}
+          renderPayload(state.payload, attachment, state.identity, reportRendererFailure)}
 
         {state.status === 'idle' && <div className="min-h-64" aria-hidden="true" />}
       </div>
@@ -181,6 +185,7 @@ function PreviewFailureView({
 function renderPayload(
   payload: PreviewPayload,
   attachment: Attachment,
+  identity: Extract<PreviewState, { status: 'ready' }>['identity'],
   onFailure: (failure: PreviewFailure) => void
 ) {
   switch (payload.kind) {
@@ -201,7 +206,16 @@ function renderPayload(
         />
       );
     case 'markdown':
-      return <PreviewPlaceholder label="Markdown" />;
+      return (
+        <Suspense fallback={<PreviewLoading label="Markdown" />}>
+          <LazyMarkdownPreview
+            source={payload.source}
+            theme={getResolvedTheme()}
+            identity={identity}
+            onFailure={onFailure}
+          />
+        </Suspense>
+      );
     case 'mermaid':
       return <PreviewPlaceholder label="Mermaid" />;
   }
@@ -217,6 +231,22 @@ function PreviewPlaceholder({ label }: { readonly label: string }) {
       <p className="text-sm text-muted-foreground">{label} preview will be available soon.</p>
     </div>
   );
+}
+
+function PreviewLoading({ label }: { readonly label: string }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="mx-auto flex min-h-64 items-center justify-center"
+    >
+      <span className="text-sm text-muted-foreground">Loading {label} preview…</span>
+    </div>
+  );
+}
+
+function getResolvedTheme(): 'light' | 'dark' {
+  return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
 }
 
 function getPayloadKey(

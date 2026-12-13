@@ -319,11 +319,32 @@ Final offline verification from `client/`:
 
 One broad run launched Vitest, TypeScript and ESLint together and timed out in the synthetic 50 MiB case and an unrelated #79 image-editor test; **349/351** passed. Re-running the complete 24-file suite by itself passed **351/351** in 4.52 seconds, so no test timeout or retry setting was changed.
 
-### Checkpoint 3 — local gate complete; browser evidence pending
+### Checkpoint 3 — complete (2026-12-14)
 
-The Task 7–9 local gate is satisfied: image/PDF and download-only modal paths are wired; lifecycle and stale response checks pass; preview and original download use separate fresh authorized requests; and opening/closing preview does not mutate the Note. The Task 9 plan also requests browser evidence for the original download handoff. Claude must run the existing #78/#79 browser regressions before this checkpoint is marked complete:
+The Task 7–9 local gate is satisfied: image/PDF and download-only modal paths are wired; lifecycle and stale response checks pass; preview and original download use separate fresh authorized requests; and opening/closing preview does not mutate the Note. The Task 9 plan also requests browser evidence for the original download handoff. The owner reviewed and verified Task 9, then committed it as `06091da`.
 
-- From `client/`: `npm run test:e2e -- e2e/mocked/notes-attachments.spec.ts e2e/mocked/notes-inline-images.spec.ts`.
-- From `client/` with the real application stack running: `npm run test:e2e:real -- e2e/real/notes-attachments.spec.ts e2e/real/notes-inline-images.spec.ts`.
+Claude's browser regressions from `client/` passed: mocked `npm run test:e2e -- e2e/mocked/notes-attachments.spec.ts e2e/mocked/notes-inline-images.spec.ts` → **27 passed**; real `npm run test:e2e:real -- e2e/real/notes-attachments.spec.ts e2e/real/notes-inline-images.spec.ts` → **9 passed**. These verify the existing app-hosted download event, suggested filename and original bytes, plus the existing inline-image workflow. No disk-save success is inferred from the download button click.
 
-These existing browser suites verify the app-hosted original download event/filename/bytes and preserve the inline-image workflow. No browser claim is made until Claude returns the actual results. As specified by the approved plan, the intermediate Markdown/Mermaid placeholders still mean the feature is not release-ready; their work is in Checkpoint 4.
+**Checkpoint 3 gate: complete.** The intermediate Markdown/Mermaid placeholders still mean the feature is not release-ready; their work remains in Checkpoint 4.
+
+## Task 10 — restricted read-only Markdown (complete)
+
+The initial Task 10 RED ran from `client/` with `npm run test -- src/note/attachments/preview/markdownPreviewPolicy.test.ts src/note/attachments/preview/MarkdownPreview.test.tsx src/note/attachments/preview/AttachmentPreviewDialog.test.tsx`. The two new suites failed import resolution because their planned implementation files did not exist, and the dialog regression failed because Markdown still showed its placeholder. These were expected missing-implementation failures, not test syntax or harness errors.
+
+After the X80-05 tests were added, `npm run test -- src/note/attachments/preview/MarkdownPreview.test.tsx` produced a second meaningful RED: **2 failed, 19 passed**. Both failures showed the intended missing behavior: the `FAQ & Tips` heading and fragment target had no `id` attribute.
+
+The implementation adds an iterative mdast node-budget plugin that counts nodes and derives Mermaid ordinals and heading IDs in the actual parsing pass. Markdown uses `react-markdown` 10.1.0 and `remark-gfm` 4.0.1 with a fixed element/component allowlist, `skipHtml`, HTTP(S)-only external URLs, inert blocked URLs and images, disabled GFM task checkboxes, and a generic error boundary. Headings receive policy-generated IDs; fragment clicks resolve exact IDs only within the preview and adjust only the dialog's marked scroll container, without changing URL/history or scrolling an outer element. The lazy dialog renders Markdown and keeps Mermaid as an inert source/ordinal slot for Tasks 11–12. No raw HTML, Tiptap, Note persistence, or new dependency was added.
+
+### Execution decision X80-05 — owner-approved 2026-12-14
+
+Use in-house GitHub-style heading IDs: lowercase; retain Unicode letters/digits, spaces, hyphens and underscores; remove all other characters; replace each individual space with one hyphen without collapsing runs; suffix repeated base IDs with `-1`, `-2`, and so on in document order. IDs and fragment resolution are preview-local; fragment links match the generated heading slug exactly. No new dependency. The implementation and tests cover `FAQ & Tips` → `faq--tips`, repeated headings → `faq--tips-1` / `faq--tips-2`, punctuation removal, Unicode letters/digits, all six heading levels, exact local fragment navigation, and no URL/history/outer-scroll changes.
+
+Final local verification from `client/`:
+
+- `npm run test -- src/note/attachments/preview/markdownPreviewPolicy.test.ts src/note/attachments/preview/MarkdownPreview.test.tsx src/note/attachments/preview/AttachmentPreviewDialog.test.tsx` → **3 files, 48 tests passed**.
+- `npm run typecheck` → **PASS**.
+- `npm run build` → **PASS**; the lazy `MarkdownPreview` chunk is **172.68 kB (52.04 kB gzip)**. The build still reports the existing `TagSelector` chunk over 500 kB and Mermaid plugin timing warning.
+- `npm run lint` → **exit 0**, four existing Fast Refresh warnings in unchanged files.
+- Prettier write/check and `git diff --check` → **PASS**.
+
+The focused tests prove exactly 20,000 syntax nodes render and 20,001 fail before any partial list mounts. A 20,001-level blockquote input is caught at the preview boundary after the upstream parser raises a stack overflow; it renders the generic unavailable state and does not mount partial content. This is an observed safe failure, not a claim that parser CPU or stack use is bounded by the node plugin. No browser, Docker, or localhost check is required by Task 10; Tasks 11–12 remain untouched.

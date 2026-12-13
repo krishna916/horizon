@@ -256,7 +256,7 @@ describe('AttachmentPreviewDialog', () => {
     expect(fallbackFocus).toHaveBeenCalledOnce();
   });
 
-  it('shows a read-only placeholder for Markdown and Mermaid until their renderers are added', () => {
+  it('renders Markdown read-only and keeps Mermaid in its Task 12 placeholder', async () => {
     const markdownState: PreviewState = {
       status: 'ready',
       identity,
@@ -266,8 +266,10 @@ describe('AttachmentPreviewDialog', () => {
       attachment: { ...attachment, format: 'MD' },
       state: markdownState,
     });
-    expect(screen.getByText(/markdown preview will be available soon/i)).toBeInTheDocument();
-    expect(screen.queryByText('# private source')).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'private source' })
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/markdown preview will be available soon/i)).not.toBeInTheDocument();
 
     rerender(
       <AttachmentPreviewDialog
