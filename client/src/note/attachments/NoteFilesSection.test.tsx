@@ -1,9 +1,24 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createRef } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Attachment, NoteUploadPolicy } from '../types';
 import type { NoteAttachmentEntry } from './NoteAttachmentCoordinator';
 import { NoteFilesSection } from './NoteFilesSection';
+import { setCurrentOwnerRevision, setCurrentSessionEpoch } from '@/user/session/sessionRuntime';
+
+const authSessionState = vi.hoisted(() => ({
+  value: {
+    phase: 'verified' as 'verified' | 'verifying' | 'retryable-error' | 'unauthenticated',
+    verifiedUserId: 12 as number | null,
+    ownerRevision: 0,
+    epoch: 0,
+    verifySession: vi.fn(),
+  },
+}));
+
+vi.mock('@/user/session/AuthSessionProvider', () => ({
+  useAuthSession: () => authSessionState.value,
+}));
 
 const attachment: Attachment = {
   fileId: 'file-1',
@@ -32,6 +47,14 @@ function entry(overrides: Partial<NoteAttachmentEntry> = {}): NoteAttachmentEntr
   };
 }
 
+function blobOfSize(size: number, type = 'application/pdf'): Blob {
+  return new Blob([new Uint8Array(size)], { type });
+}
+
+function blobResponse(blob: Blob) {
+  return { data: blob, headers: { 'content-type': blob.type } } as never;
+}
+
 function renderFiles(overrides: Partial<React.ComponentProps<typeof NoteFilesSection>> = {}) {
   const props: React.ComponentProps<typeof NoteFilesSection> = {
     noteId: 7,
@@ -55,6 +78,18 @@ function renderFiles(overrides: Partial<React.ComponentProps<typeof NoteFilesSec
 }
 
 describe('NoteFilesSection', () => {
+  beforeEach(() => {
+    authSessionState.value = {
+      phase: 'verified',
+      verifiedUserId: 12,
+      ownerRevision: 0,
+      epoch: 0,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(0);
+    setCurrentOwnerRevision(0);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -227,7 +262,7 @@ describe('NoteFilesSection', () => {
     expect(screen.getByRole('button', { name: 'Download itinerary.pdf' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Download agenda.pdf' })).toBeDisabled();
     await act(async () => {
-      resolveDownload({ data: new Blob(['pdf']) });
+      resolveDownload(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
     });
   });
 
@@ -267,7 +302,7 @@ describe('NoteFilesSection', () => {
     const { noteAttachmentApi } = await import('./attachmentApi');
     const download = vi
       .spyOn(noteAttachmentApi, 'download')
-      .mockResolvedValue({ data: new Blob(['pdf']) } as never);
+      .mockResolvedValue(blobResponse(blobOfSize(attachment.sizeBytes)));
     const createObjectURL = vi.fn(() => 'blob:private-download');
     const revokeObjectURL = vi.fn();
     vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL });
@@ -309,5 +344,431 @@ describe('NoteFilesSection', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/couldn’t load files/i);
     fireEvent.click(screen.getByRole('button', { name: 'Retry loading files' }));
     expect(props.retryFiles).toHaveBeenCalledOnce();
+  });
+
+  it('opens only the selected finalized file from its accessible filename action', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    const preview = vi
+      .spyOn(noteAttachmentApi, 'preview')
+      .mockResolvedValue(blobResponse(blobOfSize(attachment.sizeBytes)));
+    const secondAttachment: Attachment = {
+      ...attachment,
+      fileId: 'file-2',
+      originalFilename: 'agenda.pdf',
+    };
+    renderFiles({ files: [attachment, secondAttachment] });
+
+    const previewTrigger = screen.getByRole('button', { name: 'Preview itinerary.pdf' });
+    fireEvent.click(previewTrigger);
+
+    expect(await screen.findByRole('dialog', { name: attachment.originalFilename })).toBeVisible();
+    await waitFor(() =>
+      expect(preview).toHaveBeenCalledWith(
+        7,
+        'file-1',
+        expect.any(AbortSignal),
+        expect.any(Function)
+      )
+    );
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview).not.toHaveBeenCalledWith(7, 'file-2', expect.anything(), expect.anything());
+    expect(screen.getByRole('button', { name: 'Download agenda.pdf' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(previewTrigger).toHaveFocus());
+  });
+
+  it('keeps row Download and Remove actions independent from opening a preview', () => {
+    const { props } = renderFiles();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove itinerary.pdf' }));
+
+    expect(screen.getByRole('alertdialog', { name: 'Remove this file?' })).toBeInTheDocument();
+    expect(props.onRemove).not.toHaveBeenCalled();
+  });
+
+  it('opens download-only information without requesting preview bytes', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    const preview = vi.spyOn(noteAttachmentApi, 'preview');
+    const download = vi
+      .spyOn(noteAttachmentApi, 'download')
+      .mockResolvedValue(
+        blobResponse(
+          blobOfSize(
+            attachment.sizeBytes,
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          )
+        )
+      );
+    renderFiles({ files: [{ ...attachment, format: 'DOCX', originalFilename: 'agenda.docx' }] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview agenda.docx' }));
+
+    expect(await screen.findByRole('heading', { name: 'Download to open' })).toBeInTheDocument();
+    expect(preview).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Download original' }));
+    await waitFor(() =>
+      expect(download).toHaveBeenCalledWith(7, 'file-1', expect.any(AbortSignal))
+    );
+  });
+
+  it('does not expose preview actions for pending or failed uploads', () => {
+    renderFiles({ files: [], entries: [entry(), entry({ id: 'pending-1', phase: 'queued' })] });
+
+    expect(screen.queryByRole('button', { name: /Preview research\.md/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('shares one synchronous download attempt between row and modal and lets it finish after close', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    const preview = vi
+      .spyOn(noteAttachmentApi, 'preview')
+      .mockResolvedValue(blobResponse(blobOfSize(attachment.sizeBytes)));
+    let resolveDownload!: (response: never) => void;
+    const pendingDownload = new Promise<never>((resolve) => {
+      resolveDownload = resolve;
+    });
+    const download = vi.spyOn(noteAttachmentApi, 'download').mockReturnValue(pendingDownload);
+    const createObjectURL = vi
+      .fn()
+      .mockReturnValueOnce('blob:verified-preview')
+      .mockReturnValueOnce('blob:verified-download');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL });
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    renderFiles();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview itinerary.pdf' }));
+    await screen.findByRole('dialog', { name: attachment.originalFilename });
+    await waitFor(() => expect(preview).toHaveBeenCalledOnce());
+    const rowDownload = screen.getByRole('button', { name: 'Download itinerary.pdf' });
+    const modalDownload = screen.getByRole('button', { name: 'Download original' });
+
+    act(() => {
+      rowDownload.click();
+      modalDownload.click();
+    });
+    expect(download).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveDownload(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
+      await pendingDownload;
+    });
+
+    expect(click).toHaveBeenCalledOnce();
+    expect(createObjectURL).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:verified-download'));
+  });
+
+  it('keeps a verified preview visible after a download failure and retries the original', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    const preview = vi
+      .spyOn(noteAttachmentApi, 'preview')
+      .mockResolvedValue(blobResponse(blobOfSize(attachment.sizeBytes)));
+    const download = vi
+      .spyOn(noteAttachmentApi, 'download')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(blobResponse(blobOfSize(attachment.sizeBytes)));
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: vi.fn(() => 'blob:download-retry'),
+      revokeObjectURL: vi.fn(),
+    });
+    renderFiles();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview itinerary.pdf' }));
+    await screen.findByRole('dialog', { name: attachment.originalFilename });
+    await waitFor(() => expect(preview).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download original' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn’t download itinerary\.pdf/i);
+    expect(screen.getByTitle(`PDF preview: ${attachment.originalFilename}`)).toBeInTheDocument();
+    expect(click).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Download original' }));
+
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['incorrect byte length', blobOfSize(attachment.sizeBytes - 1)],
+    ['incorrect original MIME', blobOfSize(attachment.sizeBytes, 'text/plain')],
+  ])('does not hand off a download with %s', async (_reason, blob) => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    vi.spyOn(noteAttachmentApi, 'download').mockResolvedValue(blobResponse(blob));
+    const createObjectURL = vi.fn(() => 'blob:invalid-download');
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    renderFiles();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+
+    expect(await screen.findByText(/couldn’t download itinerary\.pdf/i)).toBeInTheDocument();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('downloads a verified 50 MiB original without applying preview limits', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    const sizeBytes = 50 * 1024 * 1024;
+    const download = vi
+      .spyOn(noteAttachmentApi, 'download')
+      .mockResolvedValue(blobResponse(blobOfSize(sizeBytes)));
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: vi.fn(() => 'blob:large-original'),
+      revokeObjectURL: vi.fn(),
+    });
+    renderFiles({ files: [{ ...attachment, sizeBytes }] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+  });
+
+  it('uses the original Markdown MIME when validating a download', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    const markdown: Attachment = {
+      ...attachment,
+      originalFilename: 'notes.md',
+      format: 'MD',
+    };
+    const download = vi
+      .spyOn(noteAttachmentApi, 'download')
+      .mockResolvedValue(blobResponse(blobOfSize(markdown.sizeBytes, 'text/markdown')));
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: vi.fn(() => 'blob:markdown-original'),
+      revokeObjectURL: vi.fn(),
+    });
+    renderFiles({ files: [markdown] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download notes.md' }));
+
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+  });
+
+  it('keeps a preview open during list refresh and closes it after authoritative removal', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    let resolvePreview!: (response: never) => void;
+    const pendingPreview = new Promise<never>((resolve) => {
+      resolvePreview = resolve;
+    });
+    const preview = vi.spyOn(noteAttachmentApi, 'preview').mockReturnValue(pendingPreview);
+    const createObjectURL = vi.fn(() => 'blob:late-preview');
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    const { rerender, props } = renderFiles();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview itinerary.pdf' }));
+    const dialog = await screen.findByRole('dialog', { name: attachment.originalFilename });
+    await waitFor(() => expect(preview).toHaveBeenCalledOnce());
+
+    rerender(<NoteFilesSection {...props} filesLoading />);
+    expect(dialog).toBeInTheDocument();
+    rerender(<NoteFilesSection {...props} files={[]} filesLoading={false} />);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(preview.mock.calls[0]?.[2]?.aborted).toBe(true);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
+
+    await act(async () => {
+      resolvePreview(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
+      await pendingPreview;
+    });
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('closes a private preview during session verification and ignores its late response', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    let resolvePreview!: (response: never) => void;
+    const pendingPreview = new Promise<never>((resolve) => {
+      resolvePreview = resolve;
+    });
+    const preview = vi.spyOn(noteAttachmentApi, 'preview').mockReturnValue(pendingPreview);
+    const createObjectURL = vi.fn(() => 'blob:verification-stale-preview');
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    const { rerender, props } = renderFiles();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview itinerary.pdf' }));
+    await screen.findByRole('dialog', { name: attachment.originalFilename });
+    const requestSignal = preview.mock.calls[0]?.[2];
+
+    authSessionState.value = {
+      phase: 'verifying',
+      verifiedUserId: null,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    rerender(<NoteFilesSection {...props} />);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(requestSignal?.aborted).toBe(true);
+    await act(async () => {
+      resolvePreview(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
+      await pendingPreview;
+    });
+
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('aborts stale downloads when the session is no longer verified', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    let resolveDownload!: (response: never) => void;
+    const pendingDownload = new Promise<never>((resolve) => {
+      resolveDownload = resolve;
+    });
+    const download = vi.spyOn(noteAttachmentApi, 'download').mockReturnValue(pendingDownload);
+    const createObjectURL = vi.fn(() => 'blob:stale-download');
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    const { rerender, props } = renderFiles();
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+    const requestSignal = download.mock.calls[0]?.[2];
+    expect(requestSignal).toBeInstanceOf(AbortSignal);
+
+    authSessionState.value = {
+      phase: 'unauthenticated',
+      verifiedUserId: null,
+      ownerRevision: 1,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    setCurrentOwnerRevision(1);
+    rerender(<NoteFilesSection {...props} />);
+    expect(requestSignal?.aborted).toBe(true);
+    await act(async () => {
+      resolveDownload(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
+      await pendingDownload;
+    });
+
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('aborts stale downloads when the verified owner changes', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    let resolveDownload!: (response: never) => void;
+    const pendingDownload = new Promise<never>((resolve) => {
+      resolveDownload = resolve;
+    });
+    const download = vi.spyOn(noteAttachmentApi, 'download').mockReturnValue(pendingDownload);
+    const createObjectURL = vi.fn(() => 'blob:previous-owner-download');
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    const { rerender, props } = renderFiles();
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+    const requestSignal = download.mock.calls[0]?.[2];
+
+    authSessionState.value = {
+      phase: 'verified',
+      verifiedUserId: 13,
+      ownerRevision: 1,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    setCurrentOwnerRevision(1);
+    rerender(<NoteFilesSection {...props} />);
+    expect(requestSignal?.aborted).toBe(true);
+    await act(async () => {
+      resolveDownload(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
+      await pendingDownload;
+    });
+
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('aborts a download after authoritative attachment removal', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    let resolveDownload!: (response: never) => void;
+    const pendingDownload = new Promise<never>((resolve) => {
+      resolveDownload = resolve;
+    });
+    const download = vi.spyOn(noteAttachmentApi, 'download').mockReturnValue(pendingDownload);
+    const createObjectURL = vi.fn(() => 'blob:removed-file-download');
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    const { rerender, props } = renderFiles();
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+    const requestSignal = download.mock.calls[0]?.[2];
+
+    rerender(<NoteFilesSection {...props} filesLoading files={[]} />);
+    expect(requestSignal?.aborted).toBe(false);
+    rerender(<NoteFilesSection {...props} filesLoading={false} files={[]} />);
+    expect(requestSignal?.aborted).toBe(true);
+    await act(async () => {
+      resolveDownload(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
+      await pendingDownload;
+    });
+
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('aborts the older request on a note switch without letting its finally clear the newer download', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    let resolveFirst!: (response: never) => void;
+    let resolveSecond!: (response: never) => void;
+    const first = new Promise<never>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const second = new Promise<never>((resolve) => {
+      resolveSecond = resolve;
+    });
+    const download = vi
+      .spyOn(noteAttachmentApi, 'download')
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second);
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: vi.fn(() => 'blob:current-download'),
+      revokeObjectURL: vi.fn(),
+    });
+    const { rerender, props } = renderFiles();
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+    const firstSignal = download.mock.calls[0]?.[2];
+    rerender(<NoteFilesSection {...props} noteId={8} />);
+    expect(firstSignal?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'Download itinerary.pdf' })).toBeDisabled();
+
+    await act(async () => {
+      resolveFirst(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
+      await first;
+    });
+    expect(screen.getByRole('button', { name: 'Download itinerary.pdf' })).toBeDisabled();
+    expect(click).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveSecond(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
+      await second;
+    });
+    expect(click).toHaveBeenCalledOnce();
   });
 });

@@ -13,6 +13,7 @@ export function AttachmentRow({
   downloading,
   downloadDisabled,
   disabled,
+  onPreview,
   onDownload,
   onRemove,
 }: {
@@ -20,6 +21,7 @@ export function AttachmentRow({
   readonly downloading: boolean;
   readonly downloadDisabled?: boolean;
   readonly disabled: boolean;
+  readonly onPreview: () => void;
   readonly onDownload: () => void;
   readonly onRemove: () => void;
 }) {
@@ -29,9 +31,19 @@ export function AttachmentRow({
         <FileText aria-hidden="true" className="size-4" />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium text-foreground">
+        <Button
+          type="button"
+          variant="link"
+          className="h-auto max-w-full justify-start truncate p-0 text-left text-sm font-medium whitespace-normal text-foreground"
+          aria-label={`Preview ${attachment.originalFilename}`}
+          disabled={disabled}
+          onClick={(event) => {
+            event.currentTarget.focus();
+            onPreview();
+          }}
+        >
           {attachment.originalFilename}
-        </span>
+        </Button>
         <span className="mt-0.5 block text-xs text-muted-foreground">
           {attachment.format} · {formatSize(attachment.sizeBytes)}
         </span>

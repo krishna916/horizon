@@ -1,12 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, RefObject } from 'react';
 import { Paperclip, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useAuthSession } from '@/user/session/AuthSessionProvider';
+import { getCurrentOwnerRevision, getCurrentSessionEpoch } from '@/user/session/sessionRuntime';
 import type { Attachment, FileFormat, NoteUploadPolicy } from '../types';
 import type { NoteAttachmentEntry } from './NoteAttachmentCoordinator';
 import { noteAttachmentApi } from './attachmentApi';
 import { AttachmentRow } from './AttachmentRow';
 import { NoteAttachmentRemovalDialog } from './NoteAttachmentRemovalDialog';
+import { AttachmentPreviewDialog } from './preview/AttachmentPreviewDialog';
+import { useAttachmentPreview } from './preview/useAttachmentPreview';
 
 const FORMAT_EXTENSIONS: Record<FileFormat, string> = {
   JPEG: '.jpg,.jpeg',
@@ -22,6 +26,98 @@ const FORMAT_EXTENSIONS: Record<FileFormat, string> = {
   CSV: '.csv',
   MERMAID: '.mmd,.mermaid',
 };
+
+const ORIGINAL_MEDIA_TYPES: Record<FileFormat, string> = {
+  JPEG: 'image/jpeg',
+  PNG: 'image/png',
+  WEBP: 'image/webp',
+  GIF: 'image/gif',
+  PDF: 'application/pdf',
+  DOCX: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  XLSX: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  PPTX: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  TXT: 'text/plain',
+  MD: 'text/markdown',
+  CSV: 'text/csv',
+  MERMAID: 'text/plain',
+};
+
+interface SelectedPreview {
+  readonly attachment: Attachment;
+  readonly noteId: number;
+  readonly sessionUserId: number;
+  readonly epoch: number;
+  readonly ownerRevision: number;
+}
+
+interface DownloadError {
+  readonly fileId: string;
+  readonly message: string;
+  readonly noteId: number;
+  readonly sessionUserId: number;
+  readonly epoch: number;
+  readonly ownerRevision: number;
+}
+
+interface DownloadAttempt {
+  readonly controller: AbortController;
+  readonly file: Attachment;
+  readonly fileId: string;
+  readonly generation: number;
+  readonly noteId: number;
+  readonly sessionUserId: number;
+  readonly epoch: number;
+  readonly ownerRevision: number;
+  objectUrl: string | null;
+  revokeTimer: number | null;
+}
+
+interface LiveAttachmentIdentity {
+  readonly noteId: number | null;
+  readonly files: Attachment[];
+  readonly filesLoading: boolean;
+  readonly filesError: boolean;
+  readonly phase: ReturnType<typeof useAuthSession>['phase'];
+  readonly verifiedUserId: number | null;
+  readonly epoch: number;
+  readonly ownerRevision: number;
+}
+
+function normalizeMediaType(value: string | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const essence = value.split(';', 1)[0]?.trim().toLowerCase();
+  return essence || null;
+}
+
+function responseMediaType(headers: unknown): string | undefined {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const entry = Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type');
+  return typeof entry?.[1] === 'string' ? entry[1] : undefined;
+}
+
+function validateOriginalBlob(file: Attachment, blob: Blob, mediaType: string | undefined): void {
+  const expected = ORIGINAL_MEDIA_TYPES[file.format];
+  if (
+    !(blob instanceof Blob) ||
+    !Number.isSafeInteger(file.sizeBytes) ||
+    file.sizeBytes <= 0 ||
+    blob.size !== file.sizeBytes ||
+    normalizeMediaType(blob.type) !== expected ||
+    normalizeMediaType(mediaType) !== expected
+  ) {
+    throw new Error('The original attachment did not match its verified metadata.');
+  }
+}
+
+function matchesAttachment(left: Attachment, right: Attachment): boolean {
+  return (
+    left.fileId === right.fileId &&
+    left.originalFilename === right.originalFilename &&
+    left.format === right.format &&
+    left.sizeBytes === right.sizeBytes &&
+    left.attachedAt === right.attachedAt
+  );
+}
 
 function formatMaxSize(bytes: number): string {
   const megabytes = bytes / (1024 * 1024);
@@ -110,22 +206,127 @@ export function NoteFilesSection({
   onRemove,
   disabled = false,
 }: NoteFilesSectionProps) {
+  const { phase, verifiedUserId, epoch, ownerRevision } = useAuthSession();
   const [dropActive, setDropActive] = useState(false);
   const [downloadedFileId, setDownloadedFileId] = useState<string | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<DownloadError | null>(null);
+  const [selectedPreview, setSelectedPreview] = useState<SelectedPreview | null>(null);
   const [removeTarget, setRemoveTarget] = useState<
     { kind: 'attached'; file: Attachment } | { kind: 'pending'; entry: NoteAttachmentEntry } | null
   >(null);
   const [removeSessionId, setRemoveSessionId] = useState(0);
-  const downloadController = useRef<AbortController | null>(null);
-  const objectUrl = useRef<string | null>(null);
+  const downloadAttempt = useRef<DownloadAttempt | null>(null);
+  const downloadGeneration = useRef(0);
+  const previewOpener = useRef<HTMLElement | null>(null);
+  const filesSection = useRef<HTMLElement | null>(null);
+  const liveIdentity = useRef<LiveAttachmentIdentity>({
+    noteId,
+    files,
+    filesLoading,
+    filesError,
+    phase,
+    verifiedUserId,
+    epoch,
+    ownerRevision,
+  });
+  useLayoutEffect(() => {
+    liveIdentity.current = {
+      noteId,
+      files,
+      filesLoading,
+      filesError,
+      phase,
+      verifiedUserId,
+      epoch,
+      ownerRevision,
+    };
+  }, [noteId, files, filesLoading, filesError, phase, verifiedUserId, epoch, ownerRevision]);
+
+  const revokeAttemptUrl = useCallback((attempt: DownloadAttempt) => {
+    if (attempt.revokeTimer !== null) {
+      window.clearTimeout(attempt.revokeTimer);
+      attempt.revokeTimer = null;
+    }
+    if (attempt.objectUrl !== null) {
+      const url = attempt.objectUrl;
+      attempt.objectUrl = null;
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Revocation is best-effort and must not mask the download result.
+      }
+    }
+  }, []);
+
+  const isCurrentDownload = useCallback((attempt: DownloadAttempt): boolean => {
+    const current = liveIdentity.current;
+    if (
+      downloadAttempt.current !== attempt ||
+      attempt.controller.signal.aborted ||
+      current.noteId !== attempt.noteId ||
+      current.phase !== 'verified' ||
+      current.verifiedUserId !== attempt.sessionUserId ||
+      current.epoch !== attempt.epoch ||
+      current.ownerRevision !== attempt.ownerRevision ||
+      getCurrentSessionEpoch() !== attempt.epoch ||
+      getCurrentOwnerRevision() !== attempt.ownerRevision
+    ) {
+      return false;
+    }
+    if (current.filesLoading || current.filesError) return true;
+    return current.files.some((candidate) => matchesAttachment(candidate, attempt.file));
+  }, []);
+
+  const abortAttempt = useCallback(
+    (attempt: DownloadAttempt) => {
+      attempt.controller.abort();
+      revokeAttemptUrl(attempt);
+      if (downloadAttempt.current === attempt) {
+        downloadAttempt.current = null;
+        setDownloadedFileId((current) => (current === attempt.fileId ? null : current));
+      }
+    },
+    [revokeAttemptUrl]
+  );
+
+  function originalMediaTypeMatches(
+    file: Attachment,
+    response: { readonly data: Blob; readonly headers?: unknown }
+  ): boolean {
+    try {
+      validateOriginalBlob(file, response.data, responseMediaType(response.headers));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  useEffect(() => {
+    const attempt = downloadAttempt.current;
+    if (attempt && !isCurrentDownload(attempt)) abortAttempt(attempt);
+  }, [
+    noteId,
+    phase,
+    verifiedUserId,
+    epoch,
+    ownerRevision,
+    files,
+    filesLoading,
+    filesError,
+    isCurrentDownload,
+    abortAttempt,
+  ]);
 
   useEffect(
     () => () => {
-      downloadController.current?.abort();
-      if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
+      const attempt = downloadAttempt.current;
+      if (attempt) {
+        attempt.controller.abort();
+        revokeAttemptUrl(attempt);
+        downloadAttempt.current = null;
+      }
     },
-    []
+    [revokeAttemptUrl]
   );
 
   const accept = useMemo(
@@ -139,6 +340,49 @@ export function NoteFilesSection({
       (entry.phase === 'outcome-unknown' || !files.some((file) => file.fileId === entry.fileId))
   );
   const pickerDisabled = policyLoading || policyError || !policy || disabled;
+  const sessionVerified =
+    phase === 'verified' &&
+    verifiedUserId !== null &&
+    getCurrentSessionEpoch() === epoch &&
+    getCurrentOwnerRevision() === ownerRevision;
+  const currentDownloadError =
+    downloadError &&
+    downloadError.noteId === noteId &&
+    downloadError.sessionUserId === verifiedUserId &&
+    downloadError.epoch === epoch &&
+    downloadError.ownerRevision === ownerRevision &&
+    sessionVerified
+      ? downloadError
+      : null;
+
+  const selectedAttachment = selectedPreview?.attachment ?? null;
+  const selectedFileIsPresent =
+    selectedAttachment !== null &&
+    files.some((file) => matchesAttachment(file, selectedAttachment));
+  const selectedFileWasRemoved =
+    selectedAttachment !== null && !filesLoading && !filesError && !selectedFileIsPresent;
+  const previewOpen =
+    selectedPreview !== null &&
+    selectedPreview.noteId === noteId &&
+    selectedPreview.sessionUserId === verifiedUserId &&
+    selectedPreview.epoch === epoch &&
+    selectedPreview.ownerRevision === ownerRevision &&
+    sessionVerified &&
+    !disabled &&
+    !selectedFileWasRemoved &&
+    removeTarget === null;
+  const previewAttachment =
+    selectedAttachment && (selectedFileIsPresent || filesLoading || filesError)
+      ? selectedAttachment
+      : null;
+  const previewRequest = useAttachmentPreview({
+    noteId: previewOpen ? (selectedPreview?.noteId ?? null) : noteId,
+    attachment: previewAttachment,
+    open: previewOpen,
+    epoch,
+    ownerRevision,
+    verified: sessionVerified,
+  });
 
   function chooseFiles() {
     if (!pickerDisabled) inputRef.current?.click();
@@ -158,35 +402,108 @@ export function NoteFilesSection({
   function openRemovalDialog(
     target: { kind: 'attached'; file: Attachment } | { kind: 'pending'; entry: NoteAttachmentEntry }
   ) {
+    setSelectedPreview(null);
+    previewOpener.current = null;
     setRemoveSessionId((current) => current + 1);
     setRemoveTarget(target);
   }
 
+  function openPreview(file: Attachment) {
+    if (
+      disabled ||
+      noteId === null ||
+      !sessionVerified ||
+      verifiedUserId === null ||
+      getCurrentSessionEpoch() !== epoch ||
+      getCurrentOwnerRevision() !== ownerRevision
+    ) {
+      return;
+    }
+    previewOpener.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setDownloadError((current) => (current?.fileId === file.fileId ? null : current));
+    setSelectedPreview({
+      attachment: file,
+      noteId,
+      sessionUserId: verifiedUserId,
+      epoch,
+      ownerRevision,
+    });
+  }
+
+  function restorePreviewFocus() {
+    if (previewOpener.current?.isConnected) {
+      previewOpener.current.focus();
+      return;
+    }
+    const section = filesSection.current;
+    const fallbackButton = section?.querySelector<HTMLButtonElement>('button:not([disabled])');
+    if (fallbackButton) fallbackButton.focus();
+    else section?.querySelector<HTMLHeadingElement>('h2')?.focus();
+  }
+
   async function download(file: Attachment) {
-    if (noteId === null || downloadedFileId !== null) return;
+    if (
+      noteId === null ||
+      downloadAttempt.current !== null ||
+      !sessionVerified ||
+      verifiedUserId === null ||
+      getCurrentSessionEpoch() !== epoch ||
+      getCurrentOwnerRevision() !== ownerRevision
+    ) {
+      return;
+    }
     const controller = new AbortController();
-    downloadController.current = controller;
+    const attempt: DownloadAttempt = {
+      controller,
+      file,
+      fileId: file.fileId,
+      generation: ++downloadGeneration.current,
+      noteId,
+      sessionUserId: verifiedUserId,
+      epoch,
+      ownerRevision,
+      objectUrl: null,
+      revokeTimer: null,
+    };
+    downloadAttempt.current = attempt;
     setDownloadedFileId(file.fileId);
     setDownloadError(null);
     try {
       const response = await noteAttachmentApi.download(noteId, file.fileId, controller.signal);
-      if (controller.signal.aborted) return;
+      if (!isCurrentDownload(attempt)) return;
+      if (!originalMediaTypeMatches(file, response)) {
+        throw new Error('The original attachment did not match its verified metadata.');
+      }
+      if (!isCurrentDownload(attempt)) return;
       const url = URL.createObjectURL(response.data);
-      objectUrl.current = url;
+      attempt.objectUrl = url;
+      if (!isCurrentDownload(attempt)) {
+        revokeAttemptUrl(attempt);
+        return;
+      }
       const anchor = document.createElement('a');
       anchor.href = url;
       anchor.download = file.originalFilename;
       anchor.click();
-      window.setTimeout(() => {
-        URL.revokeObjectURL(url);
-        if (objectUrl.current === url) objectUrl.current = null;
-      }, 0);
+      attempt.revokeTimer = window.setTimeout(() => revokeAttemptUrl(attempt), 0);
     } catch {
-      if (!controller.signal.aborted)
-        setDownloadError(`We couldn’t download ${file.originalFilename}.`);
+      if (attempt.revokeTimer === null) revokeAttemptUrl(attempt);
+      if (isCurrentDownload(attempt)) {
+        setDownloadError({
+          fileId: file.fileId,
+          message: `We couldn’t download ${file.originalFilename}.`,
+          noteId: attempt.noteId,
+          sessionUserId: attempt.sessionUserId,
+          epoch: attempt.epoch,
+          ownerRevision: attempt.ownerRevision,
+        });
+      }
     } finally {
-      if (downloadController.current === controller) downloadController.current = null;
-      setDownloadedFileId(null);
+      if (downloadAttempt.current === attempt) {
+        downloadAttempt.current = null;
+        setDownloadedFileId(null);
+      }
     }
   }
 
@@ -209,7 +526,7 @@ export function NoteFilesSection({
     : null;
 
   return (
-    <section aria-label="Files" className="mt-8 border-t border-border pt-6">
+    <section ref={filesSection} aria-label="Files" className="mt-8 border-t border-border pt-6">
       <input
         ref={inputRef}
         type="file"
@@ -224,7 +541,10 @@ export function NoteFilesSection({
         }}
       />
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
+        <h2
+          tabIndex={-1}
+          className="flex items-center gap-2 text-base font-semibold text-foreground"
+        >
           <Paperclip aria-hidden="true" className="size-4" />
           Files <span className="text-sm font-normal text-muted-foreground">{files.length}</span>
         </h2>
@@ -253,24 +573,46 @@ export function NoteFilesSection({
           </button>
         </div>
       )}
-      {downloadError && (
-        <p role="alert" className="mt-4 text-sm text-destructive">
-          {downloadError}
-        </p>
-      )}
+      {currentDownloadError &&
+        !(previewOpen && selectedAttachment?.fileId === currentDownloadError.fileId) && (
+          <p role="alert" className="mt-4 text-sm text-destructive">
+            {currentDownloadError.message}
+          </p>
+        )}
       <ul aria-label="Attached files" className="mt-3">
         {files.map((file) => (
           <AttachmentRow
             key={file.fileId}
             attachment={file}
             downloading={downloadedFileId === file.fileId}
-            downloadDisabled={downloadedFileId !== null}
-            disabled={disabled}
+            downloadDisabled={downloadedFileId !== null || !sessionVerified}
+            disabled={disabled || !sessionVerified}
+            onPreview={() => openPreview(file)}
             onDownload={() => void download(file)}
             onRemove={() => openRemovalDialog({ kind: 'attached', file })}
           />
         ))}
       </ul>
+      {selectedAttachment && (
+        <AttachmentPreviewDialog
+          attachment={selectedAttachment}
+          open={previewOpen}
+          state={previewRequest.state}
+          onClose={() => {
+            setSelectedPreview(null);
+            previewOpener.current = null;
+          }}
+          onRetry={previewRequest.retry}
+          downloading={downloadedFileId === selectedAttachment.fileId}
+          downloadError={
+            currentDownloadError?.fileId === selectedAttachment.fileId
+              ? currentDownloadError.message
+              : null
+          }
+          onDownload={() => void download(selectedAttachment)}
+          onRestoreFallbackFocus={restorePreviewFocus}
+        />
+      )}
       {filesLoading && noteId !== null && (
         <output className="mt-3 block text-sm text-muted-foreground" aria-busy="true">
           Loading files…
