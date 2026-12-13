@@ -15,6 +15,7 @@ import com.krishnamurti.horizon.note.infrastructure.NoteRepository;
 import com.krishnamurti.horizon.shared.security.CurrentUserProvider;
 import com.krishnamurti.horizon.tag.api.TagReference;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.HashSet;
@@ -32,6 +33,7 @@ public class NoteAttachmentTransactions {
     private final CurrentUserProvider currentUserProvider;
     private final NoteRepository noteRepository;
     private final NoteFileRepository noteFileRepository;
+    private final EntityManager entityManager;
     private final FileService fileService;
     private final NoteTagQueryService noteTagQueryService;
 
@@ -43,11 +45,13 @@ public class NoteAttachmentTransactions {
             CurrentUserProvider currentUserProvider,
             NoteRepository noteRepository,
             NoteFileRepository noteFileRepository,
+            EntityManager entityManager,
             FileService fileService,
             NoteTagQueryService noteTagQueryService) {
         this.currentUserProvider = currentUserProvider;
         this.noteRepository = noteRepository;
         this.noteFileRepository = noteFileRepository;
+        this.entityManager = entityManager;
         this.fileService = fileService;
         this.noteTagQueryService = noteTagQueryService;
     }
@@ -55,12 +59,21 @@ public class NoteAttachmentTransactions {
     @Transactional
     public AttachmentAdmission authorizeLiveAttachment(Long noteId, UUID fileId) {
         Long userId = currentUserId();
-        requireOwnedLiveNote(noteId, userId);
+        var note =
+                noteRepository
+                        .lockOwnedForTagWrite(noteId, userId)
+                        .orElseThrow(() -> new NoteNotFoundException(noteId));
+        // Open-EntityManager-in-View may reuse this context after a provider-open race.
+        entityManager.refresh(note);
         NoteFile association =
                 noteFileRepository
                         .lockOwned(userId, noteId, fileId)
-                        .filter(row -> row.getRole() == NoteFileRole.ATTACHMENT && row.isLive())
+                        .filter(row -> row.getRole() == NoteFileRole.ATTACHMENT)
                         .orElseThrow(() -> new NoteNotFoundException(noteId));
+        entityManager.refresh(association);
+        if (!association.isLive()) {
+            throw new NoteNotFoundException(noteId);
+        }
         return attachmentAdmission(userId, noteId, association);
     }
 
