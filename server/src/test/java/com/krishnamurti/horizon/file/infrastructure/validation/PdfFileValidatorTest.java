@@ -59,6 +59,49 @@ class PdfFileValidatorTest {
     }
 
     @Test
+    void acceptsExternalAndAutomaticPdfActionFixtures() throws Exception {
+        byte[][] fixtures = {
+            previewPdf(null, false),
+            previewPdf(
+                    "<< /Type /Action /S /URI /URI (http://127.0.0.1:5299/pdf-action/uri) >>",
+                    false),
+            previewPdf(
+                    "<< /Type /Action /S /SubmitForm /F"
+                        + " (http://localhost:5174/api/v1/notes/80/files/00000000-0000-0000-0000-000000000001/preview)"
+                        + " /Flags 0 >>",
+                    false),
+            previewPdf(
+                    "<< /Type /Action /S /GoToR /F"
+                            + " (http://127.0.0.1:5299/pdf-action/remote.pdf) /D [0 /Fit] >>",
+                    false),
+            previewPdf(
+                    "<< /Type /Action /S /GoToE /F << /Type /Filespec /F"
+                            + " (http://127.0.0.1:5299/pdf-action/embedded.pdf) /UF"
+                            + " (http://127.0.0.1:5299/pdf-action/embedded.pdf) >> /D [0 /Fit] >>",
+                    false),
+            previewPdf(
+                    "<< /Type /Action /S /ImportData /F"
+                            + " (http://127.0.0.1:5299/pdf-action/import-data) >>",
+                    false),
+            previewPdf(
+                    "<< /Type /Action /S /URI /URI"
+                            + " (http://127.0.0.1:5299/pdf-action/page-open) >>",
+                    true)
+        };
+
+        PdfFileValidator validator = new PdfFileValidator();
+        for (int index = 0; index < fixtures.length; index++) {
+            try (ValidationTestSupport.StagedFixture fixture =
+                    ValidationTestSupport.stage(
+                            temporaryDirectory.resolve("external-actions-" + index),
+                            fixtures[index])) {
+                assertThatCode(() -> validator.validate(fixture.file(), FileFormat.PDF))
+                        .doesNotThrowAnyException();
+            }
+        }
+    }
+
+    @Test
     void deepPdfObjectGraphDoesNotOverflowStack() {
         COSDictionary root = new COSDictionary();
         COSDictionary current = root;
@@ -207,13 +250,69 @@ class PdfFileValidatorTest {
     }
 
     private static byte[] minimalPdf(String extraCatalogEntry) {
+        return minimalPdf(extraCatalogEntry, "");
+    }
+
+    private static byte[] minimalPdf(String extraCatalogEntry, String extraPageEntry) {
         String[] objects = {
             "<< /Type /Catalog /Pages 2 0 R " + extraCatalogEntry + " >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Contents 4 0 R "
+                    + extraPageEntry
                     + " >>",
             "<< /Length 0 >>\nstream\n\nendstream"
         };
+        StringBuilder pdf = new StringBuilder("%PDF-1.4\n");
+        int[] offsets = new int[objects.length + 1];
+        for (int index = 0; index < objects.length; index++) {
+            offsets[index + 1] = pdf.length();
+            pdf.append(index + 1).append(" 0 obj\n").append(objects[index]).append("\nendobj\n");
+        }
+        int xref = pdf.length();
+        pdf.append("xref\n0 ").append(offsets.length).append("\n0000000000 65535 f \n");
+        for (int index = 1; index < offsets.length; index++) {
+            pdf.append(String.format(java.util.Locale.ROOT, "%010d 00000 n \n", offsets[index]));
+        }
+        pdf.append("trailer\n<< /Size ")
+                .append(offsets.length)
+                .append(" /Root 1 0 R >>\nstartxref\n")
+                .append(xref)
+                .append("\n%%EOF\n");
+        return pdf.toString().getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static byte[] previewPdf(String actionDictionary, boolean pageOpenAdditionalAction) {
+        // Mirrors the PDF object order and cross-reference construction in
+        // client/e2e/support/preview-files.ts.
+        String content =
+                "1 0 0 rg\n"
+                        + "72 650 240 36 re f\n"
+                        + "0 g\n"
+                        + "BT\n"
+                        + "/F1 20 Tf\n"
+                        + "72 700 Td\n"
+                        + "(HORIZON PDF PREVIEW PROOF - BENIGN PAGE) Tj\n"
+                        + "ET\n";
+        String catalogAction =
+                actionDictionary == null || pageOpenAdditionalAction ? "" : " /OpenAction 6 0 R";
+        String pageAction =
+                actionDictionary != null && pageOpenAdditionalAction ? " /AA << /O 6 0 R >>" : "";
+        String[] baseObjects = {
+            "<< /Type /Catalog /Pages 2 0 R" + catalogAction + " >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]"
+                    + " /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R"
+                    + pageAction
+                    + " >>",
+            "<< /Length " + content.length() + " >>\nstream\n" + content + "endstream",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+        };
+        String[] objects = baseObjects;
+        if (actionDictionary != null) {
+            objects = java.util.Arrays.copyOf(baseObjects, baseObjects.length + 1);
+            objects[baseObjects.length] = actionDictionary;
+        }
+
         StringBuilder pdf = new StringBuilder("%PDF-1.4\n");
         int[] offsets = new int[objects.length + 1];
         for (int index = 0; index < objects.length; index++) {
