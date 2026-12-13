@@ -438,56 +438,64 @@ test('keeps the same attachment through Archive, Trash, and Undo back to Archive
   });
 });
 
-test('retries one valid sibling while retaining an invalid selected file', async ({ page }) => {
-  const api = await installAttachmentApi(page);
-  api.failTransferOnce();
-  await page.goto('/notes/new');
-  await page.getByLabel('Choose note files').setInputFiles([
-    { name: 'agenda.pdf', mimeType: 'application/pdf', buffer: fileBytes },
-    { name: 'unsupported.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('bad') },
-  ]);
+test(
+  'retries one valid sibling while retaining an invalid selected file',
+  { tag: ['@AC-78.6'] },
+  async ({ page }) => {
+    const api = await installAttachmentApi(page);
+    api.failTransferOnce();
+    await page.goto('/notes/new');
+    await page.getByLabel('Choose note files').setInputFiles([
+      { name: 'agenda.pdf', mimeType: 'application/pdf', buffer: fileBytes },
+      { name: 'unsupported.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('bad') },
+    ]);
 
-  await expect(page).toHaveURL(/\/notes\/42$/);
-  await expect(page.getByRole('button', { name: 'Retry upload agenda.pdf' })).toBeVisible();
-  await expect(
-    page.getByRole('alert').filter({ hasText: 'This file format is not supported.' })
-  ).toBeVisible();
-  expect(api.prepareBodies).toHaveLength(1);
+    await expect(page).toHaveURL(/\/notes\/42$/);
+    await expect(page.getByRole('button', { name: 'Retry upload agenda.pdf' })).toBeVisible();
+    await expect(
+      page.getByRole('alert').filter({ hasText: 'This file format is not supported.' })
+    ).toBeVisible();
+    expect(api.prepareBodies).toHaveLength(1);
 
-  await page.getByRole('button', { name: 'Retry upload agenda.pdf' }).click();
-  await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
-  await expect(page.getByText('unsupported.exe')).toBeVisible();
-  expect(api.transferredBodies).toEqual([fileBytes]);
-  expect(api.prepareBodies).toHaveLength(1);
-  expect(
-    api.uploads.filter(({ method, path }) => method === 'POST' && path.endsWith('/finalize'))
-  ).toHaveLength(1);
-});
+    await page.getByRole('button', { name: 'Retry upload agenda.pdf' }).click();
+    await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+    await expect(page.getByText('unsupported.exe')).toBeVisible();
+    expect(api.transferredBodies).toEqual([fileBytes]);
+    expect(api.prepareBodies).toHaveLength(1);
+    expect(
+      api.uploads.filter(({ method, path }) => method === 'POST' && path.endsWith('/finalize'))
+    ).toHaveLength(1);
+  }
+);
 
-test('keeps unknown finalization visible and offers an explicit status retry', async ({ page }) => {
-  const api = await installAttachmentApi(page);
-  api.setUnknownFinalization(true);
-  await page.goto('/notes/new');
-  await page.getByLabel('Choose note files').setInputFiles({
-    name: 'agenda.pdf',
-    mimeType: 'application/pdf',
-    buffer: fileBytes,
-  });
+test(
+  'keeps unknown finalization visible and offers an explicit status retry',
+  { tag: ['@AC-78.6'] },
+  async ({ page }) => {
+    const api = await installAttachmentApi(page);
+    api.setUnknownFinalization(true);
+    await page.goto('/notes/new');
+    await page.getByLabel('Choose note files').setInputFiles({
+      name: 'agenda.pdf',
+      mimeType: 'application/pdf',
+      buffer: fileBytes,
+    });
 
-  await expect(page).toHaveURL(/\/notes\/42$/);
-  await expect(page.getByText('Checking upload status')).toBeVisible();
-  const retry = page.getByRole('button', { name: 'Retry upload agenda.pdf' });
-  await expect(retry).toBeEnabled();
-  await retry.click();
-  await expect(page.getByText('Checking upload status')).toBeVisible();
-  expect(
-    api.uploads.filter(({ method, path }) => method === 'POST' && path.endsWith('/finalize'))
-  ).toHaveLength(3);
-  expect(
-    api.uploads.filter(({ method, path }) => method === 'GET' && path.endsWith('/upload'))
-  ).toHaveLength(2);
-  await expect(retry).toBeEnabled();
-});
+    await expect(page).toHaveURL(/\/notes\/42$/);
+    await expect(page.getByText('Checking upload status')).toBeVisible();
+    const retry = page.getByRole('button', { name: 'Retry upload agenda.pdf' });
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(page.getByText('Checking upload status')).toBeVisible();
+    expect(
+      api.uploads.filter(({ method, path }) => method === 'POST' && path.endsWith('/finalize'))
+    ).toHaveLength(3);
+    expect(
+      api.uploads.filter(({ method, path }) => method === 'GET' && path.endsWith('/upload'))
+    ).toHaveLength(2);
+    await expect(retry).toBeEnabled();
+  }
+);
 
 test('retains an attached file row when removal has an unknown outcome', async ({ page }) => {
   const api = await installAttachmentApi(page);

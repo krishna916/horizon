@@ -108,6 +108,7 @@ function dispatchClipboardEvent(editor: Editor, type: 'copy' | 'cut', dataTransf
 }
 
 describe('Note-only inline image editor', () => {
+  // @covers AC-79.5
   it('keeps the shared Task editor free of image controls and image nodes', () => {
     render(<RichTextEditor value={NOTE_CONTENT} onChange={vi.fn()} ariaLabel="Task description" />);
 

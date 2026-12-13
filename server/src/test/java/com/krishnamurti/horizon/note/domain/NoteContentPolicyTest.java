@@ -74,6 +74,7 @@ class NoteContentPolicyTest {
         assertInvalid(doc(node("bulletList", List.of(listItem(image)))));
     }
 
+    // @covers AC-79.5
     @Test
     void rejectsMalformedImageAttributesAndNodeProperties() {
         String fileId = "550e8400-e29b-41d4-a716-446655440000";
@@ -138,6 +139,7 @@ class NoteContentPolicyTest {
                 .isNotNull();
     }
 
+    // @covers AC-79.5
     @Test
     void rejectsUnknownNodesRawHtmlAndUnsafeLinks() {
         assertInvalid(doc(node("video")));
@@ -357,6 +359,7 @@ class NoteContentPolicyTest {
         assertInvalidWithMessage(tableCellWithColspan(101), "table cell span is invalid");
     }
 
+    // @covers AC-79.5
     @Test
     void acceptsOneMibSerializedContentAndRejectsLargerDocuments() {
         int overhead = serializedSize();
@@ -391,6 +394,7 @@ class NoteContentPolicyTest {
         assertThat(NoteContentPolicy.serializedJsonSize(value)).isEqualTo(serialized.length);
     }
 
+    // @covers AC-79.5
     @Test
     void countsAggregateDocumentNodesSeparatelyFromMarksAndReturnsDefensiveCopy() {
         List<Map<String, Object>> atLimit = new ArrayList<>();

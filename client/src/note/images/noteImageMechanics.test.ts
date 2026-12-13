@@ -133,6 +133,7 @@ describe('note image editor mechanics', () => {
     }
   });
 
+  // @covers AC-79.5
   it('keeps placeholders out of JSON and builds an insertion candidate at the mapped anchor', () => {
     const { editor, mechanics } = makeEditor({
       type: 'doc',
