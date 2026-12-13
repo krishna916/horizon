@@ -1,12 +1,17 @@
 package com.krishnamurti.horizon.note.web;
 
 import com.krishnamurti.horizon.file.api.FileOperationException;
+import com.krishnamurti.horizon.file.api.model.FileContent;
 import com.krishnamurti.horizon.file.api.model.FileFormat;
+import com.krishnamurti.horizon.file.api.model.FileMetadata;
 import com.krishnamurti.horizon.note.application.NoteAttachmentService;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import org.springframework.http.ContentDisposition;
@@ -93,22 +98,32 @@ public class NoteAttachmentController {
     public void download(
             @PathVariable Long id, @PathVariable String fileId, HttpServletResponse response)
             throws IOException {
-        try (var content =
+        streamAttachment(
                 attachmentService.openDownload(
-                        id, requestMapper.parseCanonicalUuid(fileId, "fileId"))) {
-            var metadata = content.metadata();
-            response.setStatus(HttpServletResponse.SC_OK);
-            response.setContentType(contentType(metadata.validatedFormat()));
-            response.setContentLengthLong(metadata.sizeBytes());
-            response.setHeader(
-                    HttpHeaders.CONTENT_DISPOSITION,
-                    ContentDisposition.attachment()
-                            .filename(metadata.originalFilename(), StandardCharsets.UTF_8)
-                            .build()
-                            .toString());
-            response.setHeader("X-Content-Type-Options", "nosniff");
-            response.setHeader(HttpHeaders.CACHE_CONTROL, "private, no-store");
-            content.stream().transferTo(response.getOutputStream());
+                        id, requestMapper.parseCanonicalUuid(fileId, "fileId")),
+                response,
+                DeliveryPurpose.ORIGINAL_DOWNLOAD);
+    }
+
+    @GetMapping("/{id}/files/{fileId}/preview")
+    public void preview(
+            @PathVariable("id") String rawNoteId,
+            @PathVariable String fileId,
+            HttpServletResponse response)
+            throws IOException {
+        streamAttachment(
+                attachmentService.openPreview(
+                        parsePreviewNoteId(rawNoteId),
+                        requestMapper.parseCanonicalUuid(fileId, "fileId")),
+                response,
+                DeliveryPurpose.PREVIEW);
+    }
+
+    private static long parsePreviewNoteId(String rawNoteId) {
+        try {
+            return Long.parseLong(rawNoteId);
+        } catch (NumberFormatException exception) {
+            throw new NoteRequestValidationException("id", "Must be a 64-bit integer.");
         }
     }
 
@@ -152,5 +167,94 @@ public class NoteAttachmentController {
             case CSV -> "text/csv; charset=UTF-8";
             case MERMAID -> "text/plain; charset=UTF-8";
         };
+    }
+
+    private static void streamAttachment(
+            FileContent content, HttpServletResponse response, DeliveryPurpose purpose) {
+        try (content) {
+            FileMetadata metadata = content.metadata();
+            response.setStatus(HttpServletResponse.SC_OK);
+            response.setContentType(
+                    purpose == DeliveryPurpose.PREVIEW
+                            ? previewContentType(metadata.validatedFormat())
+                            : contentType(metadata.validatedFormat()));
+            response.setContentLengthLong(metadata.sizeBytes());
+            response.setHeader(
+                    HttpHeaders.CONTENT_DISPOSITION,
+                    contentDisposition(metadata, purpose).toString());
+            response.setHeader("X-Content-Type-Options", "nosniff");
+            response.setHeader(HttpHeaders.CACHE_CONTROL, "private, no-store");
+            copyVerifiedLength(content.stream(), response.getOutputStream(), metadata.sizeBytes());
+        } catch (IOException transferFailure) {
+            if (!response.isCommitted()) {
+                response.reset();
+                response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            }
+            // A committed fixed-length response is left short; do not append a second error body.
+        }
+    }
+
+    private static ContentDisposition contentDisposition(
+            FileMetadata metadata, DeliveryPurpose purpose) {
+        boolean inline =
+                purpose == DeliveryPurpose.PREVIEW
+                        && switch (metadata.validatedFormat()) {
+                            case JPEG, PNG, WEBP, GIF, PDF -> true;
+                            case DOCX, XLSX, PPTX, TXT, MD, CSV, MERMAID -> false;
+                        };
+        return (inline ? ContentDisposition.inline() : ContentDisposition.attachment())
+                .filename(metadata.originalFilename(), StandardCharsets.UTF_8)
+                .build();
+    }
+
+    private static String previewContentType(FileFormat format) {
+        return switch (format) {
+            case JPEG, PNG, WEBP, GIF, PDF -> contentType(format);
+            case MD, MERMAID -> "text/plain; charset=UTF-8";
+            case DOCX, XLSX, PPTX, TXT, CSV ->
+                    throw new IllegalStateException(
+                            "Preview policy admitted an unsupported format");
+        };
+    }
+
+    private static void copyVerifiedLength(InputStream input, OutputStream output, long length)
+            throws IOException {
+        byte[] buffer = new byte[8_192];
+        long remaining = length;
+        while (remaining > 1) {
+            int requested = (int) Math.min(buffer.length, remaining - 1);
+            int read = input.read(buffer, 0, requested);
+            if (read < 0) {
+                throw new EOFException("Verified file content ended early");
+            }
+            if (read == 0) {
+                int value = input.read();
+                if (value < 0) {
+                    throw new EOFException("Verified file content ended early");
+                }
+                buffer[0] = (byte) value;
+                read = 1;
+            }
+            output.write(buffer, 0, read);
+            remaining -= read;
+        }
+
+        if (remaining == 1) {
+            int last = input.read();
+            if (last < 0) {
+                throw new EOFException("Verified file content ended early");
+            }
+            if (input.read() != -1) {
+                throw new IOException("File content exceeded its verified length");
+            }
+            output.write(last);
+        } else if (input.read() != -1) {
+            throw new IOException("File content exceeded its verified length");
+        }
+    }
+
+    private enum DeliveryPurpose {
+        ORIGINAL_DOWNLOAD,
+        PREVIEW
     }
 }
