@@ -75,7 +75,8 @@ From `client/`:
 
 1. `npm run e2e:coverage -- --gate` → must pass. Read the story's rows in the report.
 2. `npm run test:e2e:real` (needs `./start.sh` running) and `npm run test:e2e`.
-3. Put a **Coverage** section in the PR description: the story's IDs with status (covered / waived) and the test file for each, plus any waiver reasons. Reviewers use it to check the mapping without reading every spec.
+3. `playwright-real` is a **required check** on `master` (repository ruleset, #103), along with the other CI jobs, and runs with no retries. A red or flaky real test blocks the merge: fix it, don't retry it away.
+4. Put a **Coverage** section in the PR description: the story's IDs with status (covered / waived) and the test file for each, plus any waiver reasons. Reviewers use it to check the mapping without reading every spec.
 
 ## Routine 4 — Bug fix
 

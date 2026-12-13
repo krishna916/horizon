@@ -7,7 +7,7 @@ description: Use when starting any feature, fix, refactor, or implementation tas
 
 > [!IMPORTANT]
 > **Stop. Check your branch before touching any file.**
-> Run `git branch --show-current`. If you are on `main` and this is not a direct-to-main change (see below), create a `feature/*` branch now before proceeding.
+> Run `git branch --show-current`. If you are on `main`, create a `feature/*` branch now before proceeding: `main` only accepts pull requests (see below).
 
 ## Step 0 — Branch Check (mandatory, every task)
 
@@ -18,7 +18,7 @@ git branch --show-current   # see where you are
 | Situation | Action |
 |---|---|
 | On `main`, feature/fix work | `git checkout -b feature/<short-name>` first |
-| On `main`, docs/tiny fix | OK to stay on `main` |
+| On `main`, docs/tiny fix | `git checkout -b feature/<short-name>` too: `main` only accepts PRs |
 | Already on correct `feature/*` | Proceed |
 
 **Never start writing code on `main` for feature or fix work.**
@@ -68,22 +68,24 @@ v0.2.0-m1   ← Milestone 1
 
 Tag format: `v<major>.<minor>.<patch>-m<milestone>`
 
-## Direct-to-Main
+## Protected `master` (required checks)
 
-Allowed **only** for:
-- Documentation updates
-- Minor refactors (no behaviour change)
-- Small bug fixes (< ~10 lines)
-- Build config changes (e.g. `.gitignore`, `pom.xml` version bump)
+`main` in this skill is the repository's `master` branch. It is protected by the repository ruleset **"master: PRs with green CI"** (GitHub → Settings → Rules → Rulesets):
 
-All other work goes through a `feature/*` branch.
+- Every change reaches `master` through a pull request. Direct pushes, force-pushes and branch deletion are blocked.
+- A PR can merge only when these checks pass: `backend`, `frontend`, `playwright`, `playwright-real`, `sonarcloud` and `SonarCloud Code Analysis`. No review approval is required.
+- Repository admins can bypass the ruleset. Use the bypass only for emergencies (for example, CI itself is broken), not for routine docs or small fixes.
+
+`playwright-real` became required under #103 after 32 consecutive green runs (the bar was 10). Its config runs with no retries, so a flaky real test blocks merging: fix or quarantine it; do not add retries.
+
+Docs, minor refactors, small bug fixes and build config changes still go through a short-lived branch and PR.
 
 ## Quick Reference
 
 | Situation | Action |
 |---|---|
 | New feature / story | `git checkout -b feature/<name>` |
-| Ready to integrate | Merge into `main`; delete feature branch |
+| Ready to integrate | Open a PR into `main`; merge when required checks are green; delete feature branch |
 | Milestone reached | `git tag v<x>.<y>.<z>-m<n>` |
-| Docs / tiny fix | Commit directly to `main` |
+| Docs / tiny fix | Short branch + PR (direct pushes to `main` are blocked) |
 | Tempted to keep long branch | Slice — merge what's done, continue in new branch |
