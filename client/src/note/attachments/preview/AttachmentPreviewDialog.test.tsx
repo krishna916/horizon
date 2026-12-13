@@ -1,0 +1,319 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Attachment } from '../../types';
+import type { PreviewIdentity, PreviewState } from './useAttachmentPreview';
+import { AttachmentPreviewDialog } from './AttachmentPreviewDialog';
+
+const attachment: Attachment = {
+  fileId: '488aee42-c020-43b5-8d04-a7514dd1027c',
+  originalFilename: 'Kyoto weekend itinerary.pdf',
+  format: 'PDF',
+  sizeBytes: 2048,
+  attachedAt: '2026-12-13T12:00:00Z',
+};
+
+const identity: PreviewIdentity = {
+  noteId: 42,
+  fileId: attachment.fileId,
+  sessionEpoch: 7,
+  ownerRevision: 3,
+  requestGeneration: 1,
+};
+
+function readyState(
+  url: string,
+  requestGeneration = 1
+): Extract<PreviewState, { status: 'ready' }> {
+  return {
+    status: 'ready',
+    identity: { ...identity, requestGeneration },
+    payload: { kind: 'pdf', url },
+  };
+}
+
+function renderDialog(
+  overrides: Partial<React.ComponentProps<typeof AttachmentPreviewDialog>> = {}
+) {
+  const props: React.ComponentProps<typeof AttachmentPreviewDialog> = {
+    attachment,
+    open: true,
+    state: readyState('blob:verified-pdf'),
+    onClose: vi.fn(),
+    onRetry: vi.fn(),
+    downloading: false,
+    downloadError: null,
+    onDownload: vi.fn(),
+    onRestoreFallbackFocus: vi.fn(),
+    ...overrides,
+  };
+  return { ...render(<AttachmentPreviewDialog {...props} />), props };
+}
+
+describe('AttachmentPreviewDialog', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('shows a named native dialog with filename, format, size and read-only metadata', async () => {
+    renderDialog();
+
+    const dialog = screen.getByRole('dialog', { name: attachment.originalFilename });
+    expect(dialog.tagName).toBe('DIALOG');
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(screen.getByText('PDF · 2 KB · Read-only preview')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download original' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /sample page|simulate/i })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus());
+  });
+
+  it('announces loading and renders a retry button only for retryable preview failures', () => {
+    const retry = vi.fn();
+    const { rerender } = renderDialog({ state: { status: 'loading' }, onRetry: retry });
+
+    expect(screen.getByRole('status')).toHaveTextContent(/loading preview/i);
+
+    rerender(
+      <AttachmentPreviewDialog
+        attachment={attachment}
+        open
+        state={{
+          status: 'failed',
+          failure: {
+            kind: 'temporary',
+            retryable: true,
+            message: 'Preview is temporarily unavailable.',
+          },
+        }}
+        onClose={vi.fn()}
+        onRetry={retry}
+        downloading={false}
+        downloadError={null}
+        onDownload={vi.fn()}
+        onRestoreFallbackFocus={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Retry preview' }));
+    expect(retry).toHaveBeenCalledOnce();
+
+    rerender(
+      <AttachmentPreviewDialog
+        attachment={attachment}
+        open
+        state={{
+          status: 'failed',
+          failure: {
+            kind: 'invalid-content',
+            retryable: false,
+            message: 'This attachment could not be previewed.',
+          },
+        }}
+        onClose={vi.fn()}
+        onRetry={retry}
+        downloading={false}
+        downloadError={null}
+        onDownload={vi.fn()}
+        onRestoreFallbackFocus={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'Retry preview' })).not.toBeInTheDocument();
+  });
+
+  it('offers Download to open for download-only formats without a preview retry', () => {
+    renderDialog({
+      attachment: { ...attachment, format: 'DOCX', originalFilename: 'itinerary.docx' },
+      state: {
+        status: 'failed',
+        failure: {
+          kind: 'download-only',
+          retryable: false,
+          message: 'This file type cannot be previewed. Download the original to open it.',
+        },
+      },
+    });
+
+    expect(screen.getByText('DOCX · 2 KB · Download only')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Download to open' })).toBeInTheDocument();
+    expect(screen.getByText(/preview isn’t available/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download original' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry preview' })).not.toBeInTheDocument();
+  });
+
+  it('keeps download errors independent while a verified preview remains visible', () => {
+    const { props } = renderDialog({ downloadError: 'Download failed. Try again.' });
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Download failed. Try again.');
+    expect(screen.getByTitle(`PDF preview: ${attachment.originalFilename}`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Download original' }));
+    expect(props.onDownload).toHaveBeenCalledOnce();
+  });
+
+  it('calls onClose when the explicit Close control is activated', () => {
+    const onClose = vi.fn();
+    renderDialog({ onClose });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('closes and reopens without remounting or changing surrounding editor state', () => {
+    function EditorHarness() {
+      const [open, setOpen] = useState(true);
+      const [draft, setDraft] = useState('Original draft');
+
+      return (
+        <>
+          <label>
+            Draft
+            <input value={draft} onChange={(event) => setDraft(event.target.value)} />
+          </label>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open preview
+          </button>
+          <AttachmentPreviewDialog
+            attachment={attachment}
+            open={open}
+            state={readyState('blob:verified-pdf')}
+            onClose={() => setOpen(false)}
+            onRetry={vi.fn()}
+            downloading={false}
+            downloadError={null}
+            onDownload={vi.fn()}
+            onRestoreFallbackFocus={vi.fn()}
+          />
+        </>
+      );
+    }
+
+    render(<EditorHarness />);
+    const draft = screen.getByRole('textbox', { name: 'Draft' });
+    fireEvent.change(draft, { target: { value: 'Unsaved editor draft' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(draft).toHaveValue('Unsaved editor draft');
+    fireEvent.click(screen.getByRole('button', { name: 'Open preview' }));
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Draft' })).toHaveValue('Unsaved editor draft');
+  });
+
+  it('closes on Escape and restores focus to the opener', async () => {
+    const opener = document.createElement('button');
+    opener.textContent = 'Open attachment';
+    document.body.append(opener);
+    opener.focus();
+    const onClose = vi.fn();
+    const { rerender } = renderDialog({ onClose });
+    const dialog = screen.getByRole('dialog');
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus());
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+    rerender(
+      <AttachmentPreviewDialog
+        attachment={attachment}
+        open={false}
+        state={{ status: 'idle' }}
+        onClose={onClose}
+        onRetry={vi.fn()}
+        downloading={false}
+        downloadError={null}
+        onDownload={vi.fn()}
+        onRestoreFallbackFocus={vi.fn()}
+      />
+    );
+    await waitFor(() => expect(opener).toHaveFocus());
+
+    opener.remove();
+  });
+
+  it('uses the fallback focus target when the opener has been removed', async () => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    opener.focus();
+    const fallbackFocus = vi.fn();
+    const { rerender } = renderDialog({ onRestoreFallbackFocus: fallbackFocus });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus());
+
+    opener.remove();
+    rerender(
+      <AttachmentPreviewDialog
+        attachment={attachment}
+        open={false}
+        state={{ status: 'idle' }}
+        onClose={vi.fn()}
+        onRetry={vi.fn()}
+        downloading={false}
+        downloadError={null}
+        onDownload={vi.fn()}
+        onRestoreFallbackFocus={fallbackFocus}
+      />
+    );
+
+    expect(fallbackFocus).toHaveBeenCalledOnce();
+  });
+
+  it('shows a read-only placeholder for Markdown and Mermaid until their renderers are added', () => {
+    const markdownState: PreviewState = {
+      status: 'ready',
+      identity,
+      payload: { kind: 'markdown', source: '# private source' },
+    };
+    const { rerender } = renderDialog({
+      attachment: { ...attachment, format: 'MD' },
+      state: markdownState,
+    });
+    expect(screen.getByText(/markdown preview will be available soon/i)).toBeInTheDocument();
+    expect(screen.queryByText('# private source')).not.toBeInTheDocument();
+
+    rerender(
+      <AttachmentPreviewDialog
+        attachment={{ ...attachment, format: 'MERMAID' }}
+        open
+        state={{ ...markdownState, payload: { kind: 'mermaid', source: 'flowchart TD' } }}
+        onClose={vi.fn()}
+        onRetry={vi.fn()}
+        downloading={false}
+        downloadError={null}
+        onDownload={vi.fn()}
+        onRestoreFallbackFocus={vi.fn()}
+      />
+    );
+    expect(screen.getByText(/mermaid preview will be available soon/i)).toBeInTheDocument();
+    expect(screen.queryByText('flowchart TD')).not.toBeInTheDocument();
+  });
+
+  it('clears renderer errors when the verified preview identity or URL changes', () => {
+    const { rerender } = renderDialog({
+      state: { ...readyState('blob:first'), payload: { kind: 'image', url: 'blob:first' } },
+    });
+    fireEvent.error(screen.getByRole('img', { name: attachment.originalFilename }));
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    rerender(
+      <AttachmentPreviewDialog
+        attachment={{ ...attachment, format: 'PNG' }}
+        open
+        state={{ ...readyState('blob:second', 2), payload: { kind: 'image', url: 'blob:second' } }}
+        onClose={vi.fn()}
+        onRetry={vi.fn()}
+        downloading={false}
+        downloadError={null}
+        onDownload={vi.fn()}
+        onRestoreFallbackFocus={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('img', { name: attachment.originalFilename })).toHaveAttribute(
+      'src',
+      'blob:second'
+    );
+    expect(screen.getByRole('img', { name: attachment.originalFilename })).toHaveClass(
+      'object-contain'
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
