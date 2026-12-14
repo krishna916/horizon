@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Attachment preview integration harness</title>
+  </head>
+  <body>
+    <main>
+      <h1>Attachment preview integration harness</h1>
+      <label for="markdown-source">Markdown source</label>
+      <textarea id="markdown-source" rows="12" cols="80"></textarea>
+      <button id="apply-source" type="button">Apply source</button>
+      <label for="preview-theme">Theme</label>
+      <select id="preview-theme">
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+      <button id="open-preview" type="button">Open preview</button>
+      <output data-testid="harness-generation">1</output>
+      <div id="root"></div>
+    </main>
+    <script type="module" src="../integrated-attachment-preview-harness.tsx"></script>
+  </body>
+</html>

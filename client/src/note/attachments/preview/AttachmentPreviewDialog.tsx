@@ -11,6 +11,9 @@ import { PdfPreview } from './PdfPreview';
 const LazyMarkdownPreview = lazy(() =>
   import('./MarkdownPreview').then(({ MarkdownPreview }) => ({ default: MarkdownPreview }))
 );
+const LazyMermaidPreview = lazy(() =>
+  import('./MermaidPreview').then(({ MermaidPreview }) => ({ default: MermaidPreview }))
+);
 
 interface RendererFailure {
   readonly payloadKey: string;
@@ -217,20 +220,18 @@ function renderPayload(
         </Suspense>
       );
     case 'mermaid':
-      return <PreviewPlaceholder label="Mermaid" />;
+      return (
+        <Suspense fallback={<PreviewLoading label="Mermaid" />}>
+          <LazyMermaidPreview
+            source={payload.source}
+            theme={getResolvedTheme()}
+            identity={identity}
+            renderEnabled
+            onSettled={() => undefined}
+          />
+        </Suspense>
+      );
   }
-}
-
-function PreviewPlaceholder({ label }: { readonly label: string }) {
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="mx-auto flex min-h-64 max-w-xl items-center justify-center p-6 text-center"
-    >
-      <p className="text-sm text-muted-foreground">{label} preview will be available soon.</p>
-    </div>
-  );
 }
 
 function PreviewLoading({ label }: { readonly label: string }) {

@@ -1,7 +1,14 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarkdownPreview } from './MarkdownPreview';
+import { MAX_MARKDOWN_NESTING_DEPTH } from './markdownPreviewPolicy';
 import type { PreviewIdentity } from './useAttachmentPreview';
+import type { DiagramResult } from './mermaidSandbox';
+
+const sandboxMocks = vi.hoisted(() => ({ create: vi.fn() }));
+
+vi.mock('./mermaidSandbox', () => ({ createMermaidSandbox: sandboxMocks.create }));
 
 const identity: PreviewIdentity = {
   noteId: 41,
@@ -18,6 +25,57 @@ function renderMarkdown(source: string) {
   );
   return { ...result, onFailure };
 }
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function nestedBlockquoteSource(depth: number) {
+  return `${'> '.repeat(depth)}nested text`;
+}
+
+function nestedListSource(depth: number, marker: '-' | '1.' = '-') {
+  const indentWidth = marker === '-' ? 2 : 3;
+  return Array.from(
+    { length: depth },
+    (_, index) => `${' '.repeat(indentWidth * index)}${marker} item ${index}`
+  ).join('\n');
+}
+
+function mixedNestedSource(depth: number) {
+  const quoteDepth = Math.floor(depth / 2);
+  const listDepth = depth - quoteDepth;
+  const quotePrefix = '> '.repeat(quoteDepth);
+  return Array.from(
+    { length: listDepth },
+    (_, index) => `${quotePrefix}${'  '.repeat(index)}- item ${index}`
+  ).join('\n');
+}
+
+async function resolveWithinAct<T>(
+  pending: { promise: Promise<T>; resolve: (value: T) => void },
+  value: T
+) {
+  await act(async () => {
+    pending.resolve(value);
+    await pending.promise;
+  });
+}
+
+beforeEach(() => {
+  sandboxMocks.create.mockReset().mockImplementation(() => ({
+    render: vi.fn(async () => ({ kind: 'ready', width: 240, height: 120 })),
+    dispose: vi.fn(),
+  }));
+});
+
+afterEach(() => {
+  document.body.replaceChildren();
+});
 
 describe('MarkdownPreview', () => {
   it('renders read-only semantic Markdown and GFM without enabling task checkboxes', () => {
@@ -227,26 +285,236 @@ describe('MarkdownPreview', () => {
     expect(document.querySelector('[src]')).toBeNull();
   });
 
-  it('creates a dedicated inert Mermaid slot while ordinary fenced code stays text', () => {
+  it('renders embedded Mermaid in order while preserving Markdown around an invalid diagram', async () => {
     renderMarkdown(
-      '```mermaid\nflowchart TD\n  A --> B\n```\n\n' +
+      '# Before diagrams\n\nText before.\n\n' +
+        '```mermaid\nflowchart TD\n  A --> B\n```\n\n' +
+        'Text between diagrams.\n\n' +
+        '```mermaid\nflowchart TD\n  A --> B\n  click A "https://example.invalid/"\n```\n\n' +
+        'Text after the invalid diagram.\n\n' +
+        '```mermaid\nsequenceDiagram\n  A->>B: hello\n```\n\n' +
         '```typescript\nconst value = "unchanged";\n```\n\n' +
-        '```mermaid\nsequenceDiagram\n  A->>B: hello\n```'
+        '# After diagrams'
     );
 
-    expect(screen.getByTestId('markdown-mermaid-slot-0')).toHaveTextContent('flowchart TD');
     expect(screen.getByTestId('markdown-mermaid-slot-0')).toHaveAttribute(
       'data-mermaid-ordinal',
       '0'
     );
-    expect(screen.getByTestId('markdown-mermaid-slot-1')).toHaveTextContent('sequenceDiagram');
     expect(screen.getByTestId('markdown-mermaid-slot-1')).toHaveAttribute(
       'data-mermaid-ordinal',
       '1'
     );
-    expect(screen.getAllByText(/mermaid diagram preview will be available soon/i)).toHaveLength(2);
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledTimes(2));
+    expect(
+      screen.getByTestId('markdown-mermaid-slot-0').querySelector('[data-state="ready"]')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('markdown-mermaid-slot-1').querySelector('[role="alert"]')
+    ).toHaveTextContent(/could not be previewed/i);
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('markdown-mermaid-slot-2').querySelector('[data-state="ready"]')
+      ).toBeInTheDocument()
+    );
+    expect(screen.getByRole('heading', { name: 'Before diagrams' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'After diagrams' })).toBeInTheDocument();
+    expect(screen.getByText('Text before.')).toBeInTheDocument();
+    expect(screen.getByText('Text between diagrams.')).toBeInTheDocument();
+    expect(screen.getByText('Text after the invalid diagram.')).toBeInTheDocument();
     expect(screen.getByText('const value = "unchanged";')).toBeInTheDocument();
-    expect(document.querySelector('iframe, svg')).toBeNull();
+    expect(document.querySelectorAll('iframe')).toHaveLength(2);
+  });
+
+  it('renders at most 20 embedded diagrams and leaves diagram 21 inert without a render job', async () => {
+    const firstRender = deferred<DiagramResult>();
+    sandboxMocks.create.mockImplementation(() => ({
+      render: vi.fn(() => firstRender.promise),
+      dispose: vi.fn(),
+    }));
+    const source = Array.from(
+      { length: 21 },
+      (_, index) => `\`\`\`mermaid\nflowchart TD\nA${index} --> B${index}\n\`\`\``
+    ).join('\n\n');
+
+    renderMarkdown(source);
+
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledOnce());
+    expect(screen.getByTestId('markdown-mermaid-slot-19')).toHaveAttribute(
+      'data-mermaid-ordinal',
+      '19'
+    );
+    expect(screen.getByTestId('markdown-mermaid-slot-20')).toHaveTextContent(
+      /first 20 Mermaid diagrams/i
+    );
+    expect(screen.getByTestId('markdown-mermaid-slot-20').querySelector('iframe')).toBeNull();
+    expect(sandboxMocks.create).toHaveBeenCalledOnce();
+  });
+
+  it('counts invalid diagrams toward the 20-block budget', async () => {
+    const firstRender = deferred<DiagramResult>();
+    sandboxMocks.create.mockImplementation(() => ({
+      render: vi.fn(() => firstRender.promise),
+      dispose: vi.fn(),
+    }));
+    const invalid = '```mermaid\nflowchart TD\nA --> B\nclick A "https://example.invalid"\n```';
+    const valid = Array.from(
+      { length: 20 },
+      (_, index) => `\`\`\`mermaid\nflowchart TD\nA${index} --> B${index}\n\`\`\``
+    );
+
+    renderMarkdown([invalid, ...valid].join('\n\n'));
+
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('markdown-mermaid-slot-0').querySelector('[role="alert"]')
+      ).toHaveTextContent(/could not be previewed/i)
+    );
+    expect(screen.getByTestId('markdown-mermaid-slot-20')).toHaveTextContent(
+      /first 20 Mermaid diagrams/i
+    );
+    expect(sandboxMocks.create).toHaveBeenCalledOnce();
+  });
+
+  it('holds one render job at a time and queues a retry behind the active diagram', async () => {
+    const firstRender = deferred<DiagramResult>();
+    const secondRender = deferred<DiagramResult>();
+    const retryRender = deferred<DiagramResult>();
+    const results = [firstRender.promise, secondRender.promise, retryRender.promise];
+    let activeRenders = 0;
+    let maxConcurrentRenders = 0;
+    sandboxMocks.create.mockImplementation(() => ({
+      render: vi.fn(() => {
+        const result = results.shift();
+        if (!result) throw new Error('Unexpected Mermaid render job.');
+        activeRenders += 1;
+        maxConcurrentRenders = Math.max(maxConcurrentRenders, activeRenders);
+        return result.finally(() => {
+          activeRenders -= 1;
+        });
+      }),
+      dispose: vi.fn(),
+    }));
+    renderMarkdown(
+      '```mermaid\nflowchart TD\nA --> B\n```\n\n' + '```mermaid\nsequenceDiagram\nA->>B: next\n```'
+    );
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledOnce());
+
+    await resolveWithinAct(firstRender, { kind: 'failure', failureKind: 'unavailable' });
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledTimes(2));
+    fireEvent.click(
+      screen.getByTestId('markdown-mermaid-slot-0').querySelector('button') as HTMLButtonElement
+    );
+    expect(sandboxMocks.create).toHaveBeenCalledTimes(2);
+    expect(activeRenders).toBe(1);
+
+    await resolveWithinAct(secondRender, { kind: 'ready', width: 240, height: 120 });
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledTimes(3));
+    expect(maxConcurrentRenders).toBe(1);
+    await resolveWithinAct(retryRender, { kind: 'ready', width: 240, height: 120 });
+    await waitFor(() => expect(activeRenders).toBe(0));
+    expect(maxConcurrentRenders).toBe(1);
+  });
+
+  it('keeps initial diagram jobs registered through React StrictMode effect replay', async () => {
+    const source =
+      '```mermaid\nflowchart TD\nA --> B\n```\n\n' +
+      '```mermaid\nsequenceDiagram\nA->>B: next\n```';
+    render(
+      <StrictMode>
+        <MarkdownPreview source={source} theme="light" identity={identity} onFailure={vi.fn()} />
+      </StrictMode>
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('markdown-mermaid-slot-0').querySelector('[data-state="ready"]')
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId('markdown-mermaid-slot-1').querySelector('[data-state="ready"]')
+      ).toBeInTheDocument();
+    });
+    expect(sandboxMocks.create.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('cancels queued work on unmount and ignores completion from the old document', async () => {
+    const oldRender = deferred<DiagramResult>();
+    const newRender = deferred<DiagramResult>();
+    const handles: Array<{ dispose: ReturnType<typeof vi.fn> }> = [];
+    const results = [oldRender.promise, newRender.promise];
+    sandboxMocks.create.mockImplementation(() => {
+      const handle = {
+        render: vi.fn(
+          () => results.shift() ?? Promise.resolve({ kind: 'ready', width: 1, height: 1 })
+        ),
+        dispose: vi.fn(),
+      };
+      handles.push(handle);
+      return handle;
+    });
+    const { unmount } = renderMarkdown(
+      '```mermaid\nflowchart TD\nA --> B\n```\n\n' +
+        '```mermaid\nsequenceDiagram\nA->>B: old queued\n```'
+    );
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledOnce());
+
+    unmount();
+    expect(handles[0]?.dispose).toHaveBeenCalledOnce();
+    await resolveWithinAct(oldRender, { kind: 'ready', width: 240, height: 120 });
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledOnce());
+  });
+
+  it('invalidates the old queue when theme or attachment identity changes', async () => {
+    const oldRender = deferred<DiagramResult>();
+    const newRender = deferred<DiagramResult>();
+    const handles: Array<{ dispose: ReturnType<typeof vi.fn> }> = [];
+    const results = [oldRender.promise, newRender.promise];
+    let activeHandles = 0;
+    let maxActiveHandles = 0;
+    sandboxMocks.create.mockImplementation(() => {
+      let disposed = false;
+      activeHandles += 1;
+      maxActiveHandles = Math.max(maxActiveHandles, activeHandles);
+      const handle = {
+        render: vi.fn(
+          () => results.shift() ?? Promise.resolve({ kind: 'ready', width: 1, height: 1 })
+        ),
+        dispose: vi.fn(() => {
+          if (disposed) return;
+          disposed = true;
+          activeHandles -= 1;
+        }),
+      };
+      handles.push(handle);
+      return handle;
+    });
+    const source =
+      '```mermaid\nflowchart TD\nA --> B\n```\n\n' +
+      '```mermaid\nsequenceDiagram\nA->>B: stale queued\n```';
+    const onFailure = vi.fn();
+    const view = render(
+      <MarkdownPreview source={source} theme="light" identity={identity} onFailure={onFailure} />
+    );
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledOnce());
+
+    view.rerender(
+      <MarkdownPreview
+        source={source}
+        theme="dark"
+        identity={{ ...identity, fileId: '6c969139-b891-4e2f-a956-970f975cc5d1' }}
+        onFailure={onFailure}
+      />
+    );
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledTimes(2));
+    expect(handles[0]?.dispose).toHaveBeenCalledOnce();
+    expect(maxActiveHandles).toBe(1);
+    expect(activeHandles).toBe(1);
+    await resolveWithinAct(oldRender, { kind: 'ready', width: 900, height: 900 });
+    expect(sandboxMocks.create).toHaveBeenCalledTimes(2);
+    await resolveWithinAct(newRender, { kind: 'ready', width: 240, height: 120 });
+    view.unmount();
+    expect(activeHandles).toBe(0);
   });
 
   it('keeps malformed Markdown and long ordinary code tokens readable without crashing', () => {
@@ -266,6 +534,7 @@ describe('MarkdownPreview', () => {
     expect(screen.queryByRole('list')).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(/could not be previewed/i);
     expect(onFailure).toHaveBeenCalledOnce();
+    expect(sandboxMocks.create).not.toHaveBeenCalled();
     consoleError.mockRestore();
   });
 
@@ -278,7 +547,7 @@ describe('MarkdownPreview', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('handles deeply nested block quotes without an unbounded recursive walk', () => {
+  it('fails closed for deeply nested block quotes without exposing partial content', () => {
     const deeplyNested = `${'> '.repeat(20_001)}nested text`;
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { onFailure } = renderMarkdown(deeplyNested);
@@ -286,7 +555,42 @@ describe('MarkdownPreview', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/could not be previewed/i);
     expect(onFailure).toHaveBeenCalledOnce();
     expect(screen.queryByText('nested text')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
+    expect(consoleError).not.toHaveBeenCalled();
     consoleError.mockRestore();
+  });
+
+  it('reports a nesting preflight rejection once under React StrictMode', () => {
+    const onFailure = vi.fn();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    render(
+      <StrictMode>
+        <MarkdownPreview
+          source={nestedBlockquoteSource(MAX_MARKDOWN_NESTING_DEPTH + 1)}
+          theme="light"
+          identity={identity}
+          onFailure={onFailure}
+        />
+      </StrictMode>
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/could not be previewed/i);
+    expect(onFailure).toHaveBeenCalledOnce();
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it.each([
+    ['blockquotes', nestedBlockquoteSource(MAX_MARKDOWN_NESTING_DEPTH), 'nested text'],
+    ['bullet lists', nestedListSource(MAX_MARKDOWN_NESTING_DEPTH), 'item 255'],
+    ['ordered lists', nestedListSource(MAX_MARKDOWN_NESTING_DEPTH, '1.'), 'item 255'],
+    ['mixed blockquotes and lists', mixedNestedSource(MAX_MARKDOWN_NESTING_DEPTH), 'item 127'],
+  ])('renders content at exactly 256 levels of %s nesting', (_name, source, expectedText) => {
+    const { container, onFailure } = renderMarkdown(source);
+
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain(expectedText);
+    expect(onFailure).not.toHaveBeenCalled();
   });
 
   it('does not expose a way to edit or persist the Note from the preview', () => {

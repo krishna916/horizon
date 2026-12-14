@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_MARKDOWN_NESTING_DEPTH,
   MAX_MARKDOWN_NODES,
+  isMarkdownNestingDepthExceeded,
   markdownNodeBudgetPlugin,
   safeMarkdownLink,
 } from './markdownPreviewPolicy';
@@ -17,9 +19,63 @@ function makeFlatTreeWithNodes(nodeCount: number) {
   };
 }
 
+function makeBlockquoteSource(depth: number) {
+  return `${'> '.repeat(depth)}nested text`;
+}
+
+function makeBulletListSource(depth: number) {
+  return Array.from({ length: depth }, (_, index) => `${'  '.repeat(index)}- item ${index}`).join(
+    '\n'
+  );
+}
+
+function makeOrderedListSource(depth: number) {
+  return Array.from({ length: depth }, (_, index) => `${'   '.repeat(index)}1. item ${index}`).join(
+    '\n'
+  );
+}
+
+function makeMixedSource(depth: number) {
+  const quoteDepth = Math.floor(depth / 2);
+  const listDepth = depth - quoteDepth;
+  const quotePrefix = '> '.repeat(quoteDepth);
+  return Array.from(
+    { length: listDepth },
+    (_, index) => `${quotePrefix}${'  '.repeat(index)}- item ${index}`
+  ).join('\n');
+}
+
 describe('markdownPreviewPolicy', () => {
   it('uses the approved 20,000 syntax-node budget', () => {
     expect(MAX_MARKDOWN_NODES).toBe(20_000);
+  });
+
+  it('uses the owner-approved inclusive 256-level Markdown nesting budget', () => {
+    expect(MAX_MARKDOWN_NESTING_DEPTH).toBe(256);
+  });
+
+  it.each([
+    ['blockquotes', makeBlockquoteSource],
+    ['bullet lists', makeBulletListSource],
+    ['ordered lists', makeOrderedListSource],
+    ['mixed blockquotes and lists', makeMixedSource],
+  ])('accepts exactly 256 levels of %s nesting', (_name, makeSource) => {
+    expect(isMarkdownNestingDepthExceeded(makeSource(MAX_MARKDOWN_NESTING_DEPTH))).toBe(false);
+  });
+
+  it.each([
+    ['blockquotes', makeBlockquoteSource],
+    ['bullet lists', makeBulletListSource],
+    ['ordered lists', makeOrderedListSource],
+    ['mixed blockquotes and lists', makeMixedSource],
+  ])('rejects 257 levels of %s nesting', (_name, makeSource) => {
+    expect(isMarkdownNestingDepthExceeded(makeSource(MAX_MARKDOWN_NESTING_DEPTH + 1))).toBe(true);
+  });
+
+  it('leaves ordinary documents with shallow mixed containers below the nesting budget', () => {
+    expect(
+      isMarkdownNestingDepthExceeded('# Notes\n\n> quoted text\n\n- first\n  - nested\n- second')
+    ).toBe(false);
   });
 
   it('accepts a syntax tree at exactly the inclusive node budget', () => {

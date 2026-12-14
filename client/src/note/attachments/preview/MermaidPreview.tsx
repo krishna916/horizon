@@ -10,6 +10,8 @@ export interface MermaidPreviewProps {
   readonly identity: PreviewIdentity;
   readonly renderEnabled: boolean;
   readonly onSettled: () => void;
+  readonly retryToken?: number;
+  readonly onRetryQueued?: () => void;
 }
 
 type MermaidPreviewState =
@@ -44,8 +46,11 @@ export function MermaidPreview({
   identity,
   renderEnabled,
   onSettled,
+  retryToken,
+  onRetryQueued,
 }: MermaidPreviewProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const sandboxRef = useRef<ReturnType<typeof createMermaidSandbox> | null>(null);
   const onSettledRef = useRef(onSettled);
   const [attempt, setAttempt] = useState(0);
   const [storedState, setStoredState] = useState<StoredMermaidPreviewState>({
@@ -53,6 +58,7 @@ export function MermaidPreview({
     value: { status: 'waiting' },
   });
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const activeAttempt = retryToken ?? attempt;
   const { noteId, fileId, sessionEpoch, ownerRevision, requestGeneration } = identity;
   const renderKey = JSON.stringify([
     noteId,
@@ -62,8 +68,7 @@ export function MermaidPreview({
     requestGeneration,
     source,
     theme,
-    renderEnabled,
-    attempt,
+    activeAttempt,
   ]);
   const sourceIsRestricted = isSourceRestricted(source);
   let state: MermaidPreviewState;
@@ -86,6 +91,7 @@ export function MermaidPreview({
 
     let active = true;
     let didSettle = false;
+    let didComplete = false;
     let failureTimer: number | undefined;
     const settle = () => {
       if (!active || didSettle) return;
@@ -94,6 +100,8 @@ export function MermaidPreview({
     };
 
     if (sourceIsRestricted) {
+      didComplete = true;
+      setStoredState({ key: renderKey, value: { status: 'failed', retryable: false } });
       settle();
       return () => {
         active = false;
@@ -119,25 +127,31 @@ export function MermaidPreview({
         channel: `horizon-mermaid-${generation}`,
         generation,
       });
+      sandboxRef.current = sandbox;
 
       void sandbox
         .render(source, theme, `diagram-${generation}`)
         .then((result) => {
           if (!active) return;
+          didComplete = true;
           if (result.kind === 'ready') {
             setStoredState({ key: renderKey, value: { status: 'ready', height: result.height } });
           } else if (result.failureKind === 'unavailable') {
             sandbox?.dispose();
+            if (sandboxRef.current === sandbox) sandboxRef.current = null;
             setStoredState({ key: renderKey, value: { status: 'failed', retryable: true } });
           } else {
             sandbox?.dispose();
+            if (sandboxRef.current === sandbox) sandboxRef.current = null;
             setStoredState({ key: renderKey, value: { status: 'failed', retryable: false } });
           }
           settle();
         })
         .catch(() => {
           if (!active) return;
+          didComplete = true;
           sandbox?.dispose();
+          if (sandboxRef.current === sandbox) sandboxRef.current = null;
           setStoredState({ key: renderKey, value: { status: 'failed', retryable: true } });
           settle();
         });
@@ -145,6 +159,7 @@ export function MermaidPreview({
       if (active) {
         failureTimer = window.setTimeout(() => {
           if (!active) return;
+          didComplete = true;
           setStoredState({
             key: renderKey,
             value: {
@@ -160,10 +175,13 @@ export function MermaidPreview({
     return () => {
       active = false;
       if (failureTimer !== undefined) window.clearTimeout(failureTimer);
-      sandbox?.dispose();
+      if (!didComplete && sandbox) {
+        if (sandboxRef.current === sandbox) sandboxRef.current = null;
+        sandbox.dispose();
+      }
     };
   }, [
-    attempt,
+    activeAttempt,
     fileId,
     noteId,
     ownerRevision,
@@ -175,6 +193,15 @@ export function MermaidPreview({
     source,
     theme,
   ]);
+
+  useEffect(
+    () => () => {
+      const sandbox = sandboxRef.current;
+      sandboxRef.current = null;
+      sandbox?.dispose();
+    },
+    [renderKey]
+  );
 
   async function copySource() {
     setCopyState('idle');
@@ -189,7 +216,11 @@ export function MermaidPreview({
 
   function retry() {
     setCopyState('idle');
-    setAttempt((current) => current + 1);
+    if (onRetryQueued) {
+      onRetryQueued();
+    } else {
+      setAttempt((current) => current + 1);
+    }
   }
 
   const statusText =

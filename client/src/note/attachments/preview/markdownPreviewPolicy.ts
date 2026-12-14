@@ -1,4 +1,127 @@
 export const MAX_MARKDOWN_NODES = 20_000;
+export const MAX_MARKDOWN_NESTING_DEPTH = 256;
+
+interface MarkdownListNestingLevel {
+  readonly quoteDepth: number;
+  readonly indentation: number;
+}
+
+/**
+ * Conservatively detects container nesting before remark parsing. Indentation
+ * that could introduce a nested list is counted as nesting, including code
+ * and lazy-continuation contexts that CommonMark might interpret differently.
+ */
+export function isMarkdownNestingDepthExceeded(source: string): boolean {
+  const activeLists: MarkdownListNestingLevel[] = [];
+  let index = 0;
+  let quoteDepth = 0;
+  let indentation = 0;
+  let atContainerPrefix = true;
+  let listMarkerAllowed = true;
+
+  while (index < source.length) {
+    const character = source[index];
+
+    if (character === '\r' || character === '\n') {
+      if (character === '\r' && source[index + 1] === '\n') index += 1;
+      index += 1;
+      quoteDepth = 0;
+      indentation = 0;
+      atContainerPrefix = true;
+      listMarkerAllowed = true;
+      continue;
+    }
+
+    if (!atContainerPrefix) {
+      index += 1;
+      continue;
+    }
+
+    if (character === ' ' || character === '\t') {
+      indentation += character === '\t' ? 4 : 1;
+      index += 1;
+      continue;
+    }
+
+    if (character === '>') {
+      quoteDepth += 1;
+      index += 1;
+      if (source[index] === ' ' || source[index] === '\t') index += 1;
+      indentation = 0;
+      listMarkerAllowed = true;
+      if (quoteDepth + activeLists.length > MAX_MARKDOWN_NESTING_DEPTH) return true;
+      continue;
+    }
+
+    if (listMarkerAllowed) {
+      const markerEnd = markdownListMarkerEnd(source, index);
+      if (markerEnd !== null) {
+        recordMarkdownListMarker(activeLists, quoteDepth, indentation);
+        index = markerEnd;
+        if (source[index] === ' ' || source[index] === '\t') index += 1;
+        indentation = 0;
+        listMarkerAllowed = false;
+        if (quoteDepth + activeLists.length > MAX_MARKDOWN_NESTING_DEPTH) return true;
+        continue;
+      }
+    }
+
+    atContainerPrefix = false;
+    index += 1;
+  }
+
+  return false;
+}
+
+function markdownListMarkerEnd(source: string, start: number): number | null {
+  const first = source[start];
+  if (first === '-' || first === '+' || first === '*') {
+    return isMarkdownListMarkerBoundary(source[start + 1]) ? start + 1 : null;
+  }
+
+  if (first === undefined || first < '0' || first > '9') return null;
+  let end = start;
+  let digits = 0;
+  while (end < source.length && digits < 9) {
+    const digit = source[end];
+    if (digit === undefined || digit < '0' || digit > '9') break;
+    end += 1;
+    digits += 1;
+  }
+  if (digits === 0 || (source[end] !== '.' && source[end] !== ')')) return null;
+  end += 1;
+  return isMarkdownListMarkerBoundary(source[end]) ? end : null;
+}
+
+function isMarkdownListMarkerBoundary(character: string | undefined): boolean {
+  return (
+    character === undefined ||
+    character === ' ' ||
+    character === '\t' ||
+    character === '\r' ||
+    character === '\n'
+  );
+}
+
+function recordMarkdownListMarker(
+  activeLists: MarkdownListNestingLevel[],
+  quoteDepth: number,
+  indentation: number
+): void {
+  let last = activeLists.at(-1);
+  while (last && last.quoteDepth > quoteDepth) {
+    activeLists.pop();
+    last = activeLists.at(-1);
+  }
+
+  while (last?.quoteDepth === quoteDepth && last.indentation > indentation) {
+    activeLists.pop();
+    last = activeLists.at(-1);
+  }
+
+  if (last?.quoteDepth === quoteDepth && last.indentation === indentation) return;
+  activeLists.push({ quoteDepth, indentation });
+}
 
 export type SafeMarkdownLink =
   | { readonly kind: 'external'; readonly href: string }
@@ -48,7 +171,11 @@ export function safeMarkdownLink(raw: string): SafeMarkdownLink {
  * turns it into a React element tree. The explicit stack avoids recursion on
  * adversarially nested source.
  */
-export function markdownNodeBudgetPlugin() {
+export function markdownNodeBudgetPlugin(
+  options: {
+    readonly onMermaidCount?: (count: number) => void;
+  } = {}
+) {
   return (tree: unknown): void => {
     const pending: unknown[] = [tree];
     let count = 0;
@@ -107,6 +234,8 @@ export function markdownNodeBudgetPlugin() {
         }
       }
     }
+
+    options.onMermaidCount?.(mermaidOrdinal);
   };
 }
 

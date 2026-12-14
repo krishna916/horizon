@@ -1,10 +1,24 @@
 import { Buffer } from 'node:buffer';
 import { expect, test, type Page } from '@playwright/test';
+import {
+  createAnimatedPreviewGif,
+  createDeepMarkdownSource,
+  createEmbeddedMermaidStressMarkdown,
+  createLargePreviewPng,
+  createLongMarkdownTokenSource,
+  createMarkdownNodeStressSource,
+  createMarkdownPreviewSecurityFixture,
+  createMaximumMarkdownSource,
+  createMermaidEdgesSource,
+  createOversizedMermaidSource,
+} from '../support/preview-files';
 
 const appOrigin = `http://localhost:${process.env.PLAYWRIGHT_PORT ?? '5174'}`;
 const harnessPath =
   process.env.MERMAID_SANDBOX_HARNESS_PATH ?? '/e2e/fixtures/attachment-preview-harness.html';
 const harnessUrl = new URL(harnessPath, appOrigin).href;
+const integratedHarnessPath =
+  process.env.ATTACHMENT_PREVIEW_HARNESS_PATH ?? '/e2e/fixtures/production/integrated-preview.html';
 const attackOrigin = 'https://preview-attack.invalid';
 const channel = 'mermaid-preview-security-e2e';
 const generation = 1;
@@ -55,6 +69,20 @@ const onePixelPng = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jr9sAAAAASUVORK5CYII=',
   'base64'
 );
+
+interface IntegratedPreviewHarnessApi {
+  setMarkdown(source: string): void;
+  setMermaid(source: string): void;
+  setImage(base64: string, mimeType: string, format: 'PNG' | 'GIF', filename: string): void;
+  open(): void;
+  close(): void;
+}
+
+declare global {
+  interface Window {
+    __horizonAttachmentPreviewHarness?: IntegratedPreviewHarnessApi;
+  }
+}
 
 interface MermaidStartupDiagnostics {
   errors: string[];
@@ -415,9 +443,398 @@ test('opaque Mermaid startup failures surface as a sanitized error state', async
   await expect(renderState).toHaveText('Renderer sandbox could not start.');
 });
 
+test(
+  'integrated read-only Markdown keeps active content inert around the real Mermaid sandbox',
+  { tag: ['@AC-80.5', '@AC-80.9'] },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    const externalRequests: string[] = [];
+    const notesApiRequests: string[] = [];
+    const unsafeNavigations: string[] = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.origin !== appOrigin) externalRequests.push(url.href);
+      if (url.origin === appOrigin && url.pathname.startsWith('/api/v1/notes')) {
+        notesApiRequests.push(url.href);
+      }
+    });
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame()) {
+        if (frame.url() !== integratedHarnessUrl) unsafeNavigations.push(frame.url());
+      } else if (!['about:blank', 'about:srcdoc'].includes(frame.url())) {
+        unsafeNavigations.push(frame.url());
+      }
+    });
+    await page.route('**/*', async (route) => {
+      const requestUrl = new URL(route.request().url());
+      if (requestUrl.origin !== appOrigin) {
+        await route.fulfill({ status: 200, body: 'blocked external sink' });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto(integratedHarnessPath);
+    const dialog = page.getByRole('dialog', { name: 'preview.md' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('heading', { level: 1, name: 'Safe preview' })).toBeVisible();
+    await expect(dialog.getByRole('table')).toBeVisible();
+    await expect(dialog.getByRole('checkbox', { name: 'Task item' })).toBeDisabled();
+    for (const theme of ['dark', 'light'] as const) {
+      await page.getByLabel('Theme').selectOption(theme);
+      const themeSvg = dialog.frameLocator('[title="Mermaid diagram preview"]').locator('svg');
+      await expect(themeSvg).toContainText('Start');
+      await expect(themeSvg).toContainText('Finish');
+    }
+    const validFrame = dialog.getByTitle('Mermaid diagram preview');
+    const frameSvg = dialog.frameLocator('[title="Mermaid diagram preview"]').locator('svg');
+    await expect(frameSvg).toContainText('Start');
+    await expect(frameSvg).toContainText('Finish');
+    await expect(validFrame).toHaveAttribute('sandbox', 'allow-scripts');
+    await expect(validFrame).not.toHaveAttribute('sandbox', /allow-same-origin/);
+    await expect(dialog.locator('svg')).toHaveCount(2);
+    await expect(
+      dialog.getByRole('button', { name: 'Close' }).locator('svg[aria-hidden="true"]')
+    ).toHaveCount(1);
+    await expect(
+      dialog.getByRole('button', { name: 'Download original' }).locator('svg[aria-hidden="true"]')
+    ).toHaveCount(1);
+    await expect(dialog.locator('[data-markdown-preview] svg')).toHaveCount(0);
+
+    await page.evaluate(() => {
+      localStorage.setItem('attachment-preview-canary', 'untouched');
+      sessionStorage.setItem('attachment-preview-canary', 'untouched');
+      document.cookie = 'attachment-preview-canary=untouched; path=/; SameSite=Strict';
+      document.body.dataset.attachmentPreviewCanary = 'untouched';
+      window.addEventListener('message', (event) => {
+        if ((event.data as { type?: unknown } | null)?.type === 'preview-exploit') {
+          document.body.dataset.attachmentPreviewExploit = 'received';
+        }
+      });
+    });
+    const opaqueFrame = page
+      .frames()
+      .find((frame) => frame.parentFrame() === page.mainFrame() && frame.url() === 'about:srcdoc');
+    expect(opaqueFrame).toBeDefined();
+    const isolation = await opaqueFrame!.evaluate(() => {
+      const blocked = (read: () => unknown) => {
+        try {
+          read();
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      let cookieAccessDenied = false;
+      let parentCookieVisible = false;
+      try {
+        parentCookieVisible = document.cookie.includes('attachment-preview-canary=untouched');
+      } catch {
+        cookieAccessDenied = true;
+      }
+      return {
+        parentDocumentBlocked: blocked(() => window.parent.document.body),
+        localStorageBlocked: blocked(() =>
+          window.localStorage.getItem('attachment-preview-canary')
+        ),
+        sessionStorageBlocked: blocked(() =>
+          window.sessionStorage.getItem('attachment-preview-canary')
+        ),
+        cookieAccessDenied,
+        parentCookieVisible,
+      };
+    });
+    expect(isolation).toEqual({
+      parentDocumentBlocked: true,
+      localStorageBlocked: true,
+      sessionStorageBlocked: true,
+      cookieAccessDenied: true,
+      parentCookieVisible: false,
+    });
+
+    const hostileMarkdown = createMarkdownPreviewSecurityFixture(attackOrigin);
+    await setIntegratedMarkdown(page, hostileMarkdown);
+    const hostileDialog = page.getByRole('dialog', { name: 'preview.md' });
+    await expect(
+      hostileDialog.getByRole('heading', { name: 'After hostile content' })
+    ).toBeVisible();
+    const hostileSlot = hostileDialog.getByTestId('markdown-mermaid-slot-0');
+    await expect(hostileSlot.getByRole('alert')).toContainText(/could not be previewed/i);
+    await expect(hostileSlot.getByRole('button', { name: /retry/i })).toHaveCount(0);
+    expect(await hostileSlot.locator('iframe').count()).toBe(0);
+    expect(
+      await hostileDialog
+        .locator(
+          '[data-markdown-preview] script, [data-markdown-preview] form, [data-markdown-preview] [onerror]'
+        )
+        .count()
+    ).toBe(0);
+    expect(
+      await hostileDialog
+        .locator('[data-markdown-preview] img, [data-markdown-preview] [src]')
+        .count()
+    ).toBe(0);
+    await expect(hostileDialog.getByRole('img', { name: 'external tracking image' })).toBeVisible();
+    await expect(hostileDialog.getByRole('img', { name: 'relative tracking image' })).toBeVisible();
+    await expect(hostileDialog.getByRole('img', { name: 'inline tracking image' })).toBeVisible();
+    await expect(hostileDialog.getByText('obfuscated')).toBeVisible();
+    await expect(hostileDialog.getByRole('link', { name: 'obfuscated' })).toHaveCount(0);
+    const fragment = hostileDialog.getByRole('link', { name: 'same-page fragment' });
+    await expect(fragment).toHaveAttribute('href', '#integrated-preview-probe');
+    const initialUrl = page.url();
+    await fragment.click();
+    expect(page.url()).toBe(initialUrl);
+    const externalLink = hostileDialog.getByRole('link', { name: 'external reference' });
+    await expect(externalLink).toHaveAttribute('target', '_blank');
+    await expect(externalLink).toHaveAttribute('rel', 'noopener noreferrer');
+    await expect(externalLink).toHaveAttribute('href', `${attackOrigin}/reference`);
+    await page.waitForTimeout(150);
+    expect(
+      await page.evaluate(
+        () => (window as Window & { __markdownAttack?: boolean }).__markdownAttack
+      )
+    ).toBe(undefined);
+    expect(await page.evaluate(() => localStorage.getItem('attachment-preview-canary'))).toBe(
+      'untouched'
+    );
+    expect(await page.evaluate(() => sessionStorage.getItem('attachment-preview-canary'))).toBe(
+      'untouched'
+    );
+    expect(await page.evaluate(() => document.cookie)).toContain(
+      'attachment-preview-canary=untouched'
+    );
+    await expect(page.locator('body')).toHaveAttribute(
+      'data-attachment-preview-canary',
+      'untouched'
+    );
+    await expect(page.locator('body')).not.toHaveAttribute('data-attachment-preview-exploit');
+    expect(externalRequests).toEqual([]);
+    expect(notesApiRequests).toEqual([]);
+    expect(unsafeNavigations).toEqual([]);
+
+    await page.evaluate(() => {
+      window.__horizonAttachmentPreviewHarness?.setMermaid(
+        'flowchart TD\n  Standalone[Standalone] --> Complete[Complete]'
+      );
+    });
+    const standaloneDialog = page.getByRole('dialog', { name: 'diagram.mmd' });
+    await expect(standaloneDialog.getByTitle('Mermaid diagram preview')).toHaveAttribute(
+      'sandbox',
+      'allow-scripts'
+    );
+    const standaloneSvg = standaloneDialog
+      .frameLocator('[title="Mermaid diagram preview"]')
+      .locator('svg');
+    await expect(standaloneSvg).toContainText('Standalone');
+    await expect(standaloneSvg).toContainText('Complete');
+    await expect(standaloneDialog.getByRole('button', { name: 'Copy source' })).toBeVisible();
+    expect(externalRequests).toEqual([]);
+    expect(notesApiRequests).toEqual([]);
+    expect(unsafeNavigations).toEqual([]);
+  }
+);
+
+test(
+  'closing an integrated Markdown preview disposes its active frame and cancels queued diagrams',
+  { tag: ['@AC-80.10', '@AC-80.14'] },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.goto(integratedHarnessPath);
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await setIntegratedMarkdown(page, createEmbeddedMermaidStressMarkdown());
+    await expect(page.locator('[data-testid="markdown-mermaid-slot-0"] iframe')).toBeAttached({
+      timeout: 30_000,
+    });
+    await page.getByRole('button', { name: 'Close' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('iframe[title="Mermaid diagram preview"]')).toHaveCount(0);
+    await page.waitForTimeout(250);
+    expect(page.frames().filter((frame) => frame.url() === 'about:srcdoc')).toHaveLength(0);
+  }
+);
+
+test(
+  'integrated preview contains maximum Markdown, diagram and image workloads with measurable cleanup',
+  { tag: ['@AC-80.10', '@AC-80.14'] },
+  async ({ page }) => {
+    test.setTimeout(240_000);
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error') consoleErrors.push(message.text());
+    });
+    await page.goto(integratedHarnessPath);
+    await expect(page.getByRole('dialog')).toBeVisible();
+    const observations: Array<Record<string, number | string | null>> = [];
+
+    const twentyStarted = Date.now();
+    await setIntegratedMarkdown(page, createEmbeddedMermaidStressMarkdown());
+    const readySlots = page.locator('[data-testid^="markdown-mermaid-slot-"] [data-state="ready"]');
+    await expect(readySlots).toHaveCount(20, { timeout: 150_000 });
+    const twentyRenderedMs = Date.now() - twentyStarted;
+    const framesBeforeClose = page.frames().length;
+    const memoryBeforeClose = await page.evaluate(
+      () =>
+        (performance as Performance & { memory?: { usedJSHeapSize?: number } }).memory
+          ?.usedJSHeapSize ?? null
+    );
+    observations.push({ twentyRenderedMs, framesBeforeClose, memoryBeforeClose });
+    await page.getByRole('button', { name: 'Close' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('iframe[title="Mermaid diagram preview"]')).toHaveCount(0);
+    const framesAfterClose = page.frames().filter((frame) => frame.url() === 'about:srcdoc').length;
+    expect(framesAfterClose).toBe(0);
+    observations.push({ framesAfterClose });
+
+    const maximumMarkdown = createMaximumMarkdownSource();
+    const maximumStarted = Date.now();
+    await setIntegratedMarkdown(page, maximumMarkdown);
+    await expect(page.getByRole('heading', { name: 'Maximum size Markdown source' })).toBeVisible();
+    observations.push({
+      maximumMarkdownBytes: Buffer.byteLength(maximumMarkdown),
+      maximumMarkdownMs: Date.now() - maximumStarted,
+    });
+
+    const longToken = createLongMarkdownTokenSource();
+    const longTokenStarted = Date.now();
+    await setIntegratedMarkdown(page, longToken);
+    const longTokenCode = page.locator('[data-markdown-preview] code');
+    const expectedLongToken = 'x'.repeat(80_000);
+    await expect
+      .poll(async () => {
+        const text = await longTokenCode.textContent();
+        return {
+          codeUnits: text?.length ?? 0,
+          payloadMatches: text?.slice(0, expectedLongToken.length) === expectedLongToken,
+          suffix: text?.slice(expectedLongToken.length) ?? null,
+        };
+      })
+      .toEqual({ codeUnits: 80_001, payloadMatches: true, suffix: '\n' });
+    observations.push({ longTokenMs: Date.now() - longTokenStarted, longTokenUnits: 80_000 });
+
+    const nodeStress = createMarkdownNodeStressSource();
+    const nodeStressStarted = Date.now();
+    await setIntegratedMarkdown(page, nodeStress);
+    await expect(page.locator('[data-markdown-preview] li')).toHaveCount(6_665);
+    observations.push({ nodeStressMs: Date.now() - nodeStressStarted, markdownListItems: 6_665 });
+
+    const consoleErrorsBeforeDeepMarkdown = consoleErrors.length;
+    await setIntegratedMarkdown(page, createDeepMarkdownSource());
+    await expect(page.getByRole('alert')).toContainText(/could not be previewed/i);
+    expect(await page.locator('[data-markdown-preview] blockquote').count()).toBe(0);
+    await expect(page.getByRole('button', { name: /retry/i })).toHaveCount(0);
+    expect(consoleErrors.slice(consoleErrorsBeforeDeepMarkdown)).toEqual([]);
+    expect(pageErrors).toEqual([]);
+
+    const edgeLimitSource = createMermaidEdgesSource(501);
+    await setIntegratedMarkdown(page, `\`\`\`mermaid\n${edgeLimitSource}\n\`\`\``);
+    await expect(page.getByTestId('markdown-mermaid-slot-0').getByRole('alert')).toContainText(
+      /could not be previewed/i,
+      { timeout: 30_000 }
+    );
+    expect(await page.locator('[data-testid="markdown-mermaid-slot-0"] iframe').count()).toBe(0);
+
+    await setIntegratedMarkdown(page, `\`\`\`mermaid\n${createOversizedMermaidSource()}\n\`\`\``);
+    await expect(page.getByTestId('markdown-mermaid-slot-0').getByRole('alert')).toContainText(
+      /could not be previewed/i
+    );
+    expect(await page.locator('[data-testid="markdown-mermaid-slot-0"] iframe').count()).toBe(0);
+
+    const largePng = createLargePreviewPng();
+    expect(largePng.buffer.byteLength).toBeLessThan(20_971_520);
+    const pngStarted = Date.now();
+    await setIntegratedImage(page, largePng);
+    const largeImage = page.getByRole('img', { name: largePng.name });
+    await expect(largeImage).toBeVisible({ timeout: 60_000 });
+    await expect
+      .poll(() => largeImage.evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBe(512);
+    await largeImage.scrollIntoViewIfNeeded();
+    const staticImageScreenshot = await largeImage.screenshot({ animations: 'allow' });
+    await page.waitForTimeout(350);
+    expect(await largeImage.screenshot({ animations: 'allow' })).toEqual(staticImageScreenshot);
+    observations.push({
+      largePngBytes: largePng.buffer.byteLength,
+      largePngMs: Date.now() - pngStarted,
+    });
+
+    const animatedGif = createAnimatedPreviewGif();
+    await setIntegratedImage(page, animatedGif);
+    const gifImage = page.getByRole('img', { name: animatedGif.name });
+    await expect(gifImage).toBeVisible();
+    await expect
+      .poll(() => gifImage.evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBe(64);
+    await page.bringToFront();
+    await expect.poll(() => page.evaluate(() => document.visibilityState)).toBe('visible');
+    await gifImage.scrollIntoViewIfNeeded();
+    await gifImage.evaluate((image: HTMLImageElement) => image.decode());
+    // Canvas drawImage() uses an animated image's default or first frame; sample its visible paint.
+    const initialGifScreenshot = await gifImage.screenshot({ animations: 'allow' });
+    await expect
+      .poll(
+        async () =>
+          !(await gifImage.screenshot({ animations: 'allow' })).equals(initialGifScreenshot),
+        { timeout: 10_000, intervals: [100, 200, 400] }
+      )
+      .toBe(true);
+    observations.push({
+      animatedGifBytes: animatedGif.buffer.byteLength,
+      animatedGifFramesObserved: 2,
+    });
+
+    await page.getByRole('button', { name: 'Close' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('iframe[title="Mermaid diagram preview"]')).toHaveCount(0);
+    const report = {
+      browser: await page.evaluate(() => navigator.userAgent),
+      measurements: observations,
+      framesAfterFinalClose: page.frames().filter((frame) => frame.url() === 'about:srcdoc').length,
+    };
+    await test.info().attach('attachment-preview-stress-observations', {
+      body: JSON.stringify(report, null, 2),
+      contentType: 'application/json',
+    });
+    expect(report.framesAfterFinalClose).toBe(0);
+  }
+);
+
 async function renderDiagram(page: Page, source: string, timeout = 5_000) {
   const state = page.getByTestId('render-state');
   await page.getByTestId('mermaid-source').fill(source);
   await page.getByTestId('render-mermaid').click();
   await expect(state).toHaveAttribute('data-state', 'settled', { timeout });
 }
+
+async function setIntegratedMarkdown(page: Page, source: string) {
+  await page.waitForFunction(() => Boolean(window.__horizonAttachmentPreviewHarness));
+  await page.evaluate((nextSource) => {
+    const harness = window.__horizonAttachmentPreviewHarness;
+    if (!harness) throw new Error('The integrated preview harness is not ready.');
+    harness.setMarkdown(nextSource);
+  }, source);
+}
+
+async function setIntegratedImage(
+  page: Page,
+  image: { buffer: Buffer; mimeType: string; name: string }
+) {
+  await page.waitForFunction(() => Boolean(window.__horizonAttachmentPreviewHarness));
+  const format = image.mimeType === 'image/gif' ? ('GIF' as const) : ('PNG' as const);
+  await page.evaluate(
+    ({ base64, mimeType, format, filename }) => {
+      const harness = window.__horizonAttachmentPreviewHarness;
+      if (!harness) throw new Error('The integrated preview harness is not ready.');
+      harness.setImage(base64, mimeType, format, filename);
+    },
+    {
+      base64: image.buffer.toString('base64'),
+      mimeType: image.mimeType,
+      format,
+      filename: image.name,
+    }
+  );
+}
+
+const integratedHarnessUrl = new URL(integratedHarnessPath, appOrigin).href;

@@ -1,9 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Attachment } from '../../types';
 import type { PreviewIdentity, PreviewState } from './useAttachmentPreview';
 import { AttachmentPreviewDialog } from './AttachmentPreviewDialog';
+
+const sandboxMocks = vi.hoisted(() => ({ create: vi.fn() }));
+
+vi.mock('./mermaidSandbox', () => ({ createMermaidSandbox: sandboxMocks.create }));
 
 const attachment: Attachment = {
   fileId: '488aee42-c020-43b5-8d04-a7514dd1027c',
@@ -49,6 +53,13 @@ function renderDialog(
   };
   return { ...render(<AttachmentPreviewDialog {...props} />), props };
 }
+
+beforeEach(() => {
+  sandboxMocks.create.mockReset().mockImplementation(() => ({
+    render: vi.fn(async () => ({ kind: 'ready', width: 240, height: 120 })),
+    dispose: vi.fn(),
+  }));
+});
 
 describe('AttachmentPreviewDialog', () => {
   afterEach(() => {
@@ -256,7 +267,7 @@ describe('AttachmentPreviewDialog', () => {
     expect(fallbackFocus).toHaveBeenCalledOnce();
   });
 
-  it('renders Markdown read-only and keeps Mermaid in its Task 12 placeholder', async () => {
+  it('renders Markdown read-only and sends standalone Mermaid through the shared sandbox', async () => {
     const markdownState: PreviewState = {
       status: 'ready',
       identity,
@@ -284,8 +295,23 @@ describe('AttachmentPreviewDialog', () => {
         onRestoreFallbackFocus={vi.fn()}
       />
     );
-    expect(screen.getByText(/mermaid preview will be available soon/i)).toBeInTheDocument();
-    expect(screen.queryByText('flowchart TD')).not.toBeInTheDocument();
+    expect(await screen.findByTitle('Mermaid diagram preview')).toHaveAttribute(
+      'sandbox',
+      'allow-scripts'
+    );
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledOnce());
+    const handle = sandboxMocks.create.mock.results[0]?.value as {
+      render: ReturnType<typeof vi.fn>;
+    };
+    expect(handle.render).toHaveBeenCalledOnce();
+    expect(handle.render).toHaveBeenCalledWith(
+      'flowchart TD',
+      expect.any(String),
+      expect.any(String)
+    );
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download original' })).toBeInTheDocument();
+    expect(screen.queryByText(/mermaid preview will be available soon/i)).not.toBeInTheDocument();
   });
 
   it('clears renderer errors when the verified preview identity or URL changes', () => {
