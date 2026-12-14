@@ -1,0 +1,600 @@
+import { readFile } from 'node:fs/promises';
+import { Buffer } from 'node:buffer';
+import type { APIResponse, Page } from '@playwright/test';
+import type { FileFixture } from '../support/files';
+import { createApi } from '../support/api';
+import { expect, test } from '../support/fixtures';
+import { expireSession } from '../support/session';
+import { createOtherOwnerContext } from '../support/tag-test-helpers';
+import { createIssue80AttachmentFixtures } from '../support/preview-files';
+import { imageFileIds, requireNote, textDocument, uniqueTitle } from '../support/note-file-helpers';
+
+interface SeededAttachment {
+  readonly fixture: FileFixture;
+  readonly fileId: string;
+}
+
+interface ObservedRequest {
+  readonly method: string;
+  readonly origin: string;
+  readonly pathname: string;
+}
+
+interface PreviewProblem {
+  readonly status: number;
+  readonly title: string;
+  readonly code: string;
+  readonly detail: string;
+  readonly instance: string;
+}
+
+interface FileHttpResponse {
+  url(): string;
+  status(): number;
+  headers(): Record<string, string>;
+  body(): Promise<Buffer>;
+  json(): Promise<unknown>;
+}
+
+type NotesApi = ReturnType<typeof createApi>;
+
+function longEditorDocument(): Record<string, unknown> {
+  return textDocument(
+    Array.from({ length: 48 }, (_, index) =>
+      `Editor context ${index + 1}: previewing an attachment must leave this existing Note content unchanged. `.repeat(
+        2
+      )
+    ).join('\n\n')
+  );
+}
+
+function observeRequests(page: Page): ObservedRequest[] {
+  const requests: ObservedRequest[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    requests.push({ method: request.method(), origin: url.origin, pathname: url.pathname });
+  });
+  return requests;
+}
+
+function pathFor(noteId: number, fileId: string, operation: 'preview' | 'download'): string {
+  return `/api/v1/notes/${noteId}/files/${fileId}/${operation}`;
+}
+
+async function expectVerifiedFileResponse(
+  response: FileHttpResponse,
+  fixture: FileFixture,
+  expectedType: string,
+  disposition: 'inline' | 'attachment',
+  expectedOrigin: string
+): Promise<void> {
+  expect(response.status()).toBe(200);
+  expect(new URL(response.url()).origin).toBe(expectedOrigin);
+  const headers = response.headers();
+  expect(headers['content-type']).toContain(expectedType);
+  expect(headers['content-length']).toBe(String(fixture.buffer.byteLength));
+  expect(headers['content-disposition']).toContain(disposition);
+  expect(headers['content-disposition']).toContain(
+    `filename*=UTF-8''${encodeURIComponent(fixture.name)}`
+  );
+  expect(headers['content-disposition']).not.toMatch(/[\r\n]/);
+  expect(headers['x-content-type-options']).toBe('nosniff');
+  expect(headers['cache-control']).toContain('private');
+  expect(headers['cache-control']).toContain('no-store');
+  expect(Buffer.from(await response.body())).toEqual(fixture.buffer);
+}
+
+async function expectHiddenFileResponse(
+  responses: readonly APIResponse[],
+  fileId: string,
+  filename: string,
+  status: 401 | 404
+): Promise<void> {
+  for (const response of responses) {
+    expect(response.status()).toBe(status);
+    expect(response.headers()['content-disposition']).toBeUndefined();
+    const body = await response.text();
+    expect(body).not.toContain(fileId);
+    expect(body).not.toContain(filename);
+  }
+}
+
+async function expectHidden(
+  api: NotesApi,
+  noteId: number,
+  fileId: string,
+  filename: string,
+  status: 401 | 404 = 404
+): Promise<void> {
+  await expectHiddenFileResponse(
+    [
+      await api.previewAttachmentRaw(noteId, fileId),
+      await api.downloadAttachmentRaw(noteId, fileId),
+    ],
+    fileId,
+    filename,
+    status
+  );
+}
+
+async function expectUnsupportedPreview(response: FileHttpResponse): Promise<void> {
+  expect(response.status()).toBe(422);
+  expect(response.headers()['content-type']).toContain('application/problem+json');
+  expect((await response.json()) as PreviewProblem).toMatchObject({
+    status: 422,
+    title: 'Attachment Preview Unavailable',
+    code: 'PREVIEW_FORMAT_UNSUPPORTED',
+    detail: 'Attachment preview unavailable.',
+    instance: '/api/v1/notes',
+  });
+  expect(response.headers()['content-disposition']).toBeUndefined();
+}
+
+async function expectSizeLimitedPreview(response: FileHttpResponse): Promise<void> {
+  expect(response.status()).toBe(422);
+  expect(response.headers()['content-type']).toContain('application/problem+json');
+  expect((await response.json()) as PreviewProblem).toMatchObject({
+    status: 422,
+    title: 'Attachment Preview Unavailable',
+    code: 'PREVIEW_SIZE_LIMIT_EXCEEDED',
+    detail: 'Attachment preview unavailable.',
+    instance: '/api/v1/notes',
+  });
+}
+
+test(
+  'owned previews render actual formats and preserve editor context',
+  { tag: ['@AC-80.1', '@AC-80.6', '@AC-80.8', '@AC-80.12', '@AC-80.13'] },
+  async ({ api, baseURL, page }) => {
+    test.setTimeout(240_000);
+    if (!baseURL) throw new Error('The real e2e baseURL is required for attachment preview proof');
+    const appOrigin = new URL(baseURL).origin;
+    const files = createIssue80AttachmentFixtures();
+    const created = await api.createNote({
+      title: uniqueTitle('Owned attachment previews'),
+      content: longEditorDocument(),
+    });
+    let version = created.version;
+    const seeded = new Map<string, SeededAttachment>();
+    for (const fixture of files.previewable) {
+      const uploaded = await api.uploadAttachment(created.id, fixture, version);
+      version = uploaded.note.version;
+      seeded.set(fixture.name, { fixture, fileId: uploaded.fileId });
+    }
+    const beforePreview = await requireNote(api, created.id);
+    expect(beforePreview.attachmentCount).toBe(files.previewable.length);
+
+    const requests = observeRequests(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/notes/${created.id}`);
+    await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(
+      created.title ?? ''
+    );
+    const editor = page.locator('.tiptap[contenteditable="true"]');
+    await expect(editor).toBeVisible();
+    const editorTextBefore = await editor.innerText();
+    const main = page.getByRole('main');
+    const fileList = page.getByRole('list', { name: 'Attached files' });
+    await expect(fileList.getByRole('listitem')).toHaveCount(files.previewable.length);
+    const editorUrlBeforePreview = page.url();
+    expect(requests.filter((request) => request.pathname.endsWith('/preview'))).toEqual([]);
+
+    for (const viewport of [
+      { width: 1440, height: 900 },
+      { width: 768, height: 900 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await expect(fileList.getByRole('listitem')).toHaveCount(files.previewable.length);
+      await main.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+
+      for (const fixture of files.previewable) {
+        const entry = seeded.get(fixture.name);
+        if (!entry) throw new Error(`The uploaded ${fixture.name} attachment was not recorded`);
+        const trigger = page.getByRole('button', {
+          name: `Preview ${fixture.name}`,
+          exact: true,
+        });
+        const requestPath = pathFor(created.id, entry.fileId, 'preview');
+        const responsePromise = page.waitForResponse(
+          (response) =>
+            response.request().method() === 'GET' &&
+            new URL(response.url()).pathname === requestPath
+        );
+        await trigger.click();
+        const response = await responsePromise;
+        const dialog = page.getByRole('dialog', { name: fixture.name, exact: true });
+        await expect(dialog).toBeVisible();
+        const imageFormat = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(
+          fixture.mimeType
+        );
+        const textFormat =
+          fixture.mimeType === 'text/markdown' || fixture.mimeType === 'text/vnd.mermaid';
+        await expectVerifiedFileResponse(
+          response,
+          fixture,
+          imageFormat || fixture.mimeType === 'application/pdf' ? fixture.mimeType : 'text/plain',
+          textFormat ? 'attachment' : 'inline',
+          appOrigin
+        );
+
+        if (imageFormat) {
+          const image = dialog.getByRole('img', { name: fixture.name, exact: true });
+          await expect(image).toBeVisible();
+          await expect
+            .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
+            .toBeGreaterThan(0);
+          await expect
+            .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalHeight))
+            .toBeGreaterThan(0);
+        } else if (fixture.mimeType === 'application/pdf') {
+          const pdfViewerEnabled = await page.evaluate(
+            () => (navigator as Navigator & { pdfViewerEnabled?: boolean }).pdfViewerEnabled
+          );
+          if (pdfViewerEnabled === false) {
+            await expect(dialog.getByText(/cannot display a PDF preview/i)).toBeVisible();
+          } else {
+            const embed = dialog.getByTitle(`PDF preview: ${fixture.name}`);
+            await expect(embed).toBeVisible();
+            await expect(embed).toHaveAttribute('type', 'application/pdf');
+            await expect(embed).toHaveAttribute('src', /^blob:/);
+          }
+        } else if (fixture.mimeType === 'text/markdown') {
+          const markdown = dialog.locator('[data-markdown-preview]');
+          await expect(
+            markdown.getByRole('heading', { name: 'Attachment Markdown proof' })
+          ).toBeVisible();
+          await expect(markdown.getByRole('table')).toContainText('Markdown');
+          await expect(markdown.locator('pre code')).toContainText('ordinary source code');
+          const checkbox = markdown.getByRole('checkbox');
+          await expect(checkbox).toBeDisabled();
+          const diagram = dialog.locator('[data-testid="markdown-mermaid-slot-0"]');
+          await expect(diagram.locator('[data-state="ready"]')).toBeVisible({ timeout: 60_000 });
+          const svg = dialog.frameLocator('iframe[title="Mermaid diagram preview"]').locator('svg');
+          await expect(svg).toContainText('Markdown start', { timeout: 60_000 });
+          await expect(svg).toContainText('Markdown rendered');
+        } else {
+          const svg = dialog.frameLocator('iframe[title="Mermaid diagram preview"]').locator('svg');
+          await expect(svg).toContainText('Standalone start', { timeout: 60_000 });
+          await expect(svg).toContainText('Standalone rendered');
+        }
+
+        await expect(dialog.locator('[contenteditable="true"]')).toHaveCount(0);
+        await expect(dialog.getByRole('textbox')).toHaveCount(0);
+        const scrollAtOpen = await main.evaluate((element) => element.scrollTop);
+        await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+        await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(scrollAtOpen);
+        expect(page.url()).toBe(editorUrlBeforePreview);
+        expect(await editor.innerText()).toBe(editorTextBefore);
+
+        if (fixture.mimeType === 'text/markdown' && viewport.width === 1440) {
+          const previousPreviewCount = requests.filter(
+            (request) => request.method === 'GET' && request.pathname === requestPath
+          ).length;
+          const reopenedResponse = page.waitForResponse(
+            (candidate) =>
+              candidate.request().method() === 'GET' &&
+              new URL(candidate.url()).pathname === requestPath
+          );
+          await trigger.click();
+          expect((await reopenedResponse).status()).toBe(200);
+          await expect
+            .poll(
+              () =>
+                requests.filter(
+                  (request) => request.method === 'GET' && request.pathname === requestPath
+                ).length
+            )
+            .toBe(previousPreviewCount + 1);
+          await page
+            .getByRole('dialog', { name: fixture.name })
+            .getByRole('button', { name: 'Close' })
+            .click();
+          await expect(page.getByRole('dialog')).toHaveCount(0);
+          await expect(trigger).toBeFocused();
+        }
+      }
+    }
+
+    const afterPreview = await requireNote(api, created.id);
+    expect(afterPreview.version).toBe(beforePreview.version);
+    expect(afterPreview.updatedAt).toBe(beforePreview.updatedAt);
+    expect(afterPreview.content).toEqual(beforePreview.content);
+    expect(requests.filter((request) => request.origin !== appOrigin)).toEqual([]);
+    expect(
+      requests
+        .filter((request) => request.method === 'GET' && request.pathname.endsWith('/preview'))
+        .every((request) => request.origin === appOrigin)
+    ).toBe(true);
+  }
+);
+
+test(
+  'originals download unchanged through row and modal',
+  { tag: ['@AC-80.2', '@AC-80.6', '@AC-80.8', '@AC-80.12', '@AC-80.13'] },
+  async ({ api, baseURL, page }) => {
+    test.setTimeout(240_000);
+    if (!baseURL) throw new Error('The real e2e baseURL is required for attachment download proof');
+    const appOrigin = new URL(baseURL).origin;
+    const files = createIssue80AttachmentFixtures();
+    const allFixtures = [...files.previewable, ...files.downloadOnly, files.oversizedMarkdown];
+    const created = await api.createNote({ title: uniqueTitle('Original attachment bytes') });
+    let version = created.version;
+    const seeded = new Map<string, SeededAttachment>();
+    for (const fixture of allFixtures) {
+      const uploaded = await api.uploadAttachment(created.id, fixture, version);
+      version = uploaded.note.version;
+      seeded.set(fixture.name, { fixture, fileId: uploaded.fileId });
+    }
+
+    for (const fixture of allFixtures) {
+      const entry = seeded.get(fixture.name);
+      if (!entry) throw new Error(`The uploaded ${fixture.name} attachment was not recorded`);
+      const downloaded = await api.downloadAttachmentRaw(created.id, entry.fileId);
+      const originalContentType =
+        fixture.mimeType === 'text/vnd.mermaid' ? 'text/plain;charset=UTF-8' : fixture.mimeType;
+      await expectVerifiedFileResponse(
+        downloaded,
+        fixture,
+        originalContentType,
+        'attachment',
+        appOrigin
+      );
+      if (fixture.mimeType === 'text/vnd.mermaid') {
+        expect(downloaded.headers()['content-type']).toBe('text/plain;charset=UTF-8');
+      }
+    }
+
+    for (const fixture of files.downloadOnly) {
+      const entry = seeded.get(fixture.name);
+      if (!entry) throw new Error(`The uploaded ${fixture.name} attachment was not recorded`);
+      await expectUnsupportedPreview(await api.previewAttachmentRaw(created.id, entry.fileId));
+    }
+    const oversizedEntry = seeded.get(files.oversizedMarkdown.name);
+    if (!oversizedEntry) throw new Error('The oversized Markdown original was not recorded');
+    await expectSizeLimitedPreview(
+      await api.previewAttachmentRaw(created.id, oversizedEntry.fileId)
+    );
+
+    const requests = observeRequests(page);
+    await page.addInitScript(() => {
+      if (window.top !== window) return;
+      const evidenceWindow = window as Window & { __issue80DownloadNames?: string[] };
+      evidenceWindow.__issue80DownloadNames = [];
+      const originalClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.href.startsWith('blob:')) {
+          evidenceWindow.__issue80DownloadNames?.push(this.download);
+        }
+        originalClick.call(this);
+      };
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/notes/${created.id}`);
+    await expect(
+      page.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
+    ).toHaveCount(allFixtures.length);
+    expect(requests.filter((request) => request.pathname.endsWith('/preview'))).toEqual([]);
+
+    const unicodeFixture = files.previewable.find((fixture) => fixture.name.includes('café'));
+    if (!unicodeFixture) throw new Error('The Unicode filename fixture was not created');
+    const unicodeEntry = seeded.get(unicodeFixture.name);
+    if (!unicodeEntry) throw new Error('The Unicode filename attachment was not recorded');
+    const unicodeDownload = page.waitForEvent('download');
+    const unicodeDownloadResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        new URL(response.url()).pathname === pathFor(created.id, unicodeEntry.fileId, 'download')
+    );
+    await page
+      .getByRole('button', { name: `Download ${unicodeFixture.name}`, exact: true })
+      .click();
+    const [rowDownload, rowResponse] = await Promise.all([
+      unicodeDownload,
+      unicodeDownloadResponse,
+    ]);
+    // Chromium sanitizes quotes in the saved filename; the original is asserted on anchor.download and filename* below.
+    expect(rowDownload.suggestedFilename()).toBe('café _chart_.png');
+    await expectVerifiedFileResponse(
+      rowResponse,
+      unicodeFixture,
+      'image/png',
+      'attachment',
+      appOrigin
+    );
+    expect(
+      await page.evaluate(
+        () => (window as Window & { __issue80DownloadNames?: string[] }).__issue80DownloadNames
+      )
+    ).toEqual([unicodeFixture.name]);
+    const rowDownloadPath = await rowDownload.path();
+    if (!rowDownloadPath) throw new Error('The row download did not produce a file');
+    expect(await readFile(rowDownloadPath)).toEqual(unicodeFixture.buffer);
+
+    const officeFixture = files.downloadOnly.find((fixture) => fixture.name.endsWith('.docx'));
+    if (!officeFixture) throw new Error('The DOCX fixture was not created');
+    const officeEntry = seeded.get(officeFixture.name);
+    if (!officeEntry) throw new Error('The DOCX attachment was not recorded');
+    await page.getByRole('button', { name: `Preview ${officeFixture.name}`, exact: true }).click();
+    const officeDialog = page.getByRole('dialog', { name: officeFixture.name, exact: true });
+    await expect(officeDialog.getByRole('heading', { name: 'Download to open' })).toBeVisible();
+    expect(
+      requests.filter(
+        (request) =>
+          request.method === 'GET' &&
+          request.pathname === pathFor(created.id, officeEntry.fileId, 'preview')
+      )
+    ).toEqual([]);
+    const modalDownload = page.waitForEvent('download');
+    const modalDownloadResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        new URL(response.url()).pathname === pathFor(created.id, officeEntry.fileId, 'download')
+    );
+    await officeDialog.getByRole('button', { name: 'Download original', exact: true }).click();
+    const [originalFromModal, modalResponse] = await Promise.all([
+      modalDownload,
+      modalDownloadResponse,
+    ]);
+    await expectVerifiedFileResponse(
+      modalResponse,
+      officeFixture,
+      officeFixture.mimeType,
+      'attachment',
+      appOrigin
+    );
+    expect(originalFromModal.suggestedFilename()).toBe(officeFixture.name);
+    const modalDownloadPath = await originalFromModal.path();
+    if (!modalDownloadPath) throw new Error('The modal download did not produce a file');
+    expect(await readFile(modalDownloadPath)).toEqual(officeFixture.buffer);
+    await officeDialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(
+      page.getByRole('button', { name: `Preview ${officeFixture.name}`, exact: true })
+    ).toBeFocused();
+
+    const fileRequests = requests.filter(
+      (request) => request.pathname.endsWith('/preview') || request.pathname.endsWith('/download')
+    );
+    expect(fileRequests.map((request) => request.pathname)).toEqual([
+      pathFor(created.id, unicodeEntry.fileId, 'download'),
+      pathFor(created.id, officeEntry.fileId, 'download'),
+    ]);
+    expect(fileRequests.every((request) => request.origin === appOrigin)).toBe(true);
+    expect(requests.filter((request) => request.origin !== appOrigin)).toEqual([]);
+  }
+);
+
+test(
+  'real unauthorized and lifecycle reads fail closed',
+  { tag: ['@AC-80.4', '@AC-80.7', '@AC-80.13'] },
+  async ({ api, baseURL, browser, page }) => {
+    test.setTimeout(180_000);
+    if (!baseURL) throw new Error('The real e2e baseURL is required for authorization proof');
+    const appOrigin = new URL(baseURL).origin;
+    const files = createIssue80AttachmentFixtures();
+    const imageFixture = files.previewable.find((fixture) => fixture.mimeType === 'image/png');
+    const webpFixture = files.previewable.find((fixture) => fixture.mimeType === 'image/webp');
+    const textFixture = files.downloadOnly.find((fixture) => fixture.mimeType === 'text/plain');
+    if (!imageFixture || !webpFixture || !textFixture)
+      throw new Error('The real authorization fixtures are incomplete');
+
+    const note = await api.createNote({ title: uniqueTitle('Private attachment lifecycle') });
+    const owned = await api.uploadAttachment(note.id, imageFixture, note.version);
+    const wrongNote = await api.createNote({ title: uniqueTitle('Unrelated Note') });
+    for (const operation of ['preview', 'download'] as const) {
+      const response =
+        operation === 'preview'
+          ? await api.previewAttachmentRaw(note.id, owned.fileId)
+          : await api.downloadAttachmentRaw(note.id, owned.fileId);
+      await expectVerifiedFileResponse(
+        response,
+        imageFixture,
+        'image/png',
+        operation === 'preview' ? 'inline' : 'attachment',
+        appOrigin
+      );
+    }
+    await expectHidden(api, wrongNote.id, owned.fileId, imageFixture.name);
+
+    const foreignContext = await createOtherOwnerContext(browser, baseURL);
+    try {
+      const foreignApi = createApi(foreignContext.request);
+      await expectHidden(foreignApi, note.id, owned.fileId, imageFixture.name);
+    } finally {
+      await foreignContext.close();
+    }
+
+    const pendingNote = await api.createNote({ title: uniqueTitle('Pending attachment') });
+    const pendingResponse = await api.prepareAttachmentRaw(pendingNote.id, textFixture);
+    expect(pendingResponse.status()).toBe(200);
+    const pendingFileId = ((await pendingResponse.json()) as { fileId: string }).fileId;
+    await expectHidden(api, pendingNote.id, pendingFileId, textFixture.name);
+
+    const removedNote = await api.createNote({ title: uniqueTitle('Removed attachment') });
+    const removed = await api.uploadAttachment(removedNote.id, textFixture, removedNote.version);
+    await api.removeAttachment(removedNote.id, removed.fileId, removed.note.version);
+    await expectHidden(api, removedNote.id, removed.fileId, textFixture.name);
+
+    const trashedNote = await api.createNote({ title: uniqueTitle('Trashed attachment') });
+    const trashed = await api.uploadAttachment(trashedNote.id, textFixture, trashedNote.version);
+    expect((await api.deleteNote(trashedNote.id, trashed.note.version)).status()).toBe(200);
+    await expectHidden(api, trashedNote.id, trashed.fileId, textFixture.name);
+
+    const archivedNote = await api.createNote({ title: uniqueTitle('Archived attachment') });
+    const archived = await api.uploadAttachment(
+      archivedNote.id,
+      imageFixture,
+      archivedNote.version
+    );
+    expect((await api.archiveNote(archivedNote.id, archived.note.version)).status()).toBe(200);
+    for (const operation of ['preview', 'download'] as const) {
+      const response =
+        operation === 'preview'
+          ? await api.previewAttachmentRaw(archivedNote.id, archived.fileId)
+          : await api.downloadAttachmentRaw(archivedNote.id, archived.fileId);
+      await expectVerifiedFileResponse(
+        response,
+        imageFixture,
+        'image/png',
+        operation === 'preview' ? 'inline' : 'attachment',
+        appOrigin
+      );
+    }
+    const archivedState = await requireNote(api, archivedNote.id);
+    expect(archivedState.archivedAt).not.toBeNull();
+    expect((await api.restoreArchivedNote(archivedNote.id, archivedState.version)).status()).toBe(
+      200
+    );
+    expect((await api.previewAttachmentRaw(archivedNote.id, archived.fileId)).status()).toBe(200);
+    expect((await api.downloadAttachmentRaw(archivedNote.id, archived.fileId)).status()).toBe(200);
+
+    const inlineImageNote = await api.createNote({
+      title: uniqueTitle('Inline image role'),
+      content: textDocument('Inline image role must not become an attachment.'),
+    });
+    const inlineImage = await api.insertImage(inlineImageNote.id, imageFixture, {
+      version: inlineImageNote.version,
+      contentBuilder: (fileId) => ({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Inline image role.' }] },
+          { type: 'image', attrs: { fileId, alt: 'Role-scoped image' } },
+        ],
+      }),
+    });
+    expect(inlineImage.receipt.note.imageCount).toBe(1);
+    expect(imageFileIds(inlineImage.receipt.note.content)).toEqual([inlineImage.fileId]);
+    await expectHidden(api, inlineImageNote.id, inlineImage.fileId, imageFixture.name);
+
+    const mismatchNote = await api.createNote({ title: uniqueTitle('Mismatched media bytes') });
+    const mismatch: FileFixture = {
+      name: 'spoofed.png',
+      mimeType: 'image/png',
+      buffer: webpFixture.buffer,
+      sha256Hex: webpFixture.sha256Hex,
+    };
+    const mismatchPrepare = await api.prepareAttachmentRaw(mismatchNote.id, mismatch);
+    expect(mismatchPrepare.status()).toBe(200);
+    const mismatchId = ((await mismatchPrepare.json()) as { fileId: string }).fileId;
+    expect((await api.transferAttachmentRaw(mismatchNote.id, mismatchId, mismatch)).status()).toBe(
+      400
+    );
+    await expectHidden(api, mismatchNote.id, mismatchId, mismatch.name);
+
+    const anonymousContext = await browser.newContext({ baseURL });
+    try {
+      const anonymousApi = createApi(anonymousContext.request);
+      await expectHidden(anonymousApi, note.id, owned.fileId, imageFixture.name, 401);
+    } finally {
+      await anonymousContext.close();
+    }
+
+    await expireSession(page.context(), baseURL);
+    await expectHidden(api, note.id, owned.fileId, imageFixture.name, 401);
+  }
+);

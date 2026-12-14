@@ -1,5 +1,8 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
+import type { FileFixture } from './files';
+import { CSV_FILE, PNG_IMAGE, TEXT_FILE } from './files';
 
 export interface PreviewPdfFixture {
   id: string;
@@ -185,6 +188,188 @@ export function createLongMarkdownTokenSource(): string {
 
 export function createMarkdownNodeStressSource(): string {
   return Array.from({ length: 6_665 }, () => '- bounded list item').join('\n');
+}
+
+export function createIssue80AttachmentFixtures(): {
+  readonly previewable: readonly FileFixture[];
+  readonly downloadOnly: readonly FileFixture[];
+  readonly oversizedMarkdown: FileFixture;
+} {
+  const jpeg = Buffer.from(
+    '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFBgoGBgUFBgwICQcKDgwPDg4MDQ0PERYTDxAVEQ0NExoTFRcYGRkZDxIbHRsYHRYYGRj/2wBDAQQEBAYFBgsGBgsYEA0QGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBj/wAARCAAMABADAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWVpjZGVmZ2hpanN0dXZ4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDDr8rP6ICgAoAKAP/Z',
+    'base64'
+  );
+  const webp = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvA4AAAAdQj8KXov+BiOh/AAA=', 'base64');
+  const gif = Buffer.from(
+    'R0lGODlhBAADAIEAAPAeFAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAABAADAAAICAABCBxIUGBAACH5BAEKAAEALAAAAAAEAAMAgRQe8AAAAAAAAAAAAAgIAAEIHEhQYEAAOw==',
+    'base64'
+  );
+  const markdown = [
+    '# Attachment Markdown proof',
+    '',
+    'Read only Markdown stays separate from the Note editor.',
+    '',
+    '| Format | Result |',
+    '| --- | --- |',
+    '| Markdown | rendered |',
+    '',
+    '- [x] GFM checklist item',
+    '',
+    '```text',
+    'ordinary source code',
+    '```',
+    '',
+    '```mermaid',
+    'flowchart TD',
+    '  MarkdownStart[Markdown start] --> MarkdownEnd[Markdown rendered]',
+    '```',
+  ].join('\n');
+  const mermaid = Buffer.from(
+    'flowchart TD\n  StandaloneStart[Standalone start] --> StandaloneEnd[Standalone rendered]\n',
+    'utf8'
+  );
+  const markdownBytes = Buffer.from(markdown, 'utf8');
+  const oversizedPrefix = '# Oversized Markdown original\n\n';
+  const oversizedMarkdown = createFileFixture(
+    'oversized-original.md',
+    'text/markdown',
+    Buffer.from(oversizedPrefix + 'x'.repeat(1_048_577 - Buffer.byteLength(oversizedPrefix)))
+  );
+
+  return {
+    previewable: [
+      createFileFixture('photo.jpg', 'image/jpeg', jpeg),
+      createFileFixture('café "chart".png', 'image/png', PNG_IMAGE.buffer),
+      createFileFixture('photo.webp', 'image/webp', webp),
+      createFileFixture('animated.gif', 'image/gif', gif),
+      createFileFixture('benign-visible-page.pdf', 'application/pdf', BENIGN_PREVIEW_PDF.buffer),
+      createFileFixture('notes.md', 'text/markdown', markdownBytes),
+      createFileFixture('diagram.mmd', 'text/vnd.mermaid', mermaid),
+      createFileFixture('diagram.mermaid', 'text/vnd.mermaid', mermaid),
+    ],
+    downloadOnly: [
+      createFileFixture(
+        'document.docx',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        minimalOfficePackage(
+          'word/document.xml',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml',
+          '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'
+        )
+      ),
+      createFileFixture(
+        'sheet.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        minimalOfficePackage(
+          'xl/workbook.xml',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+          '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>'
+        )
+      ),
+      createFileFixture(
+        'slides.pptx',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        minimalOfficePackage(
+          'ppt/presentation.xml',
+          'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml',
+          '<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>'
+        )
+      ),
+      createFileFixture(TEXT_FILE.name, TEXT_FILE.mimeType, TEXT_FILE.buffer),
+      createFileFixture(CSV_FILE.name, CSV_FILE.mimeType, CSV_FILE.buffer),
+    ],
+    oversizedMarkdown,
+  };
+}
+
+function createFileFixture(name: string, mimeType: string, buffer: Buffer): FileFixture {
+  const bytes = Buffer.from(buffer);
+  return {
+    name,
+    mimeType,
+    buffer: bytes,
+    sha256Hex: () => createHash('sha256').update(bytes).digest('hex'),
+  };
+}
+
+function minimalOfficePackage(mainPart: string, contentType: string, mainXml: string): Buffer {
+  const entries = [
+    {
+      name: '[Content_Types].xml',
+      content: Buffer.from(
+        '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/' +
+          mainPart +
+          '" ContentType="' +
+          contentType +
+          '"/></Types>',
+        'utf8'
+      ),
+    },
+    {
+      name: '_rels/.rels',
+      content: Buffer.from(
+        '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="' +
+          mainPart +
+          '"/></Relationships>',
+        'utf8'
+      ),
+    },
+    { name: mainPart, content: Buffer.from(mainXml, 'utf8') },
+  ];
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let localOffset = 0;
+
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, 'utf8');
+    const checksum = crc32(entry.content);
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(checksum, 14);
+    localHeader.writeUInt32LE(entry.content.length, 18);
+    localHeader.writeUInt32LE(entry.content.length, 22);
+    localHeader.writeUInt16LE(name.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    localParts.push(localHeader, name, entry.content);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0, 8);
+    centralHeader.writeUInt16LE(0, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(checksum, 16);
+    centralHeader.writeUInt32LE(entry.content.length, 20);
+    centralHeader.writeUInt32LE(entry.content.length, 24);
+    centralHeader.writeUInt16LE(name.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(localOffset, 42);
+    centralParts.push(centralHeader, name);
+    localOffset += localHeader.length + name.length + entry.content.length;
+  }
+
+  const centralDirectory = Buffer.concat(centralParts);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralDirectory.length, 12);
+  end.writeUInt32LE(localOffset, 16);
+  end.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, centralDirectory, end]);
 }
 
 export function createLargePreviewPng(): PreviewImageFixture {
