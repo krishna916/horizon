@@ -1,0 +1,184 @@
+// @vitest-environment jsdom
+import { readFile } from 'node:fs/promises';
+import mermaid from 'mermaid';
+import { describe, expect, it } from 'vitest';
+import {
+  MAX_EMBEDDED_DIAGRAMS,
+  MAX_MERMAID_EDGES,
+  MAX_MERMAID_SOURCE_UNITS,
+  validateMermaidSource,
+} from './mermaidPreviewPolicy';
+import { initializeMermaidRenderer, parseAndValidateMermaidSource } from './mermaidSandboxPolicy';
+
+type DiagramFixture = {
+  readonly name: string;
+  readonly make: (edges: number) => string;
+};
+
+const relationshipDiagrams: readonly DiagramFixture[] = [
+  {
+    name: 'flowchart',
+    make: (edges) =>
+      `flowchart TD\n${Array.from({ length: edges }, (_, index) => `N${index} --> N${index + 1}`).join('\n')}`,
+  },
+  {
+    name: 'graph',
+    make: (edges) =>
+      `graph LR\n${Array.from({ length: edges }, (_, index) => `N${index} --> N${index + 1}`).join('\n')}`,
+  },
+  {
+    name: 'flowchart-elk',
+    make: (edges) =>
+      `flowchart-elk TD\n${Array.from({ length: edges }, (_, index) => `N${index} --> N${index + 1}`).join('\n')}`,
+  },
+  {
+    name: 'agentflow',
+    make: (edges) =>
+      `agentflow LR\n${Array.from({ length: edges }, (_, index) => `N${index} --> N${index + 1}`).join('\n')}`,
+  },
+  {
+    name: 'block connections',
+    make: (edges) =>
+      `block-beta\ncolumns 1\n${Array.from({ length: edges + 1 }, (_, index) => `N${index}`).join('\n')}\n${Array.from({ length: edges }, (_, index) => `N${index} --> N${index + 1}`).join('\n')}`,
+  },
+  {
+    name: 'ER relationships',
+    make: (edges) =>
+      `erDiagram\n${Array.from({ length: edges }, (_, index) => `E${index} ||--o{ E${index + 1} : rel`).join('\n')}`,
+  },
+  {
+    name: 'sequence messages',
+    make: (edges) =>
+      `sequenceDiagram\nparticipant A\nparticipant B\n${Array.from({ length: edges }, (_, index) => `A->>B: m${index}`).join('\n')}`,
+  },
+  {
+    name: 'class relations',
+    make: (edges) =>
+      `classDiagram\n${Array.from({ length: edges }, (_, index) => `C${index} --> C${index + 1}`).join('\n')}`,
+  },
+  {
+    name: 'state transitions',
+    make: (edges) =>
+      `stateDiagram-v2\n${Array.from({ length: edges }, (_, index) => `S${index} --> S${index + 1}`).join('\n')}`,
+  },
+  {
+    name: 'architecture connections',
+    make: (edges) =>
+      `architecture-beta\n${Array.from({ length: edges + 1 }, (_, index) => `service s${index}(server)[S${index}]`).join('\n')}\n${Array.from({ length: edges }, (_, index) => `s${index}:R -- L:s${index + 1}`).join('\n')}`,
+  },
+  {
+    name: 'requirement relationships',
+    make: (edges) =>
+      `requirementDiagram\nrequirement R {\nid: R\ntext: Req\nrisk: low\nverifymethod: test\n}\n${Array.from({ length: edges }, (_, index) => `element E${index} {\ntype: system\ndocref: D\n}\nE${index} - satisfies -> R`).join('\n')}`,
+  },
+  {
+    name: 'use case relationships',
+    make: (edges) =>
+      `usecase-beta\n${Array.from({ length: edges }, (_, index) => `U${index} --> V${index}`).join('\n')}`,
+  },
+  {
+    name: 'mindmap parent-child connections',
+    make: (edges) =>
+      `mindmap\nroot((root))\n${Array.from({ length: edges }, (_, index) => `  child${index}`).join('\n')}`,
+  },
+  {
+    name: 'gitGraph commit parent connections',
+    make: (edges) => `gitGraph\n${Array.from({ length: edges + 1 }, () => 'commit').join('\n')}`,
+  },
+  {
+    name: 'Sankey links',
+    make: (edges) =>
+      `sankey-beta\n${Array.from({ length: edges }, (_, index) => `N${index},N${index + 1},1`).join('\n')}`,
+  },
+];
+
+describe('Mermaid preview policy', () => {
+  it('keeps the Mermaid parser out of the parent preview dependency path', async () => {
+    const [componentSource, policySource] = await Promise.all([
+      readFile('src/note/attachments/preview/MermaidPreview.tsx', 'utf8'),
+      readFile('src/note/attachments/preview/mermaidPreviewPolicy.ts', 'utf8'),
+    ]);
+
+    expect(componentSource).not.toMatch(/from ['"]mermaid['"]/);
+    expect(policySource).not.toMatch(/from ['"]mermaid['"]/);
+  });
+
+  it('publishes the approved inclusive source, edge, and embedded-diagram budgets', () => {
+    expect(MAX_MERMAID_SOURCE_UNITS).toBe(50_000);
+    expect(MAX_MERMAID_EDGES).toBe(500);
+    expect(MAX_EMBEDDED_DIAGRAMS).toBe(20);
+  });
+
+  it('accepts exactly 50,000 UTF-16 code units and rejects one more', () => {
+    expect(() => validateMermaidSource('x'.repeat(50_000))).not.toThrow();
+    expect(() => validateMermaidSource('x'.repeat(50_001))).toThrow();
+  });
+
+  it.each([
+    ['direct security harness probe', 'flowchart TD\n  A[A] --> B[B]'],
+    ['component harness probe', 'flowchart TD\n  A[Alpha] --> B[Beta]'],
+  ])('accepts the %s before Mermaid renders it', async (_name, source) => {
+    await expect(parseAndValidateMermaidSource(source)).resolves.toMatchObject({
+      diagramType: 'flowchart-v2',
+      edgeCount: 1,
+    });
+  });
+
+  it('counts a non-BMP symbol as two UTF-16 code units', () => {
+    expect('🗺️'.length).toBe(3);
+    expect(() => validateMermaidSource('😀'.repeat(25_000))).not.toThrow();
+    expect(() => validateMermaidSource('😀'.repeat(25_001))).toThrow();
+  });
+
+  it('pins strict rendering, disabled HTML labels and protected complexity settings', () => {
+    initializeMermaidRenderer('dark');
+    const config = mermaid.mermaidAPI.getConfig();
+
+    expect(config.securityLevel).toBe('strict');
+    expect(config.startOnLoad).toBe(false);
+    expect(config.htmlLabels).toBe(false);
+    expect(config.flowchart?.htmlLabels).toBe(false);
+    expect(config.maxTextSize).toBe(MAX_MERMAID_SOURCE_UNITS);
+    expect(config.maxEdges).toBe(MAX_MERMAID_EDGES);
+    expect(config.suppressErrorRendering).toBe(true);
+    expect(config.secure).toEqual(expect.arrayContaining(['securityLevel', 'maxEdges', 'theme']));
+  });
+
+  it.each([
+    ['initialization directive', '%%{init: {securityLevel: "loose"}}%%\nflowchart TD\nA --> B'],
+    ['YAML frontmatter', '---\nconfig:\n  securityLevel: loose\n---\nflowchart TD\nA --> B'],
+    ['custom class CSS', 'flowchart TD\nA --> B\nclassDef danger fill:#f00'],
+    ['custom node CSS', 'flowchart TD\nA --> B\nstyle A fill:#f00'],
+    ['link styling', 'flowchart TD\nA --> B\nlinkStyle 0 stroke:#f00'],
+    ['click callback', 'flowchart TD\nA --> B\nclick A call runCallback'],
+    ['external link', 'flowchart TD\nA --> B\nclick A "https://example.invalid/"'],
+    ['external resource URL', 'flowchart TD\nA[https://example.invalid/image.png] --> B'],
+    [
+      'external CSS URL',
+      'flowchart TD\nA --> B\nstyle A background:url(https://example.invalid/x)',
+    ],
+    [
+      'icon or image resource',
+      'architecture-beta\nservice api(server)[API]\nicon: https://example.invalid/icon.svg',
+    ],
+    ['raw HTML element', 'flowchart TD\nA[<img src=x onerror=alert(1)>] --> B'],
+  ])('rejects %s before Mermaid can process it', (_name, source) => {
+    expect(() => validateMermaidSource(source)).toThrow();
+  });
+
+  it.each(relationshipDiagrams)('allows 500 $name and rejects 501', async ({ make }) => {
+    const atLimit = await parseAndValidateMermaidSource(make(500));
+    expect(atLimit.edgeCount).toBe(500);
+    await expect(parseAndValidateMermaidSource(make(501))).rejects.toThrow();
+  });
+
+  it('rejects malformed syntax and every diagram type without a verified edge accessor', async () => {
+    await expect(parseAndValidateMermaidSource('flowchart TD\nA -->')).rejects.toThrow();
+    await expect(parseAndValidateMermaidSource('pie title Unsupported\n"A": 40')).rejects.toThrow();
+    await expect(
+      parseAndValidateMermaidSource(
+        'gantt\ndateFormat YYYY-MM-DD\nsection A\nTask: t, 2020-01-01, 1d'
+      )
+    ).rejects.toThrow();
+  });
+});

@@ -7,7 +7,10 @@ const port = process.env.PLAYWRIGHT_PORT ?? '4175';
 
 export default defineConfig({
   testDir: resolve(fixtureDirectory, '../mocked'),
-  testMatch: 'notes-attachment-preview-security.spec.ts',
+  testMatch: [
+    'notes-attachment-preview-security.spec.ts',
+    'notes-attachment-preview-component.spec.ts',
+  ],
   fullyParallel: false,
   forbidOnly: true,
   retries: 0,

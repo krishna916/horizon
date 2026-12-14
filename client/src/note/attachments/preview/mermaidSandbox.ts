@@ -43,7 +43,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function createSandboxDocument(bundle: string): Promise<string> {
+export async function createSandboxDocument(bundle: string): Promise<string> {
   const trustedScript = escapeScriptEndTags(bundle);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(trustedScript));
   const hash = bytesToBase64(new Uint8Array(digest));

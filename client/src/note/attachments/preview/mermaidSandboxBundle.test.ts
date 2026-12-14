@@ -1,5 +1,19 @@
-import { describe, expect, it } from 'vitest';
-import { isSelfContainedRendererChunk } from '../../../../vite.mermaid-sandbox';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  isSelfContainedRendererChunk,
+  mermaidSandboxPlugin,
+} from '../../../../vite.mermaid-sandbox';
+import { createSandboxDocument } from './mermaidSandbox';
+
+const require = createRequire(import.meta.url);
+const { JSDOM } = require('jsdom') as {
+  JSDOM: new (
+    html: string,
+    options: { runScripts: 'outside-only'; url: string; pretendToBeVisual: boolean }
+  ) => { window: Window & typeof globalThis & { close(): void } };
+};
 
 interface TestRendererChunk {
   type: 'chunk';
@@ -49,5 +63,53 @@ describe('isSelfContainedRendererChunk', () => {
     expect(
       isSelfContainedRendererChunk(rendererChunk({ code, dynamicImports: ['m.iife.js'] }))
     ).toBe(true);
+  });
+});
+
+describe('generated Mermaid renderer bundle', () => {
+  it('evaluates offline and answers the sandbox ready handshake', async () => {
+    const plugin = mermaidSandboxPlugin();
+    const load = plugin.load;
+    if (typeof load !== 'function') throw new Error('The sandbox plugin has no module loader.');
+
+    const virtualModule = await load.call({} as never, '\0virtual:horizon-mermaid-sandbox');
+    if (typeof virtualModule !== 'string') throw new Error('The renderer bundle was not emitted.');
+    const match = virtualModule.match(/^export const rendererBundle = (.+);$/s);
+    if (!match?.[1]) throw new Error('The renderer bundle module has an unexpected shape.');
+
+    const rendererBundle = JSON.parse(match[1]) as string;
+    const srcdoc = await createSandboxDocument(rendererBundle);
+    const dom = new JSDOM(srcdoc, {
+      runScripts: 'outside-only',
+      url: 'http://localhost/',
+      pretendToBeVisual: true,
+    });
+    const scriptText = dom.window.document.querySelector('script')?.textContent ?? '';
+    const policy =
+      dom.window.document
+        .querySelector('meta[http-equiv="Content-Security-Policy"]')
+        ?.getAttribute('content') ?? '';
+    const expectedHash = createHash('sha256').update(scriptText, 'utf8').digest('base64');
+    expect(policy).toContain(`script-src 'sha256-${expectedHash}'`);
+
+    const postMessage = vi.fn();
+    Object.defineProperty(dom.window, 'postMessage', { configurable: true, value: postMessage });
+    const runtimeErrors: string[] = [];
+    dom.window.addEventListener('error', (event: ErrorEvent) => runtimeErrors.push(event.message));
+
+    expect(() => dom.window.eval(scriptText)).not.toThrow();
+    dom.window.dispatchEvent(
+      new dom.window.MessageEvent('message', {
+        source: dom.window.parent,
+        data: { type: 'ready', channel: 'offline-runtime', generation: 1 },
+      })
+    );
+
+    expect(runtimeErrors).toEqual([]);
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: 'ready', channel: 'offline-runtime', generation: 1 },
+      '*'
+    );
+    dom.window.close();
   });
 });

@@ -1,14 +1,26 @@
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { mermaidSandboxPlugin } from '../../vite.mermaid-sandbox';
 
-const fixtureRoot = resolve(dirname(fileURLToPath(import.meta.url)), 'production');
+const fixtureDirectory = dirname(fileURLToPath(import.meta.url));
+const fixtureRoot = resolve(fixtureDirectory, 'production');
+const projectRoot = resolve(fixtureDirectory, '../..');
 
 export default defineConfig({
   root: fixtureRoot,
-  plugins: [mermaidSandboxPlugin()],
+  plugins: [react(), mermaidSandboxPlugin()],
+  resolve: {
+    alias: { '@': resolve(projectRoot, 'src') },
+  },
   build: {
+    rollupOptions: {
+      input: {
+        runtime: resolve(fixtureRoot, 'index.html'),
+        component: resolve(fixtureRoot, 'component.html'),
+      },
+    },
     outDir: '/tmp/horizon-issue-80-mermaid-sandbox-proof',
     emptyOutDir: true,
     sourcemap: false,

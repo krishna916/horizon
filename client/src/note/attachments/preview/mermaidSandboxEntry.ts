@@ -5,8 +5,9 @@ import {
   type SandboxReadyMessage,
   type SandboxToParentMessage,
 } from './mermaidSandboxMessages';
+import { MAX_MERMAID_SOURCE_UNITS, MermaidPreviewPolicyError } from './mermaidPreviewPolicy';
+import { parseAndValidateMermaidSource } from './mermaidSandboxPolicy';
 
-const maxSourceLength = 50_000;
 const maxDimension = 4096;
 const root = document.getElementById('mermaid-root');
 
@@ -18,22 +19,14 @@ mermaid.initialize({
   startOnLoad: false,
   securityLevel: 'strict',
   htmlLabels: false,
-  maxTextSize: maxSourceLength,
+  flowchart: { htmlLabels: false },
+  maxTextSize: MAX_MERMAID_SOURCE_UNITS,
   maxEdges: 500,
+  suppressErrorRendering: true,
 });
 
 function send(message: SandboxToParentMessage) {
   window.parent.postMessage(message, '*');
-}
-
-function isRestrictedSource(source: string): boolean {
-  return (
-    source.length > maxSourceLength ||
-    /%%\s*\{/i.test(source) ||
-    /^\s*---\s*$/m.test(source) ||
-    /^\s*click\b/im.test(source) ||
-    /(?:https?:\/\/|\/\/[^\s]+|\b(?:javascript|data|file|mailto):|url\s*\()/i.test(source)
-  );
 }
 
 function isSafeLocalReference(value: string): boolean {
@@ -105,6 +98,42 @@ function sendFailure(requestId: string, reason: SandboxFailureKind) {
   });
 }
 
+export async function renderSanitizedMermaidDiagram(
+  source: string,
+  theme: 'light' | 'dark',
+  requestId: string,
+  liveRoot: HTMLElement
+): Promise<{ width: number; height: number }> {
+  liveRoot.replaceChildren();
+  await parseAndValidateMermaidSource(source, theme);
+
+  const stagingContainer = document.createElement('div');
+  Object.assign(stagingContainer.style, {
+    position: 'absolute',
+    left: '-10000px',
+    top: '0',
+    visibility: 'hidden',
+    contain: 'layout style paint',
+  });
+  stagingContainer.setAttribute('aria-hidden', 'true');
+  document.body.append(stagingContainer);
+
+  try {
+    const result = await mermaid.render(`horizon-${requestId}`, source, stagingContainer);
+    const parsedSvg = parseSafeSvg(result.svg);
+    if (!parsedSvg) throw new MermaidPreviewPolicyError('restricted');
+
+    const dimensions = getBoundedDimensions(parsedSvg);
+    if (!dimensions) throw new MermaidPreviewPolicyError('invalid');
+
+    liveRoot.replaceChildren(document.importNode(parsedSvg, true));
+    return dimensions;
+  } finally {
+    stagingContainer.replaceChildren();
+    stagingContainer.remove();
+  }
+}
+
 async function renderDiagram(
   source: string,
   theme: 'light' | 'dark',
@@ -118,38 +147,11 @@ async function renderDiagram(
     sendFailure(requestId, 'busy');
     return;
   }
-  if (isRestrictedSource(source)) {
-    root.replaceChildren();
-    sendFailure(requestId, 'restricted');
-    return;
-  }
 
   rendering = true;
   root.replaceChildren();
   try {
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      htmlLabels: false,
-      maxTextSize: maxSourceLength,
-      maxEdges: 500,
-      theme: theme === 'dark' ? 'dark' : 'default',
-    });
-    const result = await mermaid.render(`horizon-${requestId}`, source, root);
-    const parsedSvg = parseSafeSvg(result.svg);
-    if (!parsedSvg) {
-      root.replaceChildren();
-      sendFailure(requestId, 'restricted');
-      return;
-    }
-    const dimensions = getBoundedDimensions(parsedSvg);
-    if (!dimensions) {
-      root.replaceChildren();
-      sendFailure(requestId, 'invalid');
-      return;
-    }
-
-    root.replaceChildren(document.importNode(parsedSvg, true));
+    const dimensions = await renderSanitizedMermaidDiagram(source, theme, requestId, root);
     send({
       type: 'rendered',
       channel: activeChannel,
@@ -157,9 +159,20 @@ async function renderDiagram(
       requestId,
       ...dimensions,
     });
-  } catch {
+  } catch (error) {
+    const diagnostics = (
+      window as Window & {
+        __horizonMermaidStartupDiagnostics?: { caughtErrorConstructors?: string[] };
+      }
+    ).__horizonMermaidStartupDiagnostics;
+    if (diagnostics && error instanceof Error) {
+      diagnostics.caughtErrorConstructors?.push(error.constructor.name);
+    }
     root.replaceChildren();
-    sendFailure(requestId, 'invalid');
+    sendFailure(
+      requestId,
+      error instanceof MermaidPreviewPolicyError ? error.failureKind : 'invalid'
+    );
   } finally {
     rendering = false;
   }

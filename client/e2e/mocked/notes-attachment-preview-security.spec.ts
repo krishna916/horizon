@@ -56,8 +56,48 @@ const onePixelPng = Buffer.from(
   'base64'
 );
 
+interface MermaidStartupDiagnostics {
+  errors: string[];
+  policyViolations: Array<{ directive: string; blockedURI: string }>;
+  messages: Array<{ type: unknown; reason: unknown; sourceIsParent: boolean }>;
+  caughtErrorConstructors: string[];
+}
+
 test('opaque Mermaid renders locally and cannot access parent or network', async ({ page }) => {
   test.setTimeout(90_000);
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.addInitScript(() => {
+    const diagnostics = {
+      errors: [] as string[],
+      policyViolations: [] as Array<{ directive: string; blockedURI: string }>,
+      messages: [] as Array<{ type: unknown; reason: unknown; sourceIsParent: boolean }>,
+      caughtErrorConstructors: [] as string[],
+    };
+    Object.defineProperty(window, '__horizonMermaidStartupDiagnostics', {
+      configurable: true,
+      value: diagnostics,
+    });
+    window.addEventListener('error', (event) => diagnostics.errors.push(event.message));
+    document.addEventListener('securitypolicyviolation', (event) => {
+      diagnostics.policyViolations.push({
+        directive: event.effectiveDirective,
+        blockedURI: event.blockedURI,
+      });
+    });
+    window.addEventListener('message', (event) => {
+      const data = event.data as { type?: unknown; reason?: unknown } | null;
+      diagnostics.messages.push({
+        type: data?.type,
+        reason: data?.reason,
+        sourceIsParent: event.source === window.parent,
+      });
+    });
+  });
   const requests: string[] = [];
   type ExternalRequestAttempt = {
     url: string;
@@ -122,9 +162,33 @@ test('opaque Mermaid renders locally and cannot access parent or network', async
   const initialState = await renderState.getAttribute('data-state');
   const initialErrorCode = await renderState.getAttribute('data-error-code');
   const initialMessage = await renderState.textContent();
+  const parentDiagnostics = await page.evaluate(() => {
+    return (window as Window & { __horizonMermaidStartupDiagnostics?: MermaidStartupDiagnostics })
+      .__horizonMermaidStartupDiagnostics;
+  });
+  const runtimeFrame = page.frames().find((frame) => {
+    return frame.parentFrame() === page.mainFrame() && frame.url() === 'about:srcdoc';
+  });
+  const frameDiagnostics = runtimeFrame
+    ? await runtimeFrame.evaluate(() => {
+        const debug = (
+          window as Window & {
+            __horizonMermaidStartupDiagnostics?: MermaidStartupDiagnostics;
+          }
+        ).__horizonMermaidStartupDiagnostics;
+        return {
+          readyState: document.readyState,
+          csp: document
+            .querySelector('meta[http-equiv="Content-Security-Policy"]')
+            ?.getAttribute('content'),
+          inlineScriptUnits: document.querySelector('script')?.textContent?.length ?? 0,
+          ...debug,
+        };
+      })
+    : null;
   expect(
     initialState,
-    `Mermaid harness startup (${initialErrorCode ?? 'unknown'}): ${initialMessage ?? 'no status'}`
+    `Mermaid harness startup (${initialErrorCode ?? 'unknown'}): ${initialMessage ?? 'no status'}; diagnostics=${JSON.stringify({ consoleErrors, pageErrors, parentDiagnostics, frameDiagnostics })}`
   ).toBe('ready');
 
   const iframe = page.getByTestId('mermaid-frame');
