@@ -12,6 +12,10 @@ import {
   createMermaidEdgesSource,
   createOversizedMermaidSource,
 } from '../support/preview-files';
+import {
+  expectMermaidDiagramVisiblySized,
+  installMermaidDimensionProbe,
+} from '../support/mermaid-preview-assertions';
 
 const appOrigin = `http://localhost:${process.env.PLAYWRIGHT_PORT ?? '5174'}`;
 const harnessPath =
@@ -445,7 +449,7 @@ test('opaque Mermaid startup failures surface as a sanitized error state', async
 
 test(
   'integrated read-only Markdown keeps active content inert around the real Mermaid sandbox',
-  { tag: ['@AC-80.5', '@AC-80.9'] },
+  { tag: ['@AC-80.3', '@AC-80.5', '@AC-80.9'] },
   async ({ page }) => {
     test.setTimeout(120_000);
     const externalRequests: string[] = [];
@@ -474,20 +478,26 @@ test(
       await route.continue();
     });
 
+    await installMermaidDimensionProbe(page);
     await page.goto(integratedHarnessPath);
     const dialog = page.getByRole('dialog', { name: 'preview.md' });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('heading', { level: 1, name: 'Safe preview' })).toBeVisible();
     await expect(dialog.getByRole('table')).toBeVisible();
     await expect(dialog.getByRole('checkbox', { name: 'Task item' })).toBeDisabled();
-    for (const theme of ['dark', 'light'] as const) {
-      await page.getByLabel('Theme').selectOption(theme);
-      const themeSvg = dialog.frameLocator('[title="Mermaid diagram preview"]').locator('svg');
-      await expect(themeSvg).toContainText('Start');
-      await expect(themeSvg).toContainText('Finish');
-    }
+    await expect(dialog.getByRole('textbox')).toHaveCount(0);
+    await expect(dialog.locator('[contenteditable="true"]')).toHaveCount(0);
     const validFrame = dialog.getByTitle('Mermaid diagram preview');
     const frameSvg = dialog.frameLocator('[title="Mermaid diagram preview"]').locator('svg');
+    for (const theme of ['dark', 'light'] as const) {
+      await page.getByLabel('Theme').selectOption(theme);
+      await expect(
+        dialog.locator('[data-testid="markdown-mermaid-slot-0"] [data-state="ready"]')
+      ).toBeVisible({ timeout: 60_000 });
+      await expect(frameSvg).toContainText('Start');
+      await expect(frameSvg).toContainText('Finish');
+      await expectMermaidDiagramVisiblySized(page, validFrame, frameSvg, theme);
+    }
     await expect(frameSvg).toContainText('Start');
     await expect(frameSvg).toContainText('Finish');
     await expect(validFrame).toHaveAttribute('sandbox', 'allow-scripts');

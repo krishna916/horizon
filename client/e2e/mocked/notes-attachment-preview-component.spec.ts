@@ -1,4 +1,8 @@
 import { expect, test } from '@playwright/test';
+import {
+  expectMermaidDiagramVisiblySized,
+  installMermaidDimensionProbe,
+} from '../support/mermaid-preview-assertions';
 
 const appOrigin = `http://localhost:${process.env.PLAYWRIGHT_PORT ?? '5174'}`;
 const componentHarnessPath =
@@ -13,6 +17,7 @@ test('production MermaidPreview renders only inside its opaque frame in both the
     if (new URL(request.url()).origin !== appOrigin) externalRequests.push(request.url());
   });
 
+  await installMermaidDimensionProbe(page);
   await page.goto(componentHarnessPath);
 
   const previewStatus = page.locator('[data-state]');
@@ -25,6 +30,7 @@ test('production MermaidPreview renders only inside its opaque frame in both the
     await expect(previewStatus).toHaveAttribute('data-state', 'ready', { timeout: 30_000 });
     await expect(frameSvg).toContainText('Alpha');
     await expect(frameSvg).toContainText('Beta');
+    await expectMermaidDiagramVisiblySized(page, previewFrame, frameSvg, theme);
     await expect(previewFrame).toHaveAttribute('sandbox', 'allow-scripts');
     await expect(previewFrame).not.toHaveAttribute('sandbox', /allow-same-origin/);
     expect(await page.locator('body').evaluate((body) => body.querySelector('svg'))).toBeNull();

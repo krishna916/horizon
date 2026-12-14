@@ -24,6 +24,7 @@ const identity: PreviewIdentity = {
   ownerRevision: 3,
   requestGeneration: 1,
 };
+let restorePdfViewerCapability = () => {};
 
 function readyState(
   url: string,
@@ -63,6 +64,8 @@ beforeEach(() => {
 
 describe('AttachmentPreviewDialog', () => {
   afterEach(() => {
+    restorePdfViewerCapability();
+    restorePdfViewerCapability = () => {};
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -158,6 +161,81 @@ describe('AttachmentPreviewDialog', () => {
     expect(screen.getByTitle(`PDF preview: ${attachment.originalFilename}`)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Download original' }));
     expect(props.onDownload).toHaveBeenCalledOnce();
+  });
+
+  // @covers AC-80.11
+  it('keeps the original download available for a generic missing-object failure', () => {
+    renderDialog({
+      attachment: { ...attachment, originalFilename: 'private-itinerary.pdf' },
+      state: {
+        status: 'failed',
+        failure: {
+          kind: 'unavailable',
+          retryable: false,
+          message: 'This attachment is unavailable.',
+        },
+      },
+    });
+
+    const dialog = screen.getByRole('dialog', { name: 'private-itinerary.pdf' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('This attachment is unavailable.');
+    expect(screen.queryByRole('button', { name: 'Retry preview' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download original' })).toBeEnabled();
+    expect(dialog).not.toHaveTextContent(attachment.fileId);
+    expect(dialog).not.toHaveTextContent(/file exists/i);
+  });
+
+  // @covers AC-80.11
+  it('keeps original download reachable when the browser has no native PDF viewer', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'pdfViewerEnabled');
+    Object.defineProperty(navigator, 'pdfViewerEnabled', { configurable: true, value: false });
+    restorePdfViewerCapability = () => {
+      if (descriptor) Object.defineProperty(navigator, 'pdfViewerEnabled', descriptor);
+      else Reflect.deleteProperty(navigator, 'pdfViewerEnabled');
+    };
+    const { props } = renderDialog();
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(/cannot display a PDF preview/i)
+    );
+    const download = screen.getByRole('button', { name: 'Download original' });
+    expect(download).toBeEnabled();
+    fireEvent.click(download);
+    expect(props.onDownload).toHaveBeenCalledOnce();
+  });
+
+  // @covers AC-80.11
+  it('wraps modal focus at keyboard boundaries and keeps Close, Retry and Download focusable', async () => {
+    const onClose = vi.fn();
+    renderDialog({
+      state: {
+        status: 'failed',
+        failure: {
+          kind: 'temporary',
+          retryable: true,
+          message: 'Preview is temporarily unavailable. Try again.',
+        },
+      },
+      onClose,
+    });
+
+    const dialog = screen.getByRole('dialog', { name: attachment.originalFilename });
+    const close = screen.getByRole('button', { name: 'Close' });
+    const retry = screen.getByRole('button', { name: 'Retry preview' });
+    const download = screen.getByRole('button', { name: 'Download original' });
+    await waitFor(() => expect(close).toHaveFocus());
+
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(download).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(close).toHaveFocus();
+    retry.focus();
+    expect(retry).toHaveFocus();
+    download.focus();
+    expect(download).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('calls onClose when the explicit Close control is activated', () => {

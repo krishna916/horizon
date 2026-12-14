@@ -7,6 +7,11 @@ import { expect, test } from '../support/fixtures';
 import { expireSession } from '../support/session';
 import { createOtherOwnerContext } from '../support/tag-test-helpers';
 import { createIssue80AttachmentFixtures } from '../support/preview-files';
+import {
+  expectMermaidDiagramVisiblySized,
+  expectMermaidNodeLabels,
+  installMermaidDimensionProbe,
+} from '../support/mermaid-preview-assertions';
 import { imageFileIds, requireNote, textDocument, uniqueTitle } from '../support/note-file-helpers';
 
 interface SeededAttachment {
@@ -144,8 +149,8 @@ async function expectSizeLimitedPreview(response: FileHttpResponse): Promise<voi
 
 test(
   'owned previews render actual formats and preserve editor context',
-  { tag: ['@AC-80.1', '@AC-80.6', '@AC-80.8', '@AC-80.12', '@AC-80.13'] },
-  async ({ api, baseURL, page }) => {
+  { tag: ['@AC-80.1', '@AC-80.3', '@AC-80.6', '@AC-80.8', '@AC-80.12', '@AC-80.13'] },
+  async ({ api, baseURL, page }, testInfo) => {
     test.setTimeout(240_000);
     if (!baseURL) throw new Error('The real e2e baseURL is required for attachment preview proof');
     const appOrigin = new URL(baseURL).origin;
@@ -165,6 +170,7 @@ test(
     expect(beforePreview.attachmentCount).toBe(files.previewable.length);
 
     const requests = observeRequests(page);
+    await installMermaidDimensionProbe(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/notes/${created.id}`);
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(
@@ -179,10 +185,13 @@ test(
     const editorUrlBeforePreview = page.url();
     expect(requests.filter((request) => request.pathname.endsWith('/preview'))).toEqual([]);
 
-    for (const viewport of [
+    for (const [viewportIndex, viewport] of [
       { width: 1440, height: 900 },
       { width: 768, height: 900 },
-    ]) {
+    ].entries()) {
+      const theme = viewportIndex === 0 ? 'light' : 'dark';
+      await page.emulateMedia({ colorScheme: theme });
+      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`));
       await page.setViewportSize(viewport);
       await expect(fileList.getByRole('listitem')).toHaveCount(files.previewable.length);
       await main.evaluate((element) => {
@@ -207,6 +216,17 @@ test(
         const response = await responsePromise;
         const dialog = page.getByRole('dialog', { name: fixture.name, exact: true });
         await expect(dialog).toBeVisible();
+        const dialogBounds = await dialog.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+        });
+        expect(dialogBounds.left).toBeGreaterThanOrEqual(0);
+        expect(dialogBounds.top).toBeGreaterThanOrEqual(0);
+        expect(dialogBounds.right).toBeLessThanOrEqual(viewport.width + 1);
+        expect(dialogBounds.bottom).toBeLessThanOrEqual(viewport.height + 1);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+          viewport.width
+        );
         const imageFormat = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(
           fixture.mimeType
         );
@@ -229,6 +249,19 @@ test(
           await expect
             .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalHeight))
             .toBeGreaterThan(0);
+          const imageBounds = await image.evaluate((element) => {
+            const imageRect = element.getBoundingClientRect();
+            const container = element.closest<HTMLElement>('[data-preview-scroll-container]');
+            if (!container) throw new Error('The image must be inside the preview scroll region.');
+            return {
+              imageWidth: imageRect.width,
+              scrollWidth: container.clientWidth,
+              imageRight: imageRect.right,
+              scrollRight: container.getBoundingClientRect().right,
+            };
+          });
+          expect(imageBounds.imageWidth).toBeLessThanOrEqual(imageBounds.scrollWidth);
+          expect(imageBounds.imageRight).toBeLessThanOrEqual(imageBounds.scrollRight + 1);
         } else if (fixture.mimeType === 'application/pdf') {
           const pdfViewerEnabled = await page.evaluate(
             () => (navigator as Navigator & { pdfViewerEnabled?: boolean }).pdfViewerEnabled
@@ -252,14 +285,51 @@ test(
           await expect(checkbox).toBeDisabled();
           const diagram = dialog.locator('[data-testid="markdown-mermaid-slot-0"]');
           await expect(diagram.locator('[data-state="ready"]')).toBeVisible({ timeout: 60_000 });
+          const frame = dialog.getByTitle('Mermaid diagram preview');
           const svg = dialog.frameLocator('iframe[title="Mermaid diagram preview"]').locator('svg');
-          await expect(svg).toContainText('Markdown start', { timeout: 60_000 });
-          await expect(svg).toContainText('Markdown rendered');
+          const mermaidLabelLines = await expectMermaidNodeLabels(
+            svg,
+            ['Markdown start', 'Markdown rendered'],
+            60_000
+          );
+          await testInfo.attach(`mermaid-label-tspans-${viewport.width}-${theme}-markdown`, {
+            body: JSON.stringify(
+              {
+                expectedLabels: ['Markdown start', 'Markdown rendered'],
+                tspanLines: mermaidLabelLines,
+              },
+              null,
+              2
+            ),
+            contentType: 'application/json',
+          });
+          await expectMermaidDiagramVisiblySized(page, frame, svg, theme);
         } else {
+          const frame = dialog.getByTitle('Mermaid diagram preview');
           const svg = dialog.frameLocator('iframe[title="Mermaid diagram preview"]').locator('svg');
-          await expect(svg).toContainText('Standalone start', { timeout: 60_000 });
-          await expect(svg).toContainText('Standalone rendered');
+          const mermaidLabelLines = await expectMermaidNodeLabels(
+            svg,
+            ['Standalone start', 'Standalone rendered'],
+            60_000
+          );
+          await testInfo.attach(`mermaid-label-tspans-${viewport.width}-${theme}-standalone`, {
+            body: JSON.stringify(
+              {
+                expectedLabels: ['Standalone start', 'Standalone rendered'],
+                tspanLines: mermaidLabelLines,
+              },
+              null,
+              2
+            ),
+            contentType: 'application/json',
+          });
+          await expectMermaidDiagramVisiblySized(page, frame, svg, theme);
         }
+
+        await testInfo.attach(`preview-${viewport.width}-${theme}-${fixture.name}`, {
+          body: await dialog.screenshot(),
+          contentType: 'image/png',
+        });
 
         await expect(dialog.locator('[contenteditable="true"]')).toHaveCount(0);
         await expect(dialog.getByRole('textbox')).toHaveCount(0);

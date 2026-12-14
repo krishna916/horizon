@@ -285,6 +285,7 @@ describe('MarkdownPreview', () => {
     expect(document.querySelector('[src]')).toBeNull();
   });
 
+  // @covers AC-80.11
   it('renders embedded Mermaid in order while preserving Markdown around an invalid diagram', async () => {
     renderMarkdown(
       '# Before diagrams\n\nText before.\n\n' +
