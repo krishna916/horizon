@@ -66,7 +66,7 @@ export async function createSandboxDocument(bundle: string): Promise<string> {
     <meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttribute(contentSecurityPolicy)}">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <style>html, body { margin: 0; min-height: 100%; } #mermaid-root { overflow: auto; } svg { display: block; max-width: 100%; height: auto; }</style>
+    <style>html, body { margin: 0; min-height: 100%; background-color: oklch(1 0 0); color-scheme: light; } html[data-theme="dark"], html[data-theme="dark"] body { background-color: oklch(0.145 0 0); color-scheme: dark; } #mermaid-root { overflow: auto; } svg { display: block; max-width: 100%; height: auto; }</style>
   </head>
   <body>
     <div id="mermaid-root" aria-live="polite"></div>

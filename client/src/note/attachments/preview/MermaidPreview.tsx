@@ -255,17 +255,22 @@ export function MermaidPreview({
           role="status"
           aria-live="polite"
           data-state={state.status}
-          className="flex min-h-64 flex-col gap-3"
+          className="relative flex min-h-64 flex-col gap-3"
         >
           <p className="text-sm text-muted-foreground">{statusText}</p>
           <iframe
             ref={iframeRef}
             title="Mermaid diagram preview"
+            tabIndex={-1}
+            aria-hidden={state.status !== 'ready'}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
             className="w-full rounded-md border border-border bg-background"
-            style={{ height: state.status === 'ready' ? `${state.height}px` : '16rem' }}
-            hidden={state.status !== 'ready'}
+            style={{
+              height: state.status === 'ready' ? `${state.height}px` : '16rem',
+              position: state.status === 'ready' ? 'static' : 'absolute',
+              visibility: state.status === 'ready' ? 'visible' : 'hidden',
+            }}
           />
         </div>
       )}

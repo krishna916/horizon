@@ -100,6 +100,12 @@ describe('MermaidPreview', () => {
     const frame = screen.getByTitle(/mermaid diagram preview/i);
     expect(frame.tagName).toBe('IFRAME');
     expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+    expect(frame).toHaveAttribute('tabindex', '-1');
+    expect(frame).not.toHaveAttribute('hidden');
+    expect(frame).toHaveAttribute('aria-hidden', 'true');
+    expect(frame).toHaveStyle({ position: 'absolute', visibility: 'hidden', height: '16rem' });
+    expect(frame.parentElement).toHaveClass('relative');
+    expect((frame as HTMLIFrameElement).tabIndex).toBe(-1);
     expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
     expect(screen.getByRole('status')).toHaveAttribute('data-state', 'loading');
 
@@ -117,7 +123,8 @@ describe('MermaidPreview', () => {
     result.resolve({ kind: 'ready', width: 240, height: 120 });
     await waitFor(() => expect(screen.getByRole('status')).toHaveAttribute('data-state', 'ready'));
     expect(onSettled).toHaveBeenCalledOnce();
-    expect(screen.getByTitle(/mermaid diagram preview/i)).toHaveStyle({ height: '120px' });
+    expect(frame).toHaveAttribute('aria-hidden', 'false');
+    expect(frame).toHaveStyle({ position: 'static', visibility: 'visible', height: '120px' });
     expect(document.querySelector('svg')).toBeNull();
   });
 

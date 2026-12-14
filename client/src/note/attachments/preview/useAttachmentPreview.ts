@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AxiosProgressEvent } from 'axios';
 import { noteAttachmentApi } from '../attachmentApi';
 import type { Attachment } from '../../types';
@@ -102,12 +102,38 @@ export function useAttachmentPreview({
   const wasOpenRef = useRef(false);
   const openSessionIdentityRef = useRef<OpenSessionIdentity | null>(null);
   const ownerInvalidatedRef = useRef(false);
+  const suspendedForBackForwardCacheRef = useRef(false);
 
   const state = snapshot.key === requestKey ? snapshot.state : idleState;
 
   useLayoutEffect(() => {
     requestKeyRef.current = requestKey;
   }, [requestKey]);
+
+  useEffect(() => {
+    const clearPrivatePreview = (event: PageTransitionEvent) => {
+      suspendedForBackForwardCacheRef.current = event.persisted;
+      generationRef.current += 1;
+      const attempt = activeAttemptRef.current;
+      activeAttemptRef.current = null;
+      attempt?.abort();
+      attempt?.revokeUrl();
+      setSnapshot({ key: requestKeyRef.current, state: idleState });
+    };
+    const restoreAuthorizedPreview = (event: PageTransitionEvent) => {
+      if (!event.persisted || !suspendedForBackForwardCacheRef.current) return;
+      suspendedForBackForwardCacheRef.current = false;
+      setSnapshot({ key: requestKeyRef.current, state: idleState });
+      setRetryGeneration((generation) => generation + 1);
+    };
+
+    window.addEventListener('pagehide', clearPrivatePreview);
+    window.addEventListener('pageshow', restoreAuthorizedPreview);
+    return () => {
+      window.removeEventListener('pagehide', clearPrivatePreview);
+      window.removeEventListener('pageshow', restoreAuthorizedPreview);
+    };
+  }, []);
 
   useLayoutEffect(() => {
     if (!open) {

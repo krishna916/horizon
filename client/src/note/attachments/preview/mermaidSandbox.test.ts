@@ -44,6 +44,9 @@ describe('Mermaid sandbox lifecycle', () => {
     expect(iframe.srcdoc).toContain("default-src 'none'");
     expect(iframe.srcdoc).toContain("connect-src 'none'");
     expect(iframe.srcdoc).toContain("frame-src 'none'");
+    expect(iframe.srcdoc).toContain('background-color: oklch(1 0 0)');
+    expect(iframe.srcdoc).toContain('background-color: oklch(0.145 0 0)');
+    expect(iframe.srcdoc).toContain('html[data-theme="dark"] body');
 
     dispatchFromFrame(iframe, { type: 'ready', channel, generation });
     const hostileSource = '</script><script>parent.document.body.dataset.pwned="true"</script>';
@@ -179,7 +182,9 @@ describe('renderSanitizedMermaidDiagram', () => {
         expect(target.style.position).toBe('absolute');
         expect(target.style.left).toBe('-10000px');
         expect(target.style.visibility).toBe('hidden');
-        expect(target.style.contain).toBe('layout style paint');
+        expect(target.style.contain).toBe('');
+        expect(Number.parseFloat(target.style.width)).toBeGreaterThan(0);
+        expect(document.documentElement.dataset.theme).toBe('dark');
         expect(root.childElementCount).toBe(0);
         stagingContainer = target;
         return {
@@ -189,13 +194,30 @@ describe('renderSanitizedMermaidDiagram', () => {
         };
       });
 
-    await renderSanitizedMermaidDiagram('flowchart TD\nA --> B', 'light', 'safe-render', root);
+    await renderSanitizedMermaidDiagram('flowchart TD\nA --> B', 'dark', 'safe-render', root);
 
     expect(renderer).toHaveBeenCalledOnce();
     expect(stagingContainer?.isConnected).toBe(false);
     expect(stagingContainer?.childElementCount).toBe(0);
     expect(root.querySelector('svg')).not.toBeNull();
     expect(root.querySelector('path')).not.toBeNull();
+  });
+
+  it('preserves SVG text nodes, whitespace and xml:space through the safety parser', async () => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    vi.spyOn(mermaid, 'render').mockResolvedValue({
+      svg: '<svg viewBox="0 0 240 120"><g class="node"><text xml:space="preserve"><tspan>Markdown</tspan> <tspan>rendered</tspan></text></g></svg>',
+      bindFunctions: undefined,
+      diagramType: 'flowchart-v2',
+    });
+
+    await renderSanitizedMermaidDiagram('flowchart TD\nA --> B', 'light', 'preserved-label', root);
+
+    const text = root.querySelector('text');
+    expect(text?.textContent).toBe('Markdown rendered');
+    expect(text?.getAttribute('xml:space')).toBe('preserve');
+    expect(text?.querySelectorAll('tspan')).toHaveLength(2);
   });
 
   it('does not mount rejected SVG and rejects source restrictions before invoking Mermaid', async () => {

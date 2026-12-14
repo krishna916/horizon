@@ -351,4 +351,86 @@ describe('useAttachmentPreview', () => {
     expect(revokeObjectURL).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:preview-one');
   });
+
+  it('drops preview bytes on persisted pagehide and reauthorizes on persisted pageshow', async () => {
+    const firstResponse = deferred<AxiosResponse<Blob>>();
+    const api = vi
+      .spyOn(noteAttachmentApi, 'preview')
+      .mockImplementationOnce(() => firstResponse.promise)
+      .mockResolvedValueOnce(response(new Blob(['new!'], { type: 'image/png' })));
+    createObjectURL.mockReturnValue('blob:after-pageshow');
+    const { result } = renderHook(() => useAttachmentPreview(request()));
+
+    await waitFor(() => expect(api).toHaveBeenCalledTimes(1));
+    const firstSignal = api.mock.calls[0]?.[2];
+    const pagehide = new Event('pagehide');
+    Object.defineProperty(pagehide, 'persisted', { value: true });
+
+    act(() => window.dispatchEvent(pagehide));
+
+    expect(firstSignal?.aborted).toBe(true);
+    expect(result.current.state).toEqual({ status: 'idle' });
+
+    const pageshow = new Event('pageshow');
+    Object.defineProperty(pageshow, 'persisted', { value: true });
+    act(() => window.dispatchEvent(pageshow));
+
+    await waitFor(() =>
+      expect(result.current.state).toMatchObject({
+        status: 'ready',
+        payload: { kind: 'image', url: 'blob:after-pageshow' },
+      })
+    );
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      firstResponse.resolve(response(new Blob(['old!'], { type: 'image/png' })));
+      await firstResponse.promise;
+    });
+    expect(result.current.state).toMatchObject({
+      status: 'ready',
+      payload: { kind: 'image', url: 'blob:after-pageshow' },
+    });
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it('revokes an already-published object URL on pagehide before loading fresh bytes on restore', async () => {
+    const api = vi
+      .spyOn(noteAttachmentApi, 'preview')
+      .mockResolvedValueOnce(response(new Blob(['old!'], { type: 'image/png' })))
+      .mockResolvedValueOnce(response(new Blob(['new!'], { type: 'image/png' })));
+    createObjectURL
+      .mockReturnValueOnce('blob:before-pagehide')
+      .mockReturnValueOnce('blob:after-pageshow');
+    const { result, unmount } = renderHook(() => useAttachmentPreview(request()));
+
+    await waitFor(() =>
+      expect(result.current.state).toMatchObject({
+        status: 'ready',
+        payload: { kind: 'image', url: 'blob:before-pagehide' },
+      })
+    );
+
+    const pagehide = new Event('pagehide');
+    Object.defineProperty(pagehide, 'persisted', { value: true });
+    act(() => window.dispatchEvent(pagehide));
+    expect(result.current.state).toEqual({ status: 'idle' });
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:before-pagehide');
+
+    const pageshow = new Event('pageshow');
+    Object.defineProperty(pageshow, 'persisted', { value: true });
+    act(() => window.dispatchEvent(pageshow));
+    await waitFor(() =>
+      expect(result.current.state).toMatchObject({
+        status: 'ready',
+        payload: { kind: 'image', url: 'blob:after-pageshow' },
+      })
+    );
+    expect(api).toHaveBeenCalledTimes(2);
+
+    unmount();
+    expect(revokeObjectURL).toHaveBeenNthCalledWith(2, 'blob:after-pageshow');
+  });
 });

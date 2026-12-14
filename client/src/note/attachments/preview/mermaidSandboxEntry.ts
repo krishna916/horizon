@@ -104,16 +104,23 @@ export async function renderSanitizedMermaidDiagram(
   requestId: string,
   liveRoot: HTMLElement
 ): Promise<{ width: number; height: number }> {
+  document.documentElement.dataset.theme = theme;
   liveRoot.replaceChildren();
   await parseAndValidateMermaidSource(source, theme);
 
   const stagingContainer = document.createElement('div');
+  const availableWidth = Math.max(
+    liveRoot.clientWidth,
+    document.documentElement.clientWidth,
+    window.innerWidth,
+    1
+  );
   Object.assign(stagingContainer.style, {
     position: 'absolute',
     left: '-10000px',
     top: '0',
+    width: `${availableWidth}px`,
     visibility: 'hidden',
-    contain: 'layout style paint',
   });
   stagingContainer.setAttribute('aria-hidden', 'true');
   document.body.append(stagingContainer);
