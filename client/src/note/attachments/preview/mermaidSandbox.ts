@@ -1,3 +1,4 @@
+import { sha256 } from '@noble/hashes/sha2.js';
 import { rendererBundle } from 'virtual:horizon-mermaid-sandbox';
 import {
   isParentToSandboxMessage,
@@ -45,8 +46,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 export async function createSandboxDocument(bundle: string, parentOrigin: string): Promise<string> {
   const trustedScript = escapeScriptEndTags(bundle);
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(trustedScript));
-  const hash = bytesToBase64(new Uint8Array(digest));
+  const hash = bytesToBase64(sha256(new TextEncoder().encode(trustedScript)));
   const contentSecurityPolicy = [
     "default-src 'none'",
     `script-src 'sha256-${hash}'`,

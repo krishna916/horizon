@@ -67,6 +67,23 @@ describe('isSelfContainedRendererChunk', () => {
 });
 
 describe('generated Mermaid renderer bundle', () => {
+  it('hashes the exact escaped script bytes when SubtleCrypto is unavailable', async () => {
+    const script = `window.__sandboxText = '</script>';`;
+    const escapedScript = script.replace(/<\/script/gi, '<\\/script');
+    const parentOrigin = 'http://horizon.example';
+    vi.stubGlobal('crypto', { subtle: undefined });
+
+    try {
+      const srcdoc = await createSandboxDocument(script, parentOrigin);
+      const expectedHash = createHash('sha256').update(escapedScript, 'utf8').digest('base64');
+
+      expect(srcdoc).toContain(`script-src 'sha256-${expectedHash}'`);
+      expect(srcdoc).toContain(`<script>${escapedScript}</script>`);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('evaluates offline and answers the sandbox ready handshake', async () => {
     const plugin = mermaidSandboxPlugin();
     const load = plugin.load;
