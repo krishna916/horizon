@@ -43,7 +43,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export async function createSandboxDocument(bundle: string): Promise<string> {
+export async function createSandboxDocument(bundle: string, parentOrigin: string): Promise<string> {
   const trustedScript = escapeScriptEndTags(bundle);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(trustedScript));
   const hash = bytesToBase64(new Uint8Array(digest));
@@ -69,6 +69,7 @@ export async function createSandboxDocument(bundle: string): Promise<string> {
     <style>html, body { margin: 0; min-height: 100%; background-color: oklch(1 0 0); color-scheme: light; } html[data-theme="dark"], html[data-theme="dark"] body { background-color: oklch(0.145 0 0); color-scheme: dark; } #mermaid-root { overflow: auto; } svg { display: block; max-width: 100%; height: auto; }</style>
   </head>
   <body>
+    <div data-horizon-parent-origin="${escapeHtmlAttribute(parentOrigin)}" hidden></div>
     <div id="mermaid-root" aria-live="polite"></div>
     <script>${trustedScript}</script>
   </body>
@@ -108,11 +109,11 @@ export function createMermaidSandbox(
 
   const onLoad = () => {
     if (disposed) return;
-    iframe.contentWindow?.postMessage({ type: 'ready', channel, generation }, '*');
+    iframe.contentWindow?.postMessage({ type: 'ready', channel, generation }, '*'); // NOSONAR: Opaque sandbox origins cannot be targeted with a specific origin.
   };
 
   const onMessage = (event: MessageEvent<unknown>) => {
-    if (disposed || event.source !== iframe.contentWindow) return;
+    if (disposed || event.source !== iframe.contentWindow || event.origin !== 'null') return;
     if (!isSandboxToParentMessage(event.data)) return;
 
     const message = event.data;
@@ -142,7 +143,7 @@ export function createMermaidSandbox(
   window.addEventListener('message', onMessage);
   iframe.addEventListener('load', onLoad);
 
-  void createSandboxDocument(rendererBundle)
+  void createSandboxDocument(rendererBundle, window.location.origin)
     .then((srcdoc) => {
       if (!disposed) iframe.srcdoc = srcdoc;
     })
@@ -192,7 +193,7 @@ export function createMermaidSandbox(
       }, renderTimeoutMs);
       pendingRenders.set(requestId, { resolve, timer });
       try {
-        frameWindow.postMessage(message, '*');
+        frameWindow.postMessage(message, '*'); // NOSONAR: Opaque sandbox origins cannot be targeted with a specific origin.
       } catch {
         clearPending(requestId, { kind: 'failure', failureKind: 'unavailable' });
       }

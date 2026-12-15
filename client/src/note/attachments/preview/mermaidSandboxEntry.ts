@@ -26,7 +26,15 @@ mermaid.initialize({
 });
 
 function send(message: SandboxToParentMessage) {
-  window.parent.postMessage(message, '*');
+  const parentOrigin = getParentOrigin();
+  if (parentOrigin === null) return;
+  window.parent.postMessage(message, parentOrigin);
+}
+
+function getParentOrigin(): string | null {
+  const config = document.querySelector<HTMLElement>('[data-horizon-parent-origin]');
+  const parentOrigin = config?.getAttribute('data-horizon-parent-origin');
+  return parentOrigin ? parentOrigin : null;
 }
 
 function isSafeLocalReference(value: string): boolean {
@@ -186,7 +194,15 @@ async function renderDiagram(
 }
 
 window.addEventListener('message', (event: MessageEvent<unknown>) => {
-  if (event.source !== window.parent || !isParentToSandboxMessage(event.data)) return;
+  const parentOrigin = getParentOrigin();
+  if (
+    parentOrigin === null ||
+    event.source !== window.parent ||
+    event.origin !== parentOrigin ||
+    !isParentToSandboxMessage(event.data)
+  ) {
+    return;
+  }
   const message = event.data;
 
   if (message.type === 'ready') {

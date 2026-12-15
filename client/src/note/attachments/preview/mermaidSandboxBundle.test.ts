@@ -78,7 +78,8 @@ describe('generated Mermaid renderer bundle', () => {
     if (!match?.[1]) throw new Error('The renderer bundle module has an unexpected shape.');
 
     const rendererBundle = JSON.parse(match[1]) as string;
-    const srcdoc = await createSandboxDocument(rendererBundle);
+    const parentOrigin = 'https://horizon.example';
+    const srcdoc = await createSandboxDocument(rendererBundle, parentOrigin);
     const dom = new JSDOM(srcdoc, {
       runScripts: 'outside-only',
       url: 'http://localhost/',
@@ -91,6 +92,11 @@ describe('generated Mermaid renderer bundle', () => {
         ?.getAttribute('content') ?? '';
     const expectedHash = createHash('sha256').update(scriptText, 'utf8').digest('base64');
     expect(policy).toContain(`script-src 'sha256-${expectedHash}'`);
+    expect(
+      dom.window.document
+        .querySelector('[data-horizon-parent-origin]')
+        ?.getAttribute('data-horizon-parent-origin')
+    ).toBe(parentOrigin);
 
     const postMessage = vi.fn();
     Object.defineProperty(dom.window, 'postMessage', { configurable: true, value: postMessage });
@@ -98,18 +104,35 @@ describe('generated Mermaid renderer bundle', () => {
     dom.window.addEventListener('error', (event: ErrorEvent) => runtimeErrors.push(event.message));
 
     expect(() => dom.window.eval(scriptText)).not.toThrow();
+    const ready = { type: 'ready', channel: 'offline-runtime', generation: 1 };
+    dom.window.dispatchEvent(
+      new dom.window.MessageEvent('message', {
+        source: null,
+        origin: parentOrigin,
+        data: ready,
+      })
+    );
+    expect(postMessage).not.toHaveBeenCalled();
+
     dom.window.dispatchEvent(
       new dom.window.MessageEvent('message', {
         source: dom.window.parent,
-        data: { type: 'ready', channel: 'offline-runtime', generation: 1 },
+        origin: 'https://wrong-origin.invalid',
+        data: ready,
+      })
+    );
+    expect(postMessage).not.toHaveBeenCalled();
+
+    dom.window.dispatchEvent(
+      new dom.window.MessageEvent('message', {
+        source: dom.window.parent,
+        origin: parentOrigin,
+        data: ready,
       })
     );
 
     expect(runtimeErrors).toEqual([]);
-    expect(postMessage).toHaveBeenCalledWith(
-      { type: 'ready', channel: 'offline-runtime', generation: 1 },
-      '*'
-    );
+    expect(postMessage).toHaveBeenCalledWith(ready, parentOrigin);
     dom.window.close();
   });
 });

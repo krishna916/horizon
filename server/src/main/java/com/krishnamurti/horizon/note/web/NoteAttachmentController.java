@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +28,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.util.DisconnectedClientHelper;
 
 @RestController
 @RequestMapping("/api/v1/notes")
@@ -264,23 +264,9 @@ public class NoteAttachmentController {
     }
 
     private static IOException classifyResponseWriteFailure(IOException failure) {
-        return isClientDisconnect(failure) ? new ClientDisconnectedIOException(failure) : failure;
-    }
-
-    private static boolean isClientDisconnect(IOException failure) {
-        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if ("ClientAbortException".equals(cause.getClass().getSimpleName())) return true;
-            String message = cause.getMessage();
-            if (message == null) continue;
-            String normalized = message.toLowerCase(Locale.ROOT);
-            if (normalized.contains("broken pipe")
-                    || normalized.contains("connection reset")
-                    || normalized.contains("connection aborted")
-                    || normalized.contains("forcibly closed by remote host")) {
-                return true;
-            }
-        }
-        return false;
+        return DisconnectedClientHelper.isClientDisconnectedException(failure)
+                ? new ClientDisconnectedIOException(failure)
+                : failure;
     }
 
     private static String safeExceptionType(IOException failure) {

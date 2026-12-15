@@ -17,8 +17,8 @@ function createFrame(channel = 'test-channel', generation = 3) {
   return { iframe, handle, channel, generation };
 }
 
-function dispatchFromFrame(iframe: HTMLIFrameElement, data: unknown) {
-  window.dispatchEvent(new MessageEvent('message', { data, source: iframe.contentWindow }));
+function dispatchFromFrame(iframe: HTMLIFrameElement, data: unknown, origin = 'null') {
+  window.dispatchEvent(new MessageEvent('message', { data, source: iframe.contentWindow, origin }));
 }
 
 async function waitForSrcdoc(iframe: HTMLIFrameElement) {
@@ -107,17 +107,38 @@ describe('Mermaid sandbox lifecycle', () => {
       height: 120,
     };
     const invalidResponses = [
-      { source: window, data: response },
-      { source: iframe.contentWindow, data: { ...response, channel: 'wrong-channel' } },
-      { source: iframe.contentWindow, data: { ...response, generation: generation + 1 } },
-      { source: iframe.contentWindow, data: { ...response, requestId: 'wrong-request' } },
-      { source: iframe.contentWindow, data: { ...response, width: 4097 } },
-      { source: iframe.contentWindow, data: { ...response, extra: true } },
-      { source: iframe.contentWindow, data: { ...response, type: 'unrecognized' } },
+      { source: window, data: response, origin: 'null' },
+      {
+        source: iframe.contentWindow,
+        data: response,
+        origin: 'https://wrong-origin.invalid',
+      },
+      {
+        source: iframe.contentWindow,
+        data: { ...response, channel: 'wrong-channel' },
+        origin: 'null',
+      },
+      {
+        source: iframe.contentWindow,
+        data: { ...response, generation: generation + 1 },
+        origin: 'null',
+      },
+      {
+        source: iframe.contentWindow,
+        data: { ...response, requestId: 'wrong-request' },
+        origin: 'null',
+      },
+      { source: iframe.contentWindow, data: { ...response, width: 4097 }, origin: 'null' },
+      { source: iframe.contentWindow, data: { ...response, extra: true }, origin: 'null' },
+      { source: iframe.contentWindow, data: { ...response, type: 'unrecognized' }, origin: 'null' },
     ];
     for (const invalid of invalidResponses) {
       window.dispatchEvent(
-        new MessageEvent('message', { data: invalid.data, source: invalid.source })
+        new MessageEvent('message', {
+          data: invalid.data,
+          source: invalid.source,
+          origin: invalid.origin,
+        })
       );
     }
     await act(async () => Promise.resolve());
