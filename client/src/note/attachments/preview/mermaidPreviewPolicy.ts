@@ -26,13 +26,45 @@ export function validateMermaidSource(source: string): void {
 }
 
 function hasForbiddenMermaidFeature(source: string): boolean {
+  const statementSource = blankQuotedMermaidText(source);
   return (
     /%%\s*\{/i.test(source) ||
     /^\s*---\s*$/m.test(source) ||
-    /^\s*(?:classDef|style|linkStyle|cssClass)\b/im.test(source) ||
-    /^\s*click\b/im.test(source) ||
+    /^\s*(?:classDef|style|linkStyle|cssClass|click)\b/im.test(source) ||
+    /(?:^|;)\s*(?:classDef|style|linkStyle|cssClass|click)\b/im.test(statementSource) ||
     /(?:https?:\/\/|\/\/[^\s]+|\b(?:javascript|data|file|mailto):|url\s*\()/i.test(source) ||
     /^\s*(?:icon|img)\s*:/im.test(source) ||
     /<\/?\s*[a-z][^>]*>/i.test(source)
   );
+}
+
+function blankQuotedMermaidText(source: string): string {
+  const result = source.split('');
+  let quoteStart = -1;
+
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    if (
+      character === '\n' ||
+      character === '\r' ||
+      character === '\u2028' ||
+      character === '\u2029'
+    ) {
+      quoteStart = -1;
+      continue;
+    }
+    if (character !== '"') continue;
+
+    if (quoteStart < 0) {
+      quoteStart = index;
+      continue;
+    }
+
+    for (let quotedIndex = quoteStart; quotedIndex <= index; quotedIndex += 1) {
+      result[quotedIndex] = ' ';
+    }
+    quoteStart = -1;
+  }
+
+  return result.join('');
 }

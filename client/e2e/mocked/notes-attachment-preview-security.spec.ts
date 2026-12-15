@@ -95,6 +95,54 @@ interface MermaidStartupDiagnostics {
   caughtErrorConstructors: string[];
 }
 
+test('semicolon-restricted Mermaid fails locally while valid semicolon syntax renders', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await installMermaidDimensionProbe(page);
+  await page.goto(integratedHarnessUrl);
+
+  const initialDialog = page.getByRole('dialog', { name: 'preview.md' });
+  await expect(
+    initialDialog.getByTestId('markdown-mermaid-slot-0').locator('[data-state="ready"]')
+  ).toBeVisible({ timeout: 30_000 });
+
+  const diagramRequests: string[] = [];
+  page.on('request', (request) => diagramRequests.push(request.url()));
+
+  await page.evaluate((source) => {
+    const harness = window.__horizonAttachmentPreviewHarness;
+    if (!harness) throw new Error('The integrated preview harness is not ready.');
+    harness.setMermaid(source);
+  }, 'flowchart TD; A --> B; style A fill:#f00;');
+
+  const dialog = page.getByRole('dialog', { name: 'diagram.mmd' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('alert')).toContainText('could not be previewed');
+  await expect(dialog.getByRole('button', { name: 'Download original' })).toBeVisible();
+  await expect(dialog.getByTitle('Mermaid diagram preview')).toHaveCount(0);
+  await expect(dialog.locator('[data-preview-scroll-container] svg')).toHaveCount(0);
+  await expect(
+    dialog.locator('[data-preview-scroll-container] style, [data-preview-scroll-container] [style]')
+  ).toHaveCount(0);
+  expect(diagramRequests).toEqual([]);
+
+  await page.evaluate((source) => {
+    const harness = window.__horizonAttachmentPreviewHarness;
+    if (!harness) throw new Error('The integrated preview harness is not ready.');
+    harness.setMermaid(source);
+  }, 'graph TD; A-->B; B-->C;');
+
+  const frame = dialog.getByTitle('Mermaid diagram preview');
+  const svg = dialog.frameLocator('[title="Mermaid diagram preview"]').locator('svg');
+  await expect(dialog.getByText('Mermaid diagram ready.')).toBeVisible({ timeout: 30_000 });
+  await expect(svg).toContainText('A');
+  await expect(svg).toContainText('B');
+  await expect(svg).toContainText('C');
+  await expectMermaidDiagramVisiblySized(page, frame, svg, 'light');
+  expect(diagramRequests).toEqual([]);
+});
+
 test('opaque Mermaid renders locally and cannot access parent or network', async ({ page }) => {
   test.setTimeout(90_000);
   const consoleErrors: string[] = [];

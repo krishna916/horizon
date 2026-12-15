@@ -166,6 +166,40 @@ describe('Mermaid preview policy', () => {
     expect(() => validateMermaidSource(source)).toThrow();
   });
 
+  it.each([
+    ['inline style', 'flowchart TD; A --> B; style A fill:#f00;'],
+    ['mixed-case style with whitespace', 'flowchart TD ; A-->B ; \t StYlE \t A fill:#f00 ;'],
+    ['click callback', 'flowchart TD; A-->B; click A callback'],
+    ['mixed-case class definition', 'flowchart TD; A-->B; cLaSsDeF x fill:#f00'],
+    ['link styling', 'flowchart TD; A-->B; linkStyle 0 stroke:red'],
+    ['CSS class assignment statement', 'flowchart TD; A-->B; cssClass "A" x'],
+  ])('rejects restricted semicolon-delimited %s statements', (_name, source) => {
+    expect(() => validateMermaidSource(source)).toThrow();
+  });
+
+  it.each([
+    ['a quote preceded by a backslash', `flowchart TD; A["x\\"]; style A fill:#f00`],
+    ['a comment quote before a new line', '%% "\nstyle A fill:#f00'],
+    ['a quote preceded by a backslash before click', `flowchart TD; A["x\\"]; click A cb`],
+    ['an unmatched quote before a same-line directive', 'flowchart TD; A["x; style A fill:#f00'],
+  ])('does not let %s hide a restricted statement', (_name, source) => {
+    expect(() => validateMermaidSource(source)).toThrow();
+  });
+
+  it('accepts and parses valid semicolon-separated graph statements', async () => {
+    await expect(parseAndValidateMermaidSource('graph LR; A-->B; B-->C;')).resolves.toMatchObject({
+      edgeCount: 2,
+    });
+  });
+
+  it.each([
+    ['style', 'flowchart TD; A["x; style y"]-->B;'],
+    ['click', 'flowchart TD; A["click; here"]-->B;'],
+  ])('keeps semicolon-delimited %s text inside quoted labels inert', async (_name, source) => {
+    expect(() => validateMermaidSource(source)).not.toThrow();
+    await expect(parseAndValidateMermaidSource(source)).resolves.toMatchObject({ edgeCount: 1 });
+  });
+
   it.each(relationshipDiagrams)('allows 500 $name and rejects 501', async ({ make }) => {
     const atLimit = await parseAndValidateMermaidSource(make(500));
     expect(atLimit.edgeCount).toBe(500);
