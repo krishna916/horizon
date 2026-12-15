@@ -187,6 +187,36 @@ describe('MarkdownPreview', () => {
     );
   });
 
+  it.each([
+    [
+      'a suffixed heading after repeated base headings',
+      '# Architecture\n\n# Architecture\n\n# Architecture-1',
+      ['user-content-architecture', 'user-content-architecture-1', 'user-content-architecture-1-1'],
+    ],
+    [
+      'repeated base headings after a suffixed heading',
+      '# Architecture-1\n\n# Architecture\n\n# Architecture',
+      ['user-content-architecture-1', 'user-content-architecture', 'user-content-architecture-2'],
+    ],
+  ])('allocates globally unique IDs for %s', (_name, source, expectedIds) => {
+    const { container } = renderMarkdown(source);
+    const headings = Array.from(container.querySelectorAll('h1'));
+
+    expect(headings.map((heading) => heading.id)).toEqual(expectedIds);
+    expect(new Set(headings.map((heading) => heading.id)).size).toBe(headings.length);
+  });
+
+  it('keeps empty-normalized and naturally suffixed slugs globally unique', () => {
+    const { container } = renderMarkdown('# !!!\n\n# ???\n\n# -1');
+    const headings = Array.from(container.querySelectorAll('h1'));
+
+    expect(headings.map((heading) => heading.id)).toEqual([
+      'user-content-',
+      'user-content--1',
+      'user-content--1-1',
+    ]);
+  });
+
   it('assigns the same preview-local heading ID policy across all Markdown heading levels', () => {
     renderMarkdown(
       '## Second Level\n\n' +
@@ -276,6 +306,62 @@ describe('MarkdownPreview', () => {
 
     unmount();
     outsideTarget.remove();
+  });
+
+  it('navigates a colliding slug fragment to its unique heading without changing history', () => {
+    const { container } = render(
+      <div data-testid="preview-scroll-container" data-preview-scroll-container>
+        <MarkdownPreview
+          source={
+            '[jump to the suffixed heading](#architecture-1-1)\n\n' +
+            '# Architecture\n\n# Architecture\n\n# Architecture-1'
+          }
+          theme="light"
+          identity={identity}
+          onFailure={vi.fn()}
+        />
+      </div>
+    );
+    const scrollContainer = screen.getByTestId('preview-scroll-container');
+    const headings = Array.from(container.querySelectorAll<HTMLElement>('h1'));
+    const uniqueHeading = screen.getByRole('heading', { level: 1, name: 'Architecture-1' });
+    const originalHash = window.location.hash;
+    const originalHistoryLength = window.history.length;
+    scrollContainer.scrollTop = 15;
+    vi.spyOn(scrollContainer, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 100,
+      top: 100,
+      right: 500,
+      bottom: 500,
+      left: 0,
+      width: 500,
+      height: 400,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(uniqueHeading, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 350,
+      top: 350,
+      right: 400,
+      bottom: 390,
+      left: 0,
+      width: 400,
+      height: 40,
+      toJSON: () => ({}),
+    });
+
+    const fragmentLink = screen.getByRole('link', { name: 'jump to the suffixed heading' });
+    expect(headings.map((heading) => heading.id)).toEqual([
+      'user-content-architecture',
+      'user-content-architecture-1',
+      'user-content-architecture-1-1',
+    ]);
+    fireEvent.click(fragmentLink);
+
+    expect(scrollContainer.scrollTop).toBe(265);
+    expect(window.location.hash).toBe(originalHash);
+    expect(window.history.length).toBe(originalHistoryLength);
   });
 
   it('resolves an already prefixed fragment inside the preview', () => {

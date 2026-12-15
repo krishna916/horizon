@@ -219,7 +219,8 @@ export function markdownNodeBudgetPlugin(
     const pending: unknown[] = [tree];
     let count = 0;
     let mermaidOrdinal = 0;
-    const headingIds = new Map<string, number>();
+    const emittedHeadingIds = new Set<string>();
+    const nextHeadingSuffix = new Map<string, number>();
 
     while (pending.length > 0) {
       const candidate = pending.pop();
@@ -251,9 +252,7 @@ export function markdownNodeBudgetPlugin(
       }
       if (node.type === 'heading') {
         const baseId = `user-content-${markdownHeadingId(markdownNodeText(node.children))}`;
-        const occurrence = headingIds.get(baseId) ?? 0;
-        const headingId = occurrence === 0 ? baseId : `${baseId}-${occurrence}`;
-        headingIds.set(baseId, occurrence + 1);
+        const headingId = allocateMarkdownHeadingId(baseId, emittedHeadingIds, nextHeadingSuffix);
         const data = node.data ?? {};
         node.data = {
           ...data,
@@ -276,6 +275,29 @@ export function markdownNodeBudgetPlugin(
 
     options.onMermaidCount?.(mermaidOrdinal);
   };
+}
+
+function allocateMarkdownHeadingId(
+  baseId: string,
+  emittedIds: Set<string>,
+  nextSuffixByBaseId: Map<string, number>
+): string {
+  if (!emittedIds.has(baseId)) {
+    emittedIds.add(baseId);
+    nextSuffixByBaseId.set(baseId, 1);
+    return baseId;
+  }
+
+  let suffix = nextSuffixByBaseId.get(baseId) ?? 1;
+  let candidate = `${baseId}-${suffix}`;
+  while (emittedIds.has(candidate)) {
+    suffix += 1;
+    candidate = `${baseId}-${suffix}`;
+  }
+
+  emittedIds.add(candidate);
+  nextSuffixByBaseId.set(baseId, suffix + 1);
+  return candidate;
 }
 
 function hasControlCharacters(value: string): boolean {
