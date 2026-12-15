@@ -13,7 +13,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -30,6 +33,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/notes")
 public class NoteAttachmentController {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(NoteAttachmentController.class);
+    private static final String STORAGE_UNAVAILABLE_MESSAGE =
+            "Attachment storage is temporarily unavailable.";
 
     private final NoteAttachmentService attachmentService;
     private final NoteAttachmentRequestMapper requestMapper;
@@ -96,13 +103,18 @@ public class NoteAttachmentController {
 
     @GetMapping("/{id}/files/{fileId}/download")
     public void download(
-            @PathVariable Long id, @PathVariable String fileId, HttpServletResponse response)
+            @PathVariable("id") String rawNoteId,
+            @PathVariable String fileId,
+            HttpServletResponse response)
             throws IOException {
+        long noteId = parseNoteId(rawNoteId);
+        UUID canonicalFileId = requestMapper.parseCanonicalUuid(fileId, "fileId");
         streamAttachment(
-                attachmentService.openDownload(
-                        id, requestMapper.parseCanonicalUuid(fileId, "fileId")),
+                attachmentService.openDownload(noteId, canonicalFileId),
                 response,
-                DeliveryPurpose.ORIGINAL_DOWNLOAD);
+                DeliveryPurpose.ORIGINAL_DOWNLOAD,
+                noteId,
+                canonicalFileId);
     }
 
     @GetMapping("/{id}/files/{fileId}/preview")
@@ -111,15 +123,17 @@ public class NoteAttachmentController {
             @PathVariable String fileId,
             HttpServletResponse response)
             throws IOException {
+        long noteId = parseNoteId(rawNoteId);
+        UUID canonicalFileId = requestMapper.parseCanonicalUuid(fileId, "fileId");
         streamAttachment(
-                attachmentService.openPreview(
-                        parsePreviewNoteId(rawNoteId),
-                        requestMapper.parseCanonicalUuid(fileId, "fileId")),
+                attachmentService.openPreview(noteId, canonicalFileId),
                 response,
-                DeliveryPurpose.PREVIEW);
+                DeliveryPurpose.PREVIEW,
+                noteId,
+                canonicalFileId);
     }
 
-    private static long parsePreviewNoteId(String rawNoteId) {
+    private static long parseNoteId(String rawNoteId) {
         try {
             return Long.parseLong(rawNoteId);
         } catch (NumberFormatException exception) {
@@ -170,7 +184,11 @@ public class NoteAttachmentController {
     }
 
     private static void streamAttachment(
-            FileContent content, HttpServletResponse response, DeliveryPurpose purpose) {
+            FileContent content,
+            HttpServletResponse response,
+            DeliveryPurpose purpose,
+            Long noteId,
+            UUID fileId) {
         try (content) {
             FileMetadata metadata = content.metadata();
             response.setStatus(HttpServletResponse.SC_OK);
@@ -184,14 +202,93 @@ public class NoteAttachmentController {
                     contentDisposition(metadata, purpose).toString());
             response.setHeader("X-Content-Type-Options", "nosniff");
             response.setHeader(HttpHeaders.CACHE_CONTROL, "private, no-store");
-            copyVerifiedLength(content.stream(), response.getOutputStream(), metadata.sizeBytes());
+            copyVerifiedLength(
+                    content.stream(), responseOutputStream(response), metadata.sizeBytes());
         } catch (IOException transferFailure) {
-            if (!response.isCommitted()) {
-                response.reset();
-                response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            String exceptionType = safeExceptionType(transferFailure);
+            if (transferFailure instanceof ClientDisconnectedIOException) {
+                LOGGER.debug(
+                        "Client disconnected during attachment transfer: noteId={}, fileId={},"
+                                + " exceptionType={}",
+                        noteId,
+                        fileId,
+                        exceptionType);
+                return;
             }
-            // A committed fixed-length response is left short; do not append a second error body.
+            if (!response.isCommitted()) {
+                LOGGER.warn(
+                        "Attachment storage read failed before response commit: noteId={},"
+                                + " fileId={}, exceptionType={}",
+                        noteId,
+                        fileId,
+                        exceptionType);
+                response.reset();
+                throw new FileOperationException(
+                        FileOperationException.Reason.STORAGE_UNAVAILABLE,
+                        STORAGE_UNAVAILABLE_MESSAGE);
+            }
+            LOGGER.warn(
+                    "Attachment storage read failed after response commit: noteId={}, fileId={},"
+                            + " exceptionType={}",
+                    noteId,
+                    fileId,
+                    exceptionType);
+            // Keep the fixed-length response short; do not append a second error body.
         }
+    }
+
+    private static OutputStream responseOutputStream(HttpServletResponse response)
+            throws IOException {
+        try {
+            return response.getOutputStream();
+        } catch (IOException failure) {
+            throw classifyResponseWriteFailure(failure);
+        }
+    }
+
+    private static void writeResponse(OutputStream output, byte[] bytes, int length)
+            throws IOException {
+        try {
+            output.write(bytes, 0, length);
+        } catch (IOException failure) {
+            throw classifyResponseWriteFailure(failure);
+        }
+    }
+
+    private static void writeResponse(OutputStream output, int value) throws IOException {
+        try {
+            output.write(value);
+        } catch (IOException failure) {
+            throw classifyResponseWriteFailure(failure);
+        }
+    }
+
+    private static IOException classifyResponseWriteFailure(IOException failure) {
+        return isClientDisconnect(failure) ? new ClientDisconnectedIOException(failure) : failure;
+    }
+
+    private static boolean isClientDisconnect(IOException failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if ("ClientAbortException".equals(cause.getClass().getSimpleName())) return true;
+            String message = cause.getMessage();
+            if (message == null) continue;
+            String normalized = message.toLowerCase(Locale.ROOT);
+            if (normalized.contains("broken pipe")
+                    || normalized.contains("connection reset")
+                    || normalized.contains("connection aborted")
+                    || normalized.contains("forcibly closed by remote host")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String safeExceptionType(IOException failure) {
+        Throwable typeSource =
+                failure instanceof ClientDisconnectedIOException && failure.getCause() != null
+                        ? failure.getCause()
+                        : failure;
+        return typeSource.getClass().getSimpleName();
     }
 
     private static ContentDisposition contentDisposition(
@@ -235,7 +332,7 @@ public class NoteAttachmentController {
                 buffer[0] = (byte) value;
                 read = 1;
             }
-            output.write(buffer, 0, read);
+            writeResponse(output, buffer, read);
             remaining -= read;
         }
 
@@ -247,7 +344,7 @@ public class NoteAttachmentController {
             if (input.read() != -1) {
                 throw new IOException("File content exceeded its verified length");
             }
-            output.write(last);
+            writeResponse(output, last);
         } else if (input.read() != -1) {
             throw new IOException("File content exceeded its verified length");
         }
@@ -256,5 +353,12 @@ public class NoteAttachmentController {
     private enum DeliveryPurpose {
         ORIGINAL_DOWNLOAD,
         PREVIEW
+    }
+
+    private static final class ClientDisconnectedIOException extends IOException {
+
+        private ClientDisconnectedIOException(IOException cause) {
+            super(cause.getClass().getSimpleName(), cause);
+        }
     }
 }

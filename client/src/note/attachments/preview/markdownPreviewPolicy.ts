@@ -211,7 +211,7 @@ export function markdownNodeBudgetPlugin(
         mermaidOrdinal += 1;
       }
       if (node.type === 'heading') {
-        const baseId = markdownHeadingId(markdownNodeText(node.children));
+        const baseId = `user-content-${markdownHeadingId(markdownNodeText(node.children))}`;
         const occurrence = headingIds.get(baseId) ?? 0;
         const headingId = occurrence === 0 ? baseId : `${baseId}-${occurrence}`;
         headingIds.set(baseId, occurrence + 1);

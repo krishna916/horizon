@@ -5,6 +5,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
@@ -379,8 +381,20 @@ class NoteAttachmentDownloadIntegrationTest {
                 mockMvc.perform(
                                 get("/api/v1/notes/{id}/files/{fileId}/download", noteId, fileId)
                                         .cookie(ownerCookie))
+                        .andExpect(status().isServiceUnavailable())
+                        .andExpect(
+                                content()
+                                        .contentTypeCompatibleWith(
+                                                MediaType.APPLICATION_PROBLEM_JSON))
+                        .andExpect(jsonPath("$.title").value("Attachment Request Failed"))
+                        .andExpect(
+                                jsonPath("$.detail")
+                                        .value("Attachment storage is temporarily unavailable."))
+                        .andExpect(jsonPath("$.status").value(503))
+                        .andExpect(jsonPath("$.code").doesNotExist())
                         .andReturn();
-        assertThat(result.getResponse().getStatus()).isEqualTo(500);
+        assertThat(result.getResponse().getContentAsString())
+                .doesNotContain("simulated read failure");
         assertThat(closeCount).hasValue(1);
     }
 

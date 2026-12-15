@@ -493,9 +493,14 @@ class NoteAttachmentPreviewIntegrationTest {
 
         MvcResult result = preview(noteId, fileId, ownerCookie).andReturn();
 
-        assertThat(result.getResponse().getStatus()).isEqualTo(500);
+        assertThat(result.getResponse().getStatus()).isEqualTo(503);
         assertThat(result.getResponse().getContentAsString())
                 .doesNotContain("provider stream secret");
+        assertThat(result.getResponse().getContentAsString())
+                .contains(
+                        "Attachment Request Failed",
+                        "Attachment storage is temporarily unavailable.");
+        assertThat(result.getResponse().getHeader("Content-Disposition")).isNull();
         assertThat(closeCount).hasValue(1);
     }
 

@@ -191,6 +191,13 @@ describe('attachment preview error classification', () => {
     expect(unavailable.message).not.toContain('secret');
   });
 
+  it.each([500, 502, 504, 599])('makes HTTP %i server errors retryable', async (status) => {
+    const failure = await classifyPreviewError(axiosFailure(status, new Blob(['server detail'])));
+
+    expect(failure).toMatchObject({ kind: 'temporary', retryable: true });
+    expect(failure.message).not.toContain('server detail');
+  });
+
   it('classifies 401 as generic and non-retryable for the shared session handler to own', async () => {
     const failure = await classifyPreviewError(axiosFailure(401, new Blob(['session details'])));
     expect(failure).toMatchObject({ kind: 'unavailable', retryable: false });

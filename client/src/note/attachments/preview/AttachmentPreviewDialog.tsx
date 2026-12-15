@@ -1,4 +1,4 @@
-import { lazy, Suspense, useId, useState } from 'react';
+import { lazy, Suspense, useId, useState, useSyncExternalStore } from 'react';
 import { Download, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useNoteModal } from '../../useNoteModal';
@@ -27,6 +27,7 @@ export interface AttachmentPreviewDialogProps {
   readonly onClose: () => void;
   readonly onRetry: () => void;
   readonly downloading: boolean;
+  readonly downloadDisabled?: boolean;
   readonly downloadError: string | null;
   readonly onDownload: () => void;
   readonly onRestoreFallbackFocus: () => void;
@@ -39,6 +40,7 @@ export function AttachmentPreviewDialog({
   onClose,
   onRetry,
   downloading,
+  downloadDisabled = false,
   downloadError,
   onDownload,
   onRestoreFallbackFocus,
@@ -46,6 +48,7 @@ export function AttachmentPreviewDialog({
   const titleId = useId();
   const metadataId = useId();
   const [rendererFailure, setRendererFailure] = useState<RendererFailure | null>(null);
+  const resolvedTheme = useResolvedTheme();
   const dialogRef = useNoteModal(open, onClose, onRestoreFallbackFocus);
   const payloadKey = state.status === 'ready' ? getPayloadKey(state.identity, state.payload) : null;
   const currentRendererFailure =
@@ -124,7 +127,13 @@ export function AttachmentPreviewDialog({
 
         {state.status === 'ready' &&
           !displayedFailure &&
-          renderPayload(state.payload, attachment, state.identity, reportRendererFailure)}
+          renderPayload(
+            state.payload,
+            attachment,
+            state.identity,
+            reportRendererFailure,
+            resolvedTheme
+          )}
 
         {state.status === 'idle' && <div className="min-h-64" aria-hidden="true" />}
       </div>
@@ -141,7 +150,7 @@ export function AttachmentPreviewDialog({
         ) : (
           <span aria-hidden="true" />
         )}
-        <Button type="button" disabled={downloading} onClick={onDownload}>
+        <Button type="button" disabled={downloading || downloadDisabled} onClick={onDownload}>
           <Download aria-hidden="true" />
           Download original
         </Button>
@@ -189,7 +198,8 @@ function renderPayload(
   payload: PreviewPayload,
   attachment: Attachment,
   identity: Extract<PreviewState, { status: 'ready' }>['identity'],
-  onFailure: (failure: PreviewFailure) => void
+  onFailure: (failure: PreviewFailure) => void,
+  theme: 'light' | 'dark'
 ) {
   switch (payload.kind) {
     case 'image':
@@ -213,7 +223,7 @@ function renderPayload(
         <Suspense fallback={<PreviewLoading label="Markdown" />}>
           <LazyMarkdownPreview
             source={payload.source}
-            theme={getResolvedTheme()}
+            theme={theme}
             identity={identity}
             onFailure={onFailure}
           />
@@ -224,7 +234,7 @@ function renderPayload(
         <Suspense fallback={<PreviewLoading label="Mermaid" />}>
           <LazyMermaidPreview
             source={payload.source}
-            theme={getResolvedTheme()}
+            theme={theme}
             identity={identity}
             renderEnabled
             onSettled={() => undefined}
@@ -248,6 +258,20 @@ function PreviewLoading({ label }: { readonly label: string }) {
 
 function getResolvedTheme(): 'light' | 'dark' {
   return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+}
+
+function subscribeToResolvedTheme(onStoreChange: () => void): () => void {
+  if (typeof document === 'undefined') return () => {};
+  const observer = new MutationObserver(onStoreChange);
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class'],
+  });
+  return () => observer.disconnect();
+}
+
+function useResolvedTheme(): 'light' | 'dark' {
+  return useSyncExternalStore(subscribeToResolvedTheme, getResolvedTheme, () => 'light');
 }
 
 function getPayloadKey(

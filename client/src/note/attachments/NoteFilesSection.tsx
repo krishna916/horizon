@@ -604,6 +604,7 @@ export function NoteFilesSection({
           }}
           onRetry={previewRequest.retry}
           downloading={downloadedFileId === selectedAttachment.fileId}
+          downloadDisabled={downloadedFileId !== null || !sessionVerified}
           downloadError={
             currentDownloadError?.fileId === selectedAttachment.fileId
               ? currentDownloadError.message

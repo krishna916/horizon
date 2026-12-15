@@ -211,8 +211,11 @@ function MarkdownDocument({
               const scrollContainer = preview?.closest<HTMLElement>(
                 '[data-preview-scroll-container]'
               );
+              const targetId = link.id.startsWith('user-content-')
+                ? link.id
+                : `user-content-${link.id}`;
               const target = Array.from(preview?.querySelectorAll<HTMLElement>('[id]') ?? []).find(
-                (element) => element.id === link.id
+                (element) => element.id === targetId
               );
               if (scrollContainer && target) {
                 scrollContainer.scrollTop +=

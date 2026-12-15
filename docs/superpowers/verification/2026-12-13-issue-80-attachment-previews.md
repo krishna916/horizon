@@ -617,3 +617,20 @@ The approved plan was reviewed end-to-end. Its checklist text remains unchanged;
 **Review finding — low, non-blocking:** `git diff --check master` reports one trailing blank line at `docs/superpowers/specs/2026-12-13-issue-80-attachment-previews-design.md:334`. This is whitespace in the approved design artifact; it has no runtime effect and was left unchanged in this evidence-only review.
 
 **Task 15 review complete.** The full verification is recorded without representing the one failing memory-limited mocked run as a clean pass. No code change is indicated by this review; the only outstanding action is the separately governed Task 16 PR/publication handoff.
+
+## Independent review fixes (R1–R6) — 2026-12-15
+
+Applied the six owner-approved PR #127 review fixes with a failing test before each implementation change:
+
+| Finding | Change and regression evidence |
+|---|---|
+| R1 — Markdown heading DOM clobbering | Prefix generated preview heading IDs with `user-content-`; resolve both bare and already-prefixed fragments within the preview without changing history/hash. `MarkdownPreview.test.tsx` covers punctuation, duplicate slugs, preview scope and both link forms. RED showed bare IDs; GREEN passed. |
+| R2 — retryable server errors | Classify all HTTP 500–599 preview responses as temporary/retryable; preserve existing 401/404/422 handling. `attachmentPreviewPolicy.test.ts` covers 500, 502, 504 and 599. RED returned invalid-content; GREEN passed. |
+| R3 — attachment stream errors | Log sanitized WARN details for storage failures, return the existing storage-unavailable 503 Problem Details before response commit, keep committed failures truncated without a second body, and treat client disconnects as DEBUG/no-body. `NoteAttachmentControllerStreamingTest` covers all three paths; the existing preview integration assertion now expects the same 503 contract. Standalone tests passed; the Testcontainers integration assertion remains for the owner run. |
+| R4 — modal single-flight download | Disable “Download original” while any attachment download is in flight while keeping per-file progress text specific to the selected attachment. `NoteFilesSection.test.tsx` covers downloading A while previewing B. RED showed the button enabled; GREEN passed. |
+| R5 — live resolved theme | Subscribe to the root theme class so an open preview reacts to light/dark changes, including resolved system-theme changes. `AttachmentPreviewDialog.test.tsx` covers Markdown and Mermaid rerendering. RED stayed light; GREEN passed. |
+| R6 — decimal Note IDs | Parse the Note ID as a decimal string through one shared helper for `/preview` and `/download`, returning identical validation Problem Details for malformed IDs. `NoteAttachmentControllerNoteIdTest` covers `0x10`, `abc`, `10` and decimal `010` (accepted per the approved `Long.parseLong` semantics). RED showed the endpoints diverged; GREEN passed. |
+
+### Offline verification for R1–R6
+
+The affected frontend tests passed together: 4 files / 119 tests. The full client Vitest suite passed: 108 files / 1,218 tests. `npm run typecheck`, `npm run lint` (four existing Fast Refresh warnings, no errors), and `npm run format:check` passed. Server standalone tests passed: `NoteAttachmentControllerStreamingTest` and `NoteAttachmentControllerNoteIdTest`, 6 tests total. `spotless:check` passed after applying formatting to the four affected Java files. No hosted CI, Testcontainers integration suite, or browser E2E result is claimed here; those results are **TBD pending the owner run**.

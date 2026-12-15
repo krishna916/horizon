@@ -464,6 +464,47 @@ describe('NoteFilesSection', () => {
     await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:verified-download'));
   });
 
+  it('disables the modal download while another attachment download is in flight', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    const otherAttachment = {
+      ...attachment,
+      fileId: 'file-2',
+      originalFilename: 'agenda.pdf',
+    };
+    const preview = vi
+      .spyOn(noteAttachmentApi, 'preview')
+      .mockResolvedValue(blobResponse(blobOfSize(otherAttachment.sizeBytes)));
+    let resolveDownload!: (response: never) => void;
+    const pendingDownload = new Promise<never>((resolve) => {
+      resolveDownload = resolve;
+    });
+    const download = vi.spyOn(noteAttachmentApi, 'download').mockReturnValue(pendingDownload);
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: vi.fn(() => 'blob:verified-download'),
+      revokeObjectURL: vi.fn(),
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    renderFiles({ files: [attachment, otherAttachment] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: 'Preview agenda.pdf' }));
+    await screen.findByRole('dialog', { name: otherAttachment.originalFilename });
+    await waitFor(() => expect(preview).toHaveBeenCalledOnce());
+
+    const modalDownload = screen.getByRole('button', { name: 'Download original' });
+    expect(modalDownload).toBeDisabled();
+    expect(screen.queryByText(/preparing original download/i)).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveDownload(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
+      await pendingDownload;
+    });
+
+    expect(modalDownload).toBeEnabled();
+  });
+
   it('keeps a verified preview visible after a download failure and retries the original', async () => {
     const { noteAttachmentApi } = await import('./attachmentApi');
     const preview = vi

@@ -160,7 +160,10 @@ export async function classifyPreviewError(error: unknown): Promise<PreviewFailu
 
   const status = error.response?.status;
   if (status === 401 || status === 404) return previewFailures.unavailable;
-  if (status === 503 || (status === undefined && error.response === undefined))
+  if (
+    (status !== undefined && status >= 500 && status <= 599) ||
+    (status === undefined && error.response === undefined)
+  )
     return previewFailures.temporary;
   if (status === 422) {
     const code = await readPreviewProblemCode(error.response?.data, error.response?.headers);

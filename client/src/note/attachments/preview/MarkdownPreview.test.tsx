@@ -149,16 +149,16 @@ describe('MarkdownPreview', () => {
     );
 
     const duplicateFaqHeadings = screen.getAllByRole('heading', { level: 1, name: 'FAQ & Tips' });
-    expect(duplicateFaqHeadings[0]).toHaveAttribute('id', 'faq--tips');
-    expect(duplicateFaqHeadings[1]).toHaveAttribute('id', 'faq--tips-1');
-    expect(duplicateFaqHeadings[2]).toHaveAttribute('id', 'faq--tips-2');
+    expect(duplicateFaqHeadings[0]).toHaveAttribute('id', 'user-content-faq--tips');
+    expect(duplicateFaqHeadings[1]).toHaveAttribute('id', 'user-content-faq--tips-1');
+    expect(duplicateFaqHeadings[2]).toHaveAttribute('id', 'user-content-faq--tips-2');
     expect(screen.getByRole('heading', { level: 1, name: 'C++ / JSON?' })).toHaveAttribute(
       'id',
-      'c--json'
+      'user-content-c--json'
     );
     expect(screen.getByRole('heading', { level: 1, name: 'Résumé: 東京_2026!' })).toHaveAttribute(
       'id',
-      'résumé-東京_2026'
+      'user-content-résumé-東京_2026'
     );
   });
 
@@ -173,29 +173,29 @@ describe('MarkdownPreview', () => {
 
     expect(screen.getByRole('heading', { level: 2, name: 'Second Level' })).toHaveAttribute(
       'id',
-      'second-level'
+      'user-content-second-level'
     );
     expect(screen.getByRole('heading', { level: 3, name: 'Third Level' })).toHaveAttribute(
       'id',
-      'third-level'
+      'user-content-third-level'
     );
     expect(screen.getByRole('heading', { level: 4, name: 'Fourth Level' })).toHaveAttribute(
       'id',
-      'fourth-level'
+      'user-content-fourth-level'
     );
     expect(screen.getByRole('heading', { level: 5, name: 'Fifth Level' })).toHaveAttribute(
       'id',
-      'fifth-level'
+      'user-content-fifth-level'
     );
     expect(screen.getByRole('heading', { level: 6, name: 'Sixth Level' })).toHaveAttribute(
       'id',
-      'sixth-level'
+      'user-content-sixth-level'
     );
   });
 
   it('resolves fragments only inside the preview and scrolls its modal body without changing history', () => {
     const outsideTarget = document.createElement('div');
-    outsideTarget.id = 'faq--tips';
+    outsideTarget.id = 'user-content-faq--tips';
     outsideTarget.scrollTop = 17;
     document.body.append(outsideTarget);
     const onFailure = vi.fn();
@@ -212,7 +212,7 @@ describe('MarkdownPreview', () => {
 
     const scrollContainer = screen.getByTestId('preview-scroll-container');
     const heading = container.querySelector<HTMLElement>('h1');
-    expect(heading).toHaveAttribute('id', 'faq--tips');
+    expect(heading).toHaveAttribute('id', 'user-content-faq--tips');
     const originalHash = window.location.hash;
     const originalHistoryLength = window.history.length;
     scrollContainer.scrollTop = 10;
@@ -251,6 +251,27 @@ describe('MarkdownPreview', () => {
 
     unmount();
     outsideTarget.remove();
+  });
+
+  it('resolves an already prefixed fragment inside the preview', () => {
+    const { container } = render(
+      <div data-testid="preview-scroll-container" data-preview-scroll-container>
+        <MarkdownPreview
+          source={'[jump to intro](#user-content-intro)\n\n# Intro'}
+          theme="light"
+          identity={identity}
+          onFailure={vi.fn()}
+        />
+      </div>
+    );
+
+    const heading = container.querySelector<HTMLElement>('h1');
+    const fragmentLink = screen.getByRole('link', { name: 'jump to intro' });
+
+    expect(heading).toHaveAttribute('id', 'user-content-intro');
+    expect(fragmentLink).toHaveAttribute('href', '#user-content-intro');
+    fireEvent.click(fragmentLink);
+    expect(window.location.hash).not.toBe('#user-content-intro');
   });
 
   it.each([

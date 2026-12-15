@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Attachment } from '../../types';
@@ -390,6 +390,71 @@ describe('AttachmentPreviewDialog', () => {
     expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Download original' })).toBeInTheDocument();
     expect(screen.queryByText(/mermaid preview will be available soon/i)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      label: 'Markdown',
+      format: 'MD' as const,
+      payload: { kind: 'markdown' as const, source: '# Theme follows the application' },
+    },
+    {
+      label: 'Mermaid',
+      format: 'MERMAID' as const,
+      payload: { kind: 'mermaid' as const, source: 'flowchart TD\n  A --> B' },
+    },
+  ])('$label preview follows resolved theme changes while open', async ({ format, payload }) => {
+    const previouslyDark = document.documentElement.classList.contains('dark');
+    document.documentElement.classList.remove('dark');
+    const { unmount } = renderDialog({
+      attachment: { ...attachment, format },
+      state: { status: 'ready', identity, payload },
+    });
+
+    try {
+      if (payload.kind === 'markdown') {
+        await waitFor(() =>
+          expect(document.querySelector('[data-markdown-preview]')).toHaveAttribute(
+            'data-preview-theme',
+            'light'
+          )
+        );
+
+        act(() => document.documentElement.classList.add('dark'));
+
+        await waitFor(() =>
+          expect(document.querySelector('[data-markdown-preview]')).toHaveAttribute(
+            'data-preview-theme',
+            'dark'
+          )
+        );
+      } else {
+        await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledTimes(1));
+        const firstSandbox = sandboxMocks.create.mock.results[0]?.value as {
+          render: ReturnType<typeof vi.fn>;
+        };
+        expect(firstSandbox.render).toHaveBeenCalledWith(
+          payload.source,
+          'light',
+          expect.any(String)
+        );
+
+        act(() => document.documentElement.classList.add('dark'));
+
+        await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledTimes(2));
+        const secondSandbox = sandboxMocks.create.mock.results[1]?.value as {
+          render: ReturnType<typeof vi.fn>;
+        };
+        expect(secondSandbox.render).toHaveBeenCalledWith(
+          payload.source,
+          'dark',
+          expect.any(String)
+        );
+      }
+    } finally {
+      unmount();
+      document.documentElement.classList.toggle('dark', previouslyDark);
+    }
   });
 
   it('clears renderer errors when the verified preview identity or URL changes', () => {
