@@ -16,8 +16,10 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
   let index = 0;
   let quoteDepth = 0;
   let indentation = 0;
+  let compactListDepth = 0;
   let atContainerPrefix = true;
   let listMarkerAllowed = true;
+  let thematicBreakChecked = false;
 
   while (index < source.length) {
     const character = source[index];
@@ -27,8 +29,10 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
       index += 1;
       quoteDepth = 0;
       indentation = 0;
+      compactListDepth = 0;
       atContainerPrefix = true;
       listMarkerAllowed = true;
+      thematicBreakChecked = false;
       continue;
     }
 
@@ -49,18 +53,29 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
       if (source[index] === ' ' || source[index] === '\t') index += 1;
       indentation = 0;
       listMarkerAllowed = true;
+      thematicBreakChecked = false;
       if (quoteDepth + activeLists.length > MAX_MARKDOWN_NESTING_DEPTH) return true;
       continue;
+    }
+
+    if (!thematicBreakChecked && (character === '-' || character === '*' || character === '_')) {
+      thematicBreakChecked = true;
+      const thematicBreakEnd = markdownThematicBreakLineEnd(source, index);
+      if (thematicBreakEnd !== null) {
+        index = thematicBreakEnd;
+        continue;
+      }
     }
 
     if (listMarkerAllowed) {
       const markerEnd = markdownListMarkerEnd(source, index);
       if (markerEnd !== null) {
-        recordMarkdownListMarker(activeLists, quoteDepth, indentation);
+        recordMarkdownListMarker(activeLists, quoteDepth, indentation + compactListDepth);
+        compactListDepth += 1;
         index = markerEnd;
         if (source[index] === ' ' || source[index] === '\t') index += 1;
         indentation = 0;
-        listMarkerAllowed = false;
+        listMarkerAllowed = true;
         if (quoteDepth + activeLists.length > MAX_MARKDOWN_NESTING_DEPTH) return true;
         continue;
       }
@@ -71,6 +86,30 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
   }
 
   return false;
+}
+
+function markdownThematicBreakLineEnd(source: string, start: number): number | null {
+  const marker = source[start];
+  if (marker !== '-' && marker !== '*' && marker !== '_') return null;
+
+  let index = start;
+  let markerCount = 0;
+  while (index < source.length) {
+    const character = source[index];
+    if (character === marker) {
+      markerCount += 1;
+      index += 1;
+      continue;
+    }
+    if (character === ' ' || character === '\t') {
+      index += 1;
+      continue;
+    }
+    if (character === '\r' || character === '\n') return markerCount >= 3 ? index : null;
+    return null;
+  }
+
+  return markerCount >= 3 ? index : null;
 }
 
 function markdownListMarkerEnd(source: string, start: number): number | null {

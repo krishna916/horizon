@@ -45,6 +45,18 @@ function makeMixedSource(depth: number) {
   ).join('\n');
 }
 
+function makeCompactBulletSource(depth: number) {
+  return `${'- '.repeat(depth)}nested text`;
+}
+
+function makeCompactOrderedSource(depth: number) {
+  return `${'1. '.repeat(depth)}nested text`;
+}
+
+function makeCompactMixedSource(depth: number) {
+  return `${Array.from({ length: depth }, (_, index) => (index % 2 === 0 ? '> ' : '- ')).join('')}nested text`;
+}
+
 describe('markdownPreviewPolicy', () => {
   it('uses the approved 20,000 syntax-node budget', () => {
     expect(MAX_MARKDOWN_NODES).toBe(20_000);
@@ -59,6 +71,9 @@ describe('markdownPreviewPolicy', () => {
     ['bullet lists', makeBulletListSource],
     ['ordered lists', makeOrderedListSource],
     ['mixed blockquotes and lists', makeMixedSource],
+    ['compact bullet lists', makeCompactBulletSource],
+    ['compact ordered lists', makeCompactOrderedSource],
+    ['compact mixed list and quote containers', makeCompactMixedSource],
   ])('accepts exactly 256 levels of %s nesting', (_name, makeSource) => {
     expect(isMarkdownNestingDepthExceeded(makeSource(MAX_MARKDOWN_NESTING_DEPTH))).toBe(false);
   });
@@ -68,6 +83,9 @@ describe('markdownPreviewPolicy', () => {
     ['bullet lists', makeBulletListSource],
     ['ordered lists', makeOrderedListSource],
     ['mixed blockquotes and lists', makeMixedSource],
+    ['compact bullet lists', makeCompactBulletSource],
+    ['compact ordered lists', makeCompactOrderedSource],
+    ['compact mixed list and quote containers', makeCompactMixedSource],
   ])('rejects 257 levels of %s nesting', (_name, makeSource) => {
     expect(isMarkdownNestingDepthExceeded(makeSource(MAX_MARKDOWN_NESTING_DEPTH + 1))).toBe(true);
   });
@@ -76,6 +94,26 @@ describe('markdownPreviewPolicy', () => {
     expect(
       isMarkdownNestingDepthExceeded('# Notes\n\n> quoted text\n\n- first\n  - nested\n- second')
     ).toBe(false);
+  });
+
+  it('does not mistake normal text, thematic breaks, or emphasis for compact nesting', () => {
+    expect(
+      isMarkdownNestingDepthExceeded('A hyphen - inside normal text.\n\n- - -\n\n* * *\n\n*a*')
+    ).toBe(false);
+  });
+
+  it('does not treat a long CommonMark thematic break as nested lists', () => {
+    const thematicBreak = '- '.repeat(MAX_MARKDOWN_NESTING_DEPTH + 1).trimEnd();
+
+    expect(isMarkdownNestingDepthExceeded(thematicBreak)).toBe(false);
+  });
+
+  it('does not count a same-line thematic break nested inside compact quote and list containers', () => {
+    const mixedPrefix = Array.from({ length: MAX_MARKDOWN_NESTING_DEPTH - 1 }, (_, index) =>
+      index % 2 === 0 ? '> ' : '- '
+    ).join('');
+
+    expect(isMarkdownNestingDepthExceeded(`${mixedPrefix}- - -`)).toBe(false);
   });
 
   it('accepts a syntax tree at exactly the inclusive node budget', () => {

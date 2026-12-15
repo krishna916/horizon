@@ -113,6 +113,31 @@ describe('MarkdownPreview', () => {
     expect(screen.getByRole('checkbox')).not.toHaveAttribute('contenteditable');
   });
 
+  it('parses and renders ordinary list, text, thematic-break, and emphasis Markdown', () => {
+    const { container, onFailure } = renderMarkdown(
+      [
+        '- item',
+        '',
+        '1. step',
+        '',
+        'A hyphen - inside normal text.',
+        '',
+        '- - -',
+        '',
+        '* * *',
+        '',
+        '*a*',
+      ].join('\n')
+    );
+
+    expect(screen.getByText('item')).toBeInTheDocument();
+    expect(screen.getByText('step')).toBeInTheDocument();
+    expect(screen.getByText('A hyphen - inside normal text.')).toBeInTheDocument();
+    expect(container.querySelectorAll('hr')).toHaveLength(2);
+    expect(container.querySelector('em')).toHaveTextContent('a');
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+
   it('drops raw HTML elements and their active attributes instead of mounting them', () => {
     renderMarkdown(
       '<script>window.__markdownAttack = true</script>\n\n' +
