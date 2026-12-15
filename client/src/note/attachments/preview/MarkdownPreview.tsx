@@ -3,11 +3,11 @@ import {
   Component,
   Suspense,
   isValidElement,
-  lazy,
   useCallback,
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
@@ -16,17 +16,16 @@ import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { previewFailures } from './attachmentPreviewPolicy';
 import type { PreviewFailure } from './attachmentPreviewPolicy';
+import { MermaidPreviewStatusRegion } from './MermaidPreviewStatus';
+import { PreviewRendererErrorBoundary } from './PreviewRendererErrorBoundary';
 import {
   isMarkdownNestingDepthExceeded,
   markdownNodeBudgetPlugin,
   safeMarkdownLink,
 } from './markdownPreviewPolicy';
 import { MAX_EMBEDDED_DIAGRAMS } from './mermaidPreviewPolicy';
+import { getMermaidPreviewLazy, resetMermaidPreviewLazy } from './previewRendererImports';
 import type { PreviewIdentity } from './useAttachmentPreview';
-
-const LazyMermaidPreview = lazy(() =>
-  import('./MermaidPreview').then(({ MermaidPreview }) => ({ default: MermaidPreview }))
-);
 
 export interface MarkdownPreviewProps {
   readonly source: string;
@@ -338,6 +337,7 @@ function MarkdownDocument({
 
 interface MermaidQueueSnapshot {
   readonly renderEnabled: boolean;
+  readonly rendererStarted: boolean;
   readonly attempt: number;
 }
 
@@ -346,7 +346,11 @@ interface MermaidQueueJob {
   readonly attempt: number;
 }
 
-const idleMermaidQueueSnapshot: MermaidQueueSnapshot = { renderEnabled: false, attempt: 0 };
+const idleMermaidQueueSnapshot: MermaidQueueSnapshot = {
+  renderEnabled: false,
+  rendererStarted: false,
+  attempt: 0,
+};
 
 /** A queue instance belongs to one mounted Markdown document and is never shared globally. */
 class EmbeddedMermaidQueue {
@@ -389,7 +393,11 @@ class EmbeddedMermaidQueue {
         const interrupted = this.active;
         this.active = null;
         this.pending.unshift(interrupted);
-        this.publish(ordinal, { renderEnabled: false, attempt: interrupted.attempt });
+        this.publish(ordinal, {
+          renderEnabled: false,
+          rendererStarted: false,
+          attempt: interrupted.attempt,
+        });
       }
     };
   };
@@ -397,7 +405,7 @@ class EmbeddedMermaidQueue {
   readonly settle = (ordinal: number, attempt: number) => {
     if (this.active?.ordinal !== ordinal || this.active.attempt !== attempt) return;
     this.active = null;
-    this.publish(ordinal, { renderEnabled: false, attempt });
+    this.publish(ordinal, { renderEnabled: false, rendererStarted: true, attempt });
     this.pump();
   };
 
@@ -406,7 +414,7 @@ class EmbeddedMermaidQueue {
     const attempt = this.snapshot(ordinal).attempt + 1;
     const job = { ordinal, attempt };
     this.pending.push(job);
-    this.publish(ordinal, { renderEnabled: false, attempt });
+    this.publish(ordinal, { renderEnabled: false, rendererStarted: false, attempt });
     this.pump();
   };
 
@@ -416,12 +424,20 @@ class EmbeddedMermaidQueue {
     if (!next || !this.registered.has(next.ordinal)) return;
     this.pending.shift();
     this.active = next;
-    this.publish(next.ordinal, { renderEnabled: true, attempt: next.attempt });
+    this.publish(next.ordinal, {
+      renderEnabled: true,
+      rendererStarted: true,
+      attempt: next.attempt,
+    });
   }
 
   private publish(ordinal: number, snapshot: MermaidQueueSnapshot) {
     const current = this.snapshots.get(ordinal);
-    if (current?.attempt === snapshot.attempt && current.renderEnabled === snapshot.renderEnabled) {
+    if (
+      current?.attempt === snapshot.attempt &&
+      current.renderEnabled === snapshot.renderEnabled &&
+      current.rendererStarted === snapshot.rendererStarted
+    ) {
       return;
     }
     this.snapshots.set(ordinal, snapshot);
@@ -475,6 +491,51 @@ function EmbeddedMermaidSlot({
       data-mermaid-ordinal={ordinal}
       className="space-y-2 rounded-md border border-border p-3"
     >
+      {snapshot.rendererStarted ? (
+        <EmbeddedMermaidAttempt
+          key={snapshot.attempt}
+          ordinal={ordinal}
+          source={source}
+          theme={theme}
+          identity={identity}
+          renderEnabled={snapshot.renderEnabled}
+          attempt={snapshot.attempt}
+          queue={queue}
+        />
+      ) : (
+        <MermaidPreviewStatusRegion status="waiting" message="Waiting to render diagram." />
+      )}
+    </section>
+  );
+}
+
+function EmbeddedMermaidAttempt({
+  ordinal,
+  source,
+  theme,
+  identity,
+  renderEnabled,
+  attempt,
+  queue,
+}: {
+  readonly ordinal: number;
+  readonly source: string;
+  readonly theme: 'light' | 'dark';
+  readonly identity: PreviewIdentity;
+  readonly renderEnabled: boolean;
+  readonly attempt: number;
+  readonly queue: EmbeddedMermaidQueue;
+}) {
+  const [LazyMermaidPreview] = useState(getMermaidPreviewLazy);
+
+  return (
+    <PreviewRendererErrorBoundary
+      onError={() => {
+        resetMermaidPreviewLazy(LazyMermaidPreview);
+        queue.settle(ordinal, attempt);
+      }}
+      fallback={<EmbeddedMermaidImportFailure onRetry={() => queue.retry(ordinal)} />}
+    >
       <Suspense
         fallback={<p className="text-sm text-muted-foreground">Loading diagram preview…</p>}
       >
@@ -482,13 +543,23 @@ function EmbeddedMermaidSlot({
           source={source}
           theme={theme}
           identity={identity}
-          renderEnabled={snapshot.renderEnabled}
-          retryToken={snapshot.attempt}
+          renderEnabled={renderEnabled}
+          retryToken={attempt}
           onRetryQueued={() => queue.retry(ordinal)}
-          onSettled={() => queue.settle(ordinal, snapshot.attempt)}
+          onSettled={() => queue.settle(ordinal, attempt)}
         />
       </Suspense>
-    </section>
+    </PreviewRendererErrorBoundary>
+  );
+}
+
+function EmbeddedMermaidImportFailure({ onRetry }: { readonly onRetry: () => void }) {
+  return (
+    <MermaidPreviewStatusRegion
+      status="failed"
+      message={previewFailures.temporary.message}
+      onRetry={onRetry}
+    />
   );
 }
 

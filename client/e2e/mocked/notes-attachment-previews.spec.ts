@@ -160,7 +160,9 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ items: [markdownAttachment, officeAttachment] }),
+        body: JSON.stringify({
+          items: [{ ...markdownAttachment, sizeBytes: previewSource.byteLength }, officeAttachment],
+        }),
       });
       return;
     }
@@ -251,7 +253,7 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
         });
         return;
       }
-      const bytes = requestedFileId === officeFileId ? Buffer.from('DOCX') : markdownBytes;
+      const bytes = requestedFileId === officeFileId ? Buffer.from('DOCX') : previewSource;
       const filename = requestedFileId === officeFileId ? officeFilename : markdownFilename;
       const contentType =
         requestedFileId === officeFileId
@@ -590,6 +592,155 @@ test(
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect(trigger).toBeFocused();
+  }
+);
+
+test(
+  'dialog contains a rejected Markdown renderer chunk without disturbing the editor',
+  { tag: ['@AC-80.3', '@AC-80.11'] },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    const api = await installMockAttachmentApi(page);
+    let markdownChunkRequests = 0;
+    await page.route('**/src/note/attachments/preview/MarkdownPreview.tsx*', async (route) => {
+      markdownChunkRequests += 1;
+      if (markdownChunkRequests === 1) {
+        await route.abort();
+        return;
+      }
+      await route.continue();
+    });
+
+    await openMockEditor(page);
+    const editor = page.locator('.tiptap[contenteditable="true"]');
+    const editorTextBefore = await editor.innerText();
+    const trigger = page.getByRole('button', { name: `Preview ${markdownFilename}`, exact: true });
+    await trigger.click();
+
+    const dialog = page.getByRole('dialog', { name: markdownFilename, exact: true });
+    await expect(dialog.getByRole('status')).toContainText(
+      'Preview is temporarily unavailable. Try again.'
+    );
+    await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+    const downloadButton = dialog.getByRole('button', { name: 'Download original' });
+    await expect(downloadButton).toBeEnabled();
+    expect(markdownChunkRequests).toBe(1);
+    expect(await editor.innerText()).toBe(editorTextBefore);
+    expect(api.noteWrites).toEqual([]);
+
+    const downloadStarted = page.waitForEvent('download');
+    await downloadButton.click();
+    expect((await downloadStarted).suggestedFilename()).toBe(markdownFilename);
+    await expect(dialog.getByRole('status')).toContainText(
+      'Preview is temporarily unavailable. Try again.'
+    );
+
+    await dialog.getByRole('button', { name: 'Retry preview' }).click();
+    await expect(dialog.getByRole('status')).toContainText(
+      'Preview is temporarily unavailable. Try again.'
+    );
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+    await expect(downloadButton).toBeEnabled();
+    expect(await editor.innerText()).toBe(editorTextBefore);
+    expect(api.noteWrites).toEqual([]);
+
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    expect(await editor.innerText()).toBe(editorTextBefore);
+  }
+);
+
+test(
+  'embedded Mermaid renderer chunk failures stay local and release the queue after retry',
+  { tag: ['@AC-80.3', '@AC-80.11'] },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    const api = await installMockAttachmentApi(page);
+    api.setPreviewSource(
+      [
+        '# Renderer import recovery',
+        '',
+        'Markdown before the diagram remains visible.',
+        '',
+        '```mermaid',
+        'flowchart TD',
+        '  A[First diagram] --> B',
+        '```',
+        '',
+        'Markdown between diagrams remains visible.',
+        '',
+        '```mermaid',
+        'flowchart TD',
+        '  C[Later diagram] --> D',
+        '```',
+        '',
+        'Markdown after the diagrams remains visible.',
+      ].join('\n')
+    );
+    let mermaidChunkRequests = 0;
+    await page.route('**/src/note/attachments/preview/MermaidPreview.tsx*', async (route) => {
+      mermaidChunkRequests += 1;
+      if (mermaidChunkRequests === 1) {
+        await route.abort();
+        return;
+      }
+      await route.continue();
+    });
+
+    await openMockEditor(page);
+    const editor = page.locator('.tiptap[contenteditable="true"]');
+    const editorTextBefore = await editor.innerText();
+    const trigger = page.getByRole('button', { name: `Preview ${markdownFilename}`, exact: true });
+    await trigger.click();
+
+    const dialog = page.getByRole('dialog', { name: markdownFilename, exact: true });
+    await expect(dialog.getByRole('heading', { name: 'Renderer import recovery' })).toBeVisible();
+    const failedSlot = dialog.getByTestId('markdown-mermaid-slot-0');
+    await expect(failedSlot.getByRole('status')).toContainText(
+      'Preview is temporarily unavailable. Try again.'
+    );
+    const laterSlot = dialog.getByTestId('markdown-mermaid-slot-1');
+    await expect(laterSlot.getByRole('status')).toContainText(
+      'Preview is temporarily unavailable. Try again.',
+      { timeout: 30_000 }
+    );
+    await expect(laterSlot.getByRole('button', { name: 'Retry preview' })).toBeEnabled();
+    await expect(dialog.getByText('Waiting to render diagram.')).toHaveCount(0);
+    await expect(dialog.getByText('Loading diagram preview…')).toHaveCount(0);
+    await expect(dialog.getByText('Markdown before the diagram remains visible.')).toBeVisible();
+    await expect(dialog.getByText('Markdown between diagrams remains visible.')).toBeVisible();
+    await expect(dialog.getByText('Markdown after the diagrams remains visible.')).toBeVisible();
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Download original' })).toBeEnabled();
+    expect(mermaidChunkRequests).toBeGreaterThanOrEqual(1);
+    expect(await editor.innerText()).toBe(editorTextBefore);
+    expect(api.noteWrites).toEqual([]);
+
+    const downloadStarted = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: 'Download original' }).click();
+    expect((await downloadStarted).suggestedFilename()).toBe(markdownFilename);
+
+    await failedSlot.getByRole('button', { name: 'Retry preview' }).click();
+    await expect(failedSlot.getByRole('status')).toContainText(
+      'Preview is temporarily unavailable. Try again.'
+    );
+    await expect(laterSlot.getByRole('status')).toContainText(
+      'Preview is temporarily unavailable. Try again.'
+    );
+    await expect(laterSlot.getByRole('button', { name: 'Retry preview' })).toBeEnabled();
+    await expect(dialog.getByText('Waiting to render diagram.')).toHaveCount(0);
+    await expect(dialog.getByText('Loading diagram preview…')).toHaveCount(0);
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Download original' })).toBeEnabled();
+    expect(await editor.innerText()).toBe(editorTextBefore);
+    expect(api.noteWrites).toEqual([]);
+
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    expect(await editor.innerText()).toBe(editorTextBefore);
   }
 );
 

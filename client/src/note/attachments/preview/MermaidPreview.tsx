@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { MermaidPreviewPolicyError, validateMermaidSource } from './mermaidPreviewPolicy';
 import { createMermaidSandbox } from './mermaidSandbox';
+import { MermaidPreviewStatusContent } from './MermaidPreviewStatus';
 import type { PreviewIdentity } from './useAttachmentPreview';
 
 export interface MermaidPreviewProps {
@@ -237,27 +238,13 @@ export function MermaidPreview({
   return (
     <section className="flex min-h-64 flex-col gap-4">
       {state.status === 'failed' ? (
-        <div
-          role={state.retryable ? 'status' : 'alert'}
-          aria-live={state.retryable ? 'polite' : 'assertive'}
-          data-state="failed"
-          className="mx-auto flex min-h-64 max-w-xl flex-col items-center justify-center gap-3 p-6 text-center"
-        >
-          <p className="text-sm leading-6 text-muted-foreground">{statusText}</p>
-          {state.retryable && (
-            <Button type="button" variant="outline" onClick={retry}>
-              Retry preview
-            </Button>
-          )}
-        </div>
+        <MermaidPreviewStatusContent
+          status="failed"
+          message={statusText}
+          onRetry={state.retryable ? retry : undefined}
+        />
       ) : (
-        <div
-          role="status"
-          aria-live="polite"
-          data-state={state.status}
-          className="relative flex min-h-64 flex-col gap-3"
-        >
-          <p className="text-sm text-muted-foreground">{statusText}</p>
+        <MermaidPreviewStatusContent status={state.status} message={statusText}>
           <iframe
             ref={iframeRef}
             title="Mermaid diagram preview"
@@ -272,7 +259,7 @@ export function MermaidPreview({
               visibility: state.status === 'ready' ? 'visible' : 'hidden',
             }}
           />
-        </div>
+        </MermaidPreviewStatusContent>
       )}
 
       <div className="flex flex-col items-start gap-2">

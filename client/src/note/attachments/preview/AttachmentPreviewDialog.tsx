@@ -1,19 +1,20 @@
-import { lazy, Suspense, useId, useState, useSyncExternalStore } from 'react';
+import { Suspense, useId, useState, useSyncExternalStore } from 'react';
 import { Download, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useNoteModal } from '../../useNoteModal';
 import type { Attachment } from '../../types';
+import { previewFailures } from './attachmentPreviewPolicy';
 import type { PreviewFailure } from './attachmentPreviewPolicy';
 import type { PreviewPayload, PreviewState } from './useAttachmentPreview';
 import { ImagePreview } from './ImagePreview';
 import { PdfPreview } from './PdfPreview';
-
-const LazyMarkdownPreview = lazy(() =>
-  import('./MarkdownPreview').then(({ MarkdownPreview }) => ({ default: MarkdownPreview }))
-);
-const LazyMermaidPreview = lazy(() =>
-  import('./MermaidPreview').then(({ MermaidPreview }) => ({ default: MermaidPreview }))
-);
+import { PreviewRendererErrorBoundary } from './PreviewRendererErrorBoundary';
+import {
+  getMarkdownPreviewLazy,
+  getMermaidPreviewLazy,
+  resetMarkdownPreviewLazy,
+  resetMermaidPreviewLazy,
+} from './previewRendererImports';
 
 interface RendererFailure {
   readonly payloadKey: string;
@@ -48,6 +49,7 @@ export function AttachmentPreviewDialog({
   const titleId = useId();
   const metadataId = useId();
   const [rendererFailure, setRendererFailure] = useState<RendererFailure | null>(null);
+  const [rendererAttempt, setRendererAttempt] = useState(0);
   const resolvedTheme = useResolvedTheme();
   const dialogRef = useNoteModal(open, onClose, onRestoreFallbackFocus);
   const payloadKey = state.status === 'ready' ? getPayloadKey(state.identity, state.payload) : null;
@@ -64,6 +66,7 @@ export function AttachmentPreviewDialog({
 
   function retryPreview() {
     setRendererFailure(null);
+    setRendererAttempt((attempt) => attempt + 1);
     onRetry();
   }
 
@@ -125,15 +128,17 @@ export function AttachmentPreviewDialog({
           />
         )}
 
-        {state.status === 'ready' &&
-          !displayedFailure &&
-          renderPayload(
-            state.payload,
-            attachment,
-            state.identity,
-            reportRendererFailure,
-            resolvedTheme
-          )}
+        {state.status === 'ready' && !displayedFailure && (
+          <PreviewPayloadRenderer
+            key={`${payloadKey ?? 'pending'}-${rendererAttempt}`}
+            payload={state.payload}
+            attachment={attachment}
+            identity={state.identity}
+            onFailure={reportRendererFailure}
+            theme={resolvedTheme}
+            rendererKey={`${payloadKey ?? 'pending'}-${rendererAttempt}`}
+          />
+        )}
 
         {state.status === 'idle' && <div className="min-h-64" aria-hidden="true" />}
       </div>
@@ -156,6 +161,36 @@ export function AttachmentPreviewDialog({
         </Button>
       </footer>
     </dialog>
+  );
+}
+
+function PreviewPayloadRenderer({
+  payload,
+  attachment,
+  identity,
+  onFailure,
+  theme,
+  rendererKey,
+}: {
+  readonly payload: PreviewPayload;
+  readonly attachment: Attachment;
+  readonly identity: Extract<PreviewState, { status: 'ready' }>['identity'];
+  readonly onFailure: (failure: PreviewFailure) => void;
+  readonly theme: 'light' | 'dark';
+  readonly rendererKey: string;
+}) {
+  const [MarkdownRenderer] = useState(getMarkdownPreviewLazy);
+  const [MermaidRenderer] = useState(getMermaidPreviewLazy);
+
+  return renderPayload(
+    payload,
+    attachment,
+    identity,
+    onFailure,
+    theme,
+    MarkdownRenderer,
+    MermaidRenderer,
+    rendererKey
   );
 }
 
@@ -199,7 +234,10 @@ function renderPayload(
   attachment: Attachment,
   identity: Extract<PreviewState, { status: 'ready' }>['identity'],
   onFailure: (failure: PreviewFailure) => void,
-  theme: 'light' | 'dark'
+  theme: 'light' | 'dark',
+  MarkdownRenderer: ReturnType<typeof getMarkdownPreviewLazy>,
+  MermaidRenderer: ReturnType<typeof getMermaidPreviewLazy>,
+  rendererKey: string
 ) {
   switch (payload.kind) {
     case 'image':
@@ -220,26 +258,44 @@ function renderPayload(
       );
     case 'markdown':
       return (
-        <Suspense fallback={<PreviewLoading label="Markdown" />}>
-          <LazyMarkdownPreview
-            source={payload.source}
-            theme={theme}
-            identity={identity}
-            onFailure={onFailure}
-          />
-        </Suspense>
+        <PreviewRendererErrorBoundary
+          key={`markdown-${rendererKey}`}
+          onError={() => {
+            resetMarkdownPreviewLazy(MarkdownRenderer);
+            onFailure(previewFailures.temporary);
+          }}
+          fallback={null}
+        >
+          <Suspense fallback={<PreviewLoading label="Markdown" />}>
+            <MarkdownRenderer
+              source={payload.source}
+              theme={theme}
+              identity={identity}
+              onFailure={onFailure}
+            />
+          </Suspense>
+        </PreviewRendererErrorBoundary>
       );
     case 'mermaid':
       return (
-        <Suspense fallback={<PreviewLoading label="Mermaid" />}>
-          <LazyMermaidPreview
-            source={payload.source}
-            theme={theme}
-            identity={identity}
-            renderEnabled
-            onSettled={() => undefined}
-          />
-        </Suspense>
+        <PreviewRendererErrorBoundary
+          key={`mermaid-${rendererKey}`}
+          onError={() => {
+            resetMermaidPreviewLazy(MermaidRenderer);
+            onFailure(previewFailures.temporary);
+          }}
+          fallback={null}
+        >
+          <Suspense fallback={<PreviewLoading label="Mermaid" />}>
+            <MermaidRenderer
+              source={payload.source}
+              theme={theme}
+              identity={identity}
+              renderEnabled
+              onSettled={() => undefined}
+            />
+          </Suspense>
+        </PreviewRendererErrorBoundary>
       );
   }
 }
