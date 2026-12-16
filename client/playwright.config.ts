@@ -1,13 +1,15 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const e2ePort = process.env.PLAYWRIGHT_PORT ?? '5174';
+// Locally, cap parallel browsers so full runs don't overload the dev machine; override with PLAYWRIGHT_WORKERS.
+const localWorkers = Number(process.env.PLAYWRIGHT_WORKERS) || 2;
 
 export default defineConfig({
   testDir: './e2e/mocked',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
+  workers: process.env.CI ? 1 : localWorkers,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: `http://localhost:${e2ePort}`,

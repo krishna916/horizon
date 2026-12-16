@@ -1,11 +1,16 @@
 import { defineConfig, mergeConfig } from 'vitest/config';
 import viteConfig from './vite.config';
 
+// Cap test workers so full runs don't overload the dev machine; override with VITEST_MAX_WORKERS.
+const maxWorkers = Number(process.env.VITEST_MAX_WORKERS) || 2;
+
 export default mergeConfig(
   viteConfig,
   defineConfig({
     test: {
       globals: true,
+      minWorkers: 1,
+      maxWorkers,
       environment: 'jsdom',
       setupFiles: './src/setupTests.ts',
       include: ['src/**/*.{test,spec}.{ts,tsx}'],
