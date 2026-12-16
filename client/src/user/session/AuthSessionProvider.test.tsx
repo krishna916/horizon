@@ -61,6 +61,37 @@ function changeMarker(marker: string) {
   window.dispatchEvent(new StorageEvent('storage', { key: SESSION_MARKER_KEY, newValue: marker }));
 }
 
+async function settleInitialVerification() {
+  await waitFor(() => expect(screen.getByTestId('phase')).toHaveTextContent('verified'));
+  act(() => changeMarker('settled-session'));
+  await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByTestId('phase')).toHaveTextContent('verified'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function focusIntoFrame(tagName: 'iframe' | 'embed' | 'object') {
+  const frame = document.createElement(tagName);
+  document.body.append(frame);
+  // jsdom does not focus embed/object elements; expose the browser active-element state directly.
+  const originalActiveElement = Object.getOwnPropertyDescriptor(document, 'activeElement');
+  Object.defineProperty(document, 'activeElement', {
+    configurable: true,
+    get: () => frame,
+  });
+  expect(document.activeElement).toBe(frame);
+  return {
+    frame,
+    restore: () => {
+      frame.remove();
+      if (originalActiveElement) {
+        Object.defineProperty(document, 'activeElement', originalActiveElement);
+      } else {
+        Reflect.deleteProperty(document, 'activeElement');
+      }
+    },
+  };
+}
+
 describe('AuthSessionProvider', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -257,5 +288,87 @@ describe('AuthSessionProvider', () => {
     });
     act(() => window.dispatchEvent(new Event('focus')));
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+  });
+
+  it.each(['iframe', 'embed', 'object'] as const)(
+    'skips unconditional verification when focus returns from an in-page %s',
+    async (tagName) => {
+      vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
+      renderSession();
+      await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+      await settleInitialVerification();
+
+      const focused = focusIntoFrame(tagName);
+      await act(async () => {
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new Event('focus'));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      focused.restore();
+      expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('still verifies on focus when the session marker changes during a frame blur', async () => {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
+    renderSession();
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+    await settleInitialVerification();
+
+    const focused = focusIntoFrame('iframe');
+    act(() => window.dispatchEvent(new Event('blur')));
+    localStorage.setItem(SESSION_MARKER_KEY, 'frame-marker-change');
+    act(() => window.dispatchEvent(new Event('focus')));
+    focused.restore();
+
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+  });
+
+  it('continues verifying on focus after an ordinary window blur', async () => {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
+    renderSession();
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+    await settleInitialVerification();
+
+    const button = screen.getByText('retry');
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    act(() => window.dispatchEvent(new Event('blur')));
+    act(() => window.dispatchEvent(new Event('focus')));
+
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+  });
+
+  it('verifies on visibility resume after focus returned from a frame', async () => {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
+    renderSession();
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+    await settleInitialVerification();
+
+    const focused = focusIntoFrame('iframe');
+    act(() => window.dispatchEvent(new Event('blur')));
+    let visibility: DocumentVisibilityState = 'hidden';
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    visibility = 'visible';
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    focused.restore();
+
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+  });
+
+  it('verifies changed markers received through storage while focus is in a frame', async () => {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
+    renderSession();
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+    await settleInitialVerification();
+
+    const focused = focusIntoFrame('iframe');
+    act(() => window.dispatchEvent(new Event('blur')));
+    act(() => changeMarker('storage-marker-change'));
+    focused.restore();
+
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
   });
 });

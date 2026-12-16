@@ -66,6 +66,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   const stateRef = useRef(state);
   const generationRef = useRef(0);
   const lastMarkerRef = useRef(readSessionMarker());
+  const blurredIntoFrameRef = useRef(false);
   const lastVerifiedUserIdRef = useRef<number | null>(null);
   const inFlightRef = useRef<{ generation: number; promise: Promise<void> } | null>(null);
 
@@ -234,15 +235,31 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       if (event.key !== SESSION_MARKER_KEY || event.newValue === null) return;
       observeMarker(event.newValue);
     };
+    const handleBlur = () => {
+      const activeElement = document.activeElement;
+      blurredIntoFrameRef.current =
+        document.visibilityState !== 'hidden' &&
+        (activeElement instanceof HTMLIFrameElement ||
+          activeElement instanceof HTMLEmbedElement ||
+          activeElement instanceof HTMLObjectElement);
+    };
     const handleResume = () => {
       const marker = readSessionMarker();
-      if (!observeMarker(marker) && !inFlightRef.current) void verifySession();
+      const markerChanged = observeMarker(marker);
+      const returnedFromFrame = blurredIntoFrameRef.current;
+      blurredIntoFrameRef.current = false;
+      if (!markerChanged && !returnedFromFrame && !inFlightRef.current) void verifySession();
     };
     const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        blurredIntoFrameRef.current = false;
+        return;
+      }
       if (document.visibilityState === 'visible') handleResume();
     };
 
     window.addEventListener('storage', handleStorage);
+    window.addEventListener('blur', handleBlur);
     window.addEventListener('focus', handleResume);
     document.addEventListener('visibilitychange', handleVisibility);
     const unsubscribeUnauthorized = subscribeToSessionUnauthorized(handleProtectedUnauthorized);
@@ -251,6 +268,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     return () => {
       unsubscribeUnauthorized();
       window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('blur', handleBlur);
       window.removeEventListener('focus', handleResume);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
