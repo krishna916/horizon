@@ -787,3 +787,16 @@ F127-06/R20 browser update (owner-reported, 2026-12-17): Chrome's native PDF too
 ### F127-08 — supersede X80-03 (2026-12-17)
 
 X80-03 is **SUPERSEDED BY R6**. The current tested behavior is one shared `parseNoteId` decimal parser for both `/preview` and `/download`. Plain decimal IDs including leading zeroes are accepted (`10` and `010` both resolve as decimal 10); malformed IDs (`0x10` and `abc`) return the same 400 Problem Details body from both endpoints. R6 changes only those two attachment endpoints; unrelated Note routes keep their existing behavior. This current behavior is recorded in the R6 entry in the “Independent review fixes (R1–R8)” table above and is proven by `server/src/test/java/com/krishnamurti/horizon/note/web/NoteAttachmentControllerNoteIdTest#plainDecimalIdsIncludingLeadingZeroesUseDecimalValueOnBothEndpoints` and `server/src/test/java/com/krishnamurti/horizon/note/web/NoteAttachmentControllerNoteIdTest#previewAndDownloadReturnTheSameValidationProblemForNonDecimalIds` (`0x10` and `abc`). The original X80-03 decision and rationale remain above with supersession annotations.
+
+### F127-07 — final-head verification (2026-12-17, local HEAD `7dc30df`)
+
+Claude ran these one suite at a time:
+
+- `server/`: `./mvnw -B -ntp -Duser.timezone=UTC verify` — **BUILD SUCCESS**: 794 tests, 0 failures, 0 errors, 1 skipped (Testcontainers PostgreSQL).
+- `client/`: `npm run build` — PASS. `MarkdownPreview` (179.87 kB) and `MermaidPreview` (5,496.01 kB) are still lazy chunks.
+- `client/`: `npm run e2e:coverage -- --gate` — **165 covered · 0 waived · 0 gaps (0 baselined)**.
+- `client/`: full Vitest, `--minWorkers=1 --maxWorkers=2`: **111 files / 1,261 tests** passed. Typecheck and format check pass. Lint: 0 errors, the 4 pre-existing Fast Refresh warnings.
+- `client/`: full mocked Playwright, `--workers=2`: **152 passed, 1 skipped**. This includes the #78 attachment and #79 inline-image specs, plus the preview security/component specs.
+- `client/`: full real-backend Playwright, `--workers=2`: **125 passed**.
+- Headed native PDF proof (`notes-attachment-previews-headed.config.ts`): 3/3 passed.
+- Production Mermaid sandbox proof (`mermaid-sandbox-build.config.ts` build + `vite preview` on 4175, `-g 'opaque Mermaid'`): **3 passed**.
