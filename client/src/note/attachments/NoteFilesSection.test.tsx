@@ -55,7 +55,10 @@ function blobResponse(blob: Blob) {
   return { data: blob, headers: { 'content-type': blob.type } } as never;
 }
 
-function renderFiles(overrides: Partial<React.ComponentProps<typeof NoteFilesSection>> = {}) {
+function renderFiles(
+  overrides: Partial<React.ComponentProps<typeof NoteFilesSection>> = {},
+  includeEditor = false
+) {
   const props: React.ComponentProps<typeof NoteFilesSection> = {
     noteId: 7,
     files: [attachment],
@@ -74,7 +77,61 @@ function renderFiles(overrides: Partial<React.ComponentProps<typeof NoteFilesSec
     onRemove: vi.fn(async () => true),
     ...overrides,
   };
-  return { ...render(<NoteFilesSection {...props} />), props };
+  const editor = includeEditor ? (
+    <div
+      data-testid="note-editor-preservation-probe"
+      contentEditable
+      suppressContentEditableWarning
+    >
+      Unchanged note text
+    </div>
+  ) : null;
+  return {
+    ...render(
+      <>
+        {editor}
+        <NoteFilesSection {...props} />
+      </>
+    ),
+    props,
+    editor: includeEditor ? screen.getByTestId('note-editor-preservation-probe') : null,
+  };
+}
+
+function stubPreviewObjectUrls() {
+  let generation = 0;
+  const createObjectURL = vi.fn(() => `blob:session-preview-${++generation}`);
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL });
+  return { createObjectURL, revokeObjectURL };
+}
+
+async function openAuthorizedPdfPreview() {
+  const { noteAttachmentApi } = await import('./attachmentApi');
+  const preview = vi
+    .spyOn(noteAttachmentApi, 'preview')
+    .mockResolvedValue(blobResponse(blobOfSize(attachment.sizeBytes)));
+  const objectUrls = stubPreviewObjectUrls();
+  const rendered = renderFiles({}, true);
+  const previewTrigger = screen.getByRole('button', { name: 'Preview itinerary.pdf' });
+  previewTrigger.focus();
+  fireEvent.click(previewTrigger);
+  const dialog = await screen.findByRole('dialog', { name: attachment.originalFilename });
+  await screen.findByTitle(`PDF preview: ${attachment.originalFilename}`);
+  const rerenderFiles = (overrides: Partial<React.ComponentProps<typeof NoteFilesSection>> = {}) =>
+    rendered.rerender(
+      <>
+        <div
+          data-testid="note-editor-preservation-probe"
+          contentEditable
+          suppressContentEditableWarning
+        >
+          Unchanged note text
+        </div>
+        <NoteFilesSection {...rendered.props} {...overrides} />
+      </>
+    );
+  return { ...rendered, dialog, preview, previewTrigger, rerenderFiles, ...objectUrls };
 }
 
 describe('NoteFilesSection', () => {
@@ -634,19 +691,13 @@ describe('NoteFilesSection', () => {
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 
-  it('closes a private preview during session verification and ignores its late response', async () => {
-    const { noteAttachmentApi } = await import('./attachmentApi');
-    let resolvePreview!: (response: never) => void;
-    const pendingPreview = new Promise<never>((resolve) => {
-      resolvePreview = resolve;
-    });
-    const preview = vi.spyOn(noteAttachmentApi, 'preview').mockReturnValue(pendingPreview);
-    const createObjectURL = vi.fn(() => 'blob:verification-stale-preview');
-    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
-    const { rerender, props } = renderFiles();
-    fireEvent.click(screen.getByRole('button', { name: 'Preview itinerary.pdf' }));
-    await screen.findByRole('dialog', { name: attachment.originalFilename });
-    const requestSignal = preview.mock.calls[0]?.[2];
+  it('keeps the preview shell while re-verifying and reloads same-owner content at the new epoch', async () => {
+    const harness = await openAuthorizedPdfPreview();
+    const requestSignal = harness.preview.mock.calls[0]?.[2];
+    const dialog = harness.dialog;
+    const closeButton = screen.getByRole('button', { name: 'Close' });
+    const originalPreviewUrl = 'blob:session-preview-1';
+    expect(closeButton).toHaveFocus();
 
     authSessionState.value = {
       phase: 'verifying',
@@ -656,15 +707,135 @@ describe('NoteFilesSection', () => {
       verifySession: vi.fn(),
     };
     setCurrentSessionEpoch(1);
-    rerender(<NoteFilesSection {...props} />);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(requestSignal?.aborted).toBe(true);
-    await act(async () => {
-      resolvePreview(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
-      await pendingPreview;
-    });
+    harness.rerenderFiles();
 
-    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: attachment.originalFilename })).toBe(dialog);
+    expect(screen.getByText('Loading preview…')).toBeInTheDocument();
+    expect(
+      screen.queryByTitle(`PDF preview: ${attachment.originalFilename}`)
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download original' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Download itinerary.pdf' })).toBeDisabled();
+    expect(closeButton).toHaveFocus();
+    expect(requestSignal?.aborted).toBe(true);
+    expect(harness.revokeObjectURL).toHaveBeenCalledWith(originalPreviewUrl);
+    expect(harness.editor).toBeInTheDocument();
+    expect(harness.editor).toHaveTextContent('Unchanged note text');
+    expect(harness.editor).toBe(
+      document.querySelector('[data-testid="note-editor-preservation-probe"]')
+    );
+
+    authSessionState.value = {
+      phase: 'verified',
+      verifiedUserId: 12,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    harness.rerenderFiles();
+
+    await waitFor(() => expect(harness.preview).toHaveBeenCalledTimes(2));
+    expect(await screen.findByTitle(`PDF preview: ${attachment.originalFilename}`)).toHaveAttribute(
+      'src',
+      'blob:session-preview-2'
+    );
+    expect(screen.getByRole('dialog', { name: attachment.originalFilename })).toBe(dialog);
+    expect(screen.getByRole('button', { name: 'Download original' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Download itinerary.pdf' })).toBeEnabled();
+    expect(closeButton).toHaveFocus();
+    expect(harness.preview.mock.calls[1]?.[2]).toBeInstanceOf(AbortSignal);
+    expect(harness.createObjectURL).toHaveBeenCalledTimes(2);
+    expect(harness.editor).toBe(
+      document.querySelector('[data-testid="note-editor-preservation-probe"]')
+    );
+    expect(harness.editor).toHaveTextContent('Unchanged note text');
+  });
+
+  it('closes the retained preview shell when verification resolves to a different user', async () => {
+    const harness = await openAuthorizedPdfPreview();
+    const dialog = harness.dialog;
+    const previewTrigger = harness.previewTrigger;
+    authSessionState.value = {
+      phase: 'verifying',
+      verifiedUserId: null,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    harness.rerenderFiles();
+    expect(screen.getByRole('dialog', { name: attachment.originalFilename })).toBe(dialog);
+    expect(screen.getByText('Loading preview…')).toBeInTheDocument();
+
+    authSessionState.value = {
+      phase: 'verified',
+      verifiedUserId: 13,
+      ownerRevision: 1,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    setCurrentOwnerRevision(1);
+    harness.rerenderFiles();
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(previewTrigger).toHaveFocus());
+  });
+
+  it('closes the retained preview shell when owner revision changes', async () => {
+    const harness = await openAuthorizedPdfPreview();
+    const previewTrigger = harness.previewTrigger;
+    authSessionState.value = {
+      phase: 'verifying',
+      verifiedUserId: null,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    harness.rerenderFiles();
+    expect(screen.getByRole('dialog', { name: attachment.originalFilename })).toBeInTheDocument();
+
+    authSessionState.value = {
+      phase: 'verified',
+      verifiedUserId: 12,
+      ownerRevision: 1,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    setCurrentOwnerRevision(1);
+    harness.rerenderFiles();
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(previewTrigger).toHaveFocus());
+  });
+
+  it('closes the retained preview shell when re-verification fails', async () => {
+    const harness = await openAuthorizedPdfPreview();
+    authSessionState.value = {
+      phase: 'verifying',
+      verifiedUserId: null,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    harness.rerenderFiles();
+    expect(screen.getByRole('dialog', { name: attachment.originalFilename })).toBeInTheDocument();
+
+    authSessionState.value = {
+      phase: 'retryable-error',
+      verifiedUserId: null,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    harness.rerenderFiles();
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('aborts stale downloads when the session is no longer verified', async () => {

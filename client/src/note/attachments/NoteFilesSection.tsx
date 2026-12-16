@@ -361,22 +361,48 @@ export function NoteFilesSection({
     files.some((file) => matchesAttachment(file, selectedAttachment));
   const selectedFileWasRemoved =
     selectedAttachment !== null && !filesLoading && !filesError && !selectedFileIsPresent;
-  const previewOpen =
-    selectedPreview !== null &&
-    selectedPreview.noteId === noteId &&
-    selectedPreview.sessionUserId === verifiedUserId &&
-    selectedPreview.epoch === epoch &&
-    selectedPreview.ownerRevision === ownerRevision &&
-    sessionVerified &&
-    !disabled &&
-    !selectedFileWasRemoved &&
-    removeTarget === null;
   const previewAttachment =
     selectedAttachment && (selectedFileIsPresent || filesLoading || filesError)
       ? selectedAttachment
       : null;
+  const selectedPreviewCanRemainOpen =
+    selectedPreview !== null &&
+    selectedPreview.noteId === noteId &&
+    previewAttachment !== null &&
+    !disabled &&
+    !selectedFileWasRemoved &&
+    removeTarget === null;
+  const previewReverificationInProgress =
+    selectedPreviewCanRemainOpen &&
+    phase === 'verifying' &&
+    selectedPreview !== null &&
+    ownerRevision === selectedPreview.ownerRevision &&
+    epoch > selectedPreview.epoch;
+  const previewReverificationResolved =
+    selectedPreviewCanRemainOpen &&
+    selectedPreview !== null &&
+    phase === 'verified' &&
+    sessionVerified &&
+    verifiedUserId === selectedPreview.sessionUserId &&
+    ownerRevision === selectedPreview.ownerRevision &&
+    epoch > selectedPreview.epoch;
+  // Bind the retained selection to the newly verified epoch before opening a fresh request.
+  const sessionBoundPreview =
+    selectedPreview !== null && previewReverificationResolved
+      ? { ...selectedPreview, epoch }
+      : selectedPreview;
+  const previewOpen =
+    sessionBoundPreview !== null &&
+    sessionBoundPreview.noteId === noteId &&
+    sessionBoundPreview.sessionUserId === verifiedUserId &&
+    sessionBoundPreview.epoch === epoch &&
+    sessionBoundPreview.ownerRevision === ownerRevision &&
+    sessionVerified &&
+    !disabled &&
+    !selectedFileWasRemoved &&
+    removeTarget === null;
   const previewRequest = useAttachmentPreview({
-    noteId: previewOpen ? (selectedPreview?.noteId ?? null) : noteId,
+    noteId: previewOpen ? (sessionBoundPreview?.noteId ?? null) : noteId,
     attachment: previewAttachment,
     open: previewOpen,
     epoch,
@@ -596,8 +622,13 @@ export function NoteFilesSection({
       {selectedAttachment && (
         <AttachmentPreviewDialog
           attachment={selectedAttachment}
-          open={previewOpen}
-          state={previewRequest.state}
+          open={previewOpen || previewReverificationInProgress || previewReverificationResolved}
+          state={
+            previewReverificationInProgress ||
+            (previewReverificationResolved && previewRequest.state.status === 'idle')
+              ? { status: 'loading' }
+              : previewRequest.state
+          }
           onClose={() => {
             setSelectedPreview(null);
             previewOpener.current = null;

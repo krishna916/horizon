@@ -99,6 +99,7 @@ describe('MermaidPreview', () => {
     await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledOnce());
     const frame = screen.getByTitle(/mermaid diagram preview/i);
     expect(frame.tagName).toBe('IFRAME');
+    expect(frame).toHaveClass('pointer-events-none');
     expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
     expect(frame).toHaveAttribute('tabindex', '-1');
     expect(frame).not.toHaveAttribute('hidden');

@@ -1,16 +1,22 @@
 import { Buffer } from 'node:buffer';
-import type { Page, Route } from '@playwright/test';
+import type { ElementHandle, Locator, Page, Route, TestInfo } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
   expectMermaidDiagramVisiblySized,
   installMermaidDimensionProbe,
 } from '../support/mermaid-preview-assertions';
+import { BENIGN_PREVIEW_PDF } from '../support/preview-files';
 
 const noteId = 808;
 const markdownFileId = 'a71234a2-5ec5-4a13-8c84-08dfe707cbaa';
 const officeFileId = 'd208823a-5477-4a8c-a746-531695d5ab74';
+const mermaidFileId = 'dc3ff925-7cb6-48de-8f99-ece6a9034db5';
+const pdfFileId = '7c75ba93-b3ee-4670-a1cc-6e38333504de';
 const markdownFilename = `${'quarterly-attachment-preview-'.repeat(3)}notes.md`;
 const officeFilename = 'brief.docx';
+const mermaidFilename = 'keyboard-proof.mmd';
+const pdfFilename = 'keyboard-proof.pdf';
+const standaloneMermaidSource = 'flowchart TD\n  A[Pointer focus] --> B[Escape closes]';
 const createdAt = '2026-12-14T08:00:00Z';
 const updatedAt = '2026-12-14T08:10:00Z';
 const markdownSource = [
@@ -64,13 +70,27 @@ interface MockAttachmentApi {
   queueDownload(behavior: DownloadBehavior): void;
   changeUser(userId: number): void;
   setPreviewSource(source: string): void;
+  holdSessionVerification(): Promise<void>;
+  cancelSessionVerificationHold(): void;
+  releaseSessionVerification(): Promise<void>;
   holdPreview(): Promise<void>;
   releasePreview(): Promise<void>;
   holdDownload(): Promise<void>;
   releaseDownload(): Promise<void>;
 }
 
-async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> {
+interface MockAttachmentFixture {
+  readonly fileId: string;
+  readonly originalFilename: string;
+  readonly format: 'MD' | 'MERMAID' | 'PDF';
+  readonly bytes: Buffer;
+  readonly contentType: string;
+}
+
+async function installMockAttachmentApi(
+  page: Page,
+  attachmentFixture?: MockAttachmentFixture
+): Promise<MockAttachmentApi> {
   const previewRequests: string[] = [];
   const downloadRequests: string[] = [];
   const noteWrites: string[] = [];
@@ -79,6 +99,11 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
   let userId = 80;
   let meRequests = 0;
   let previewSource = markdownBytes;
+  let nextHeldSessionVerification: {
+    entered: () => void;
+    released: Promise<void>;
+    release: () => void;
+  } | null = null;
   let nextHeldPreview: {
     entered: () => void;
     released: Promise<void>;
@@ -89,6 +114,8 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
     released: Promise<void>;
     release: () => void;
   } | null = null;
+  let currentSessionVerificationHold: Promise<void> = Promise.resolve();
+  let currentSessionVerificationRelease: (() => void) | null = null;
   let currentPreviewHold: Promise<void> = Promise.resolve();
   let currentPreviewRelease: (() => void) | null = null;
   let currentDownloadHold: Promise<void> = Promise.resolve();
@@ -101,6 +128,16 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
 
     if (pathname === '/api/v1/users/me' && method === 'GET') {
       meRequests += 1;
+      if (nextHeldSessionVerification) {
+        const held = nextHeldSessionVerification;
+        nextHeldSessionVerification = null;
+        held.entered();
+        currentSessionVerificationHold = held.released;
+        currentSessionVerificationRelease = held.release;
+        await held.released;
+        currentSessionVerificationRelease = null;
+        if (request.failure()) return;
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -146,7 +183,7 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
           title: 'Attachment preview acceptance note',
           content: noteContent,
           tags: [],
-          attachmentCount: 2,
+          attachmentCount: attachmentFixture ? 1 : 2,
           version: 12,
           inbox: false,
           archivedAt: null,
@@ -161,7 +198,17 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          items: [{ ...markdownAttachment, sizeBytes: previewSource.byteLength }, officeAttachment],
+          items: attachmentFixture
+            ? [
+                {
+                  fileId: attachmentFixture.fileId,
+                  originalFilename: attachmentFixture.originalFilename,
+                  format: attachmentFixture.format,
+                  sizeBytes: attachmentFixture.bytes.byteLength,
+                  attachedAt: createdAt,
+                },
+              ]
+            : [{ ...markdownAttachment, sizeBytes: previewSource.byteLength }, officeAttachment],
         }),
       });
       return;
@@ -217,15 +264,19 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
         await route.fulfill({ status: 200, contentType: 'text/html', body: markdownBytes });
         return;
       }
-      const responseBytes =
+      const matchingFixture =
+        attachmentFixture?.fileId === previewMatch[1] ? attachmentFixture : undefined;
+      const originalBytes = matchingFixture?.bytes ?? previewSource;
+      const bytes =
         behavior === 'wrong-length'
-          ? Buffer.concat([previewSource, Buffer.from('extra', 'utf8')])
-          : previewSource;
+          ? Buffer.concat([originalBytes, Buffer.from('extra', 'utf8')])
+          : originalBytes;
+      const contentType = matchingFixture?.contentType ?? 'text/plain; charset=UTF-8';
       await route.fulfill({
         status: 200,
-        contentType: 'text/plain; charset=UTF-8',
-        headers: { 'content-length': String(responseBytes.byteLength) },
-        body: responseBytes,
+        contentType,
+        headers: { 'content-length': String(bytes.byteLength) },
+        body: bytes,
       });
       return;
     }
@@ -253,12 +304,24 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
         });
         return;
       }
-      const bytes = requestedFileId === officeFileId ? Buffer.from('DOCX') : previewSource;
-      const filename = requestedFileId === officeFileId ? officeFilename : markdownFilename;
+      const bytes =
+        attachmentFixture?.fileId === requestedFileId
+          ? attachmentFixture.bytes
+          : requestedFileId === officeFileId
+            ? Buffer.from('DOCX')
+            : previewSource;
+      const filename =
+        attachmentFixture?.fileId === requestedFileId
+          ? attachmentFixture.originalFilename
+          : requestedFileId === officeFileId
+            ? officeFilename
+            : markdownFilename;
       const contentType =
-        requestedFileId === officeFileId
-          ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-          : 'text/markdown; charset=UTF-8';
+        attachmentFixture?.fileId === requestedFileId
+          ? attachmentFixture.contentType
+          : requestedFileId === officeFileId
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : 'text/markdown; charset=UTF-8';
       await route.fulfill({
         status: 200,
         contentType,
@@ -298,6 +361,27 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
     setPreviewSource(source) {
       previewSource = Buffer.from(source, 'utf8');
     },
+    holdSessionVerification() {
+      let entered!: () => void;
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      nextHeldSessionVerification = { entered, released, release };
+      return started;
+    },
+    cancelSessionVerificationHold() {
+      const pending = nextHeldSessionVerification;
+      nextHeldSessionVerification = null;
+      pending?.release();
+    },
+    async releaseSessionVerification() {
+      currentSessionVerificationRelease?.();
+      await currentSessionVerificationHold;
+    },
     holdPreview() {
       let entered!: () => void;
       let release!: () => void;
@@ -335,15 +419,643 @@ async function installMockAttachmentApi(page: Page): Promise<MockAttachmentApi> 
   };
 }
 
-async function openMockEditor(page: Page): Promise<void> {
+async function openMockEditor(page: Page, expectedFileCount = 2): Promise<void> {
   await page.goto(`/notes/${noteId}`);
   await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(
     'Attachment preview acceptance note'
   );
   await expect(
     page.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
-  ).toHaveCount(2);
+  ).toHaveCount(expectedFileCount);
 }
+
+interface PointerFocusSession {
+  readonly api: MockAttachmentApi;
+  readonly dialog: Locator;
+  readonly editor: Locator;
+  readonly editorHandle: ElementHandle<HTMLElement | SVGElement>;
+  readonly editorText: string;
+  readonly filename: string;
+  readonly main: Locator;
+  readonly mainScrollTop: number;
+  readonly windowScrollY: number;
+  readonly trigger: Locator;
+}
+
+async function openPointerFocusSession(
+  page: Page,
+  attachment: MockAttachmentFixture
+): Promise<PointerFocusSession> {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  const api = await installMockAttachmentApi(page, attachment);
+  await installMermaidDimensionProbe(page);
+  await openMockEditor(page, 1);
+  const editor = page.locator('.tiptap[contenteditable="true"]');
+  await expect(editor).toBeVisible();
+  const editorHandle = await editor.elementHandle();
+  if (!editorHandle) throw new Error('The Notes editor was not mounted.');
+  const editorText = await editor.innerText();
+  const main = page.getByRole('main');
+  await main.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  const mainScrollTop = await main.evaluate((element) => element.scrollTop);
+  const windowScrollY = await page.evaluate(() => window.scrollY);
+  const trigger = page.getByRole('button', {
+    name: `Preview ${attachment.originalFilename}`,
+    exact: true,
+  });
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: attachment.originalFilename, exact: true });
+  await expect(dialog).toBeVisible();
+  return {
+    api,
+    dialog,
+    editor,
+    editorHandle,
+    editorText,
+    filename: attachment.originalFilename,
+    main,
+    mainScrollTop,
+    windowScrollY,
+    trigger,
+  };
+}
+
+interface FocusDescriptor {
+  readonly tag: string;
+  readonly role: string | null;
+  readonly name: string;
+  readonly insideDialog: boolean;
+  readonly viewer: boolean;
+}
+
+async function describeParentFocus(page: Page): Promise<FocusDescriptor> {
+  return page.evaluate(() => {
+    const element = document.activeElement;
+    if (!(element instanceof HTMLElement)) {
+      return { tag: 'none', role: null, name: '', insideDialog: false, viewer: false };
+    }
+    const role = element.getAttribute('role') ?? (element.tagName === 'BUTTON' ? 'button' : null);
+    const name =
+      element.getAttribute('aria-label') ??
+      element.getAttribute('title') ??
+      element.innerText?.trim().replace(/\s+/g, ' ') ??
+      '';
+    return {
+      tag: element.tagName.toLowerCase(),
+      role,
+      name,
+      insideDialog: Boolean(element.closest('dialog[open]')),
+      viewer:
+        (element instanceof HTMLIFrameElement && element.title === 'Mermaid diagram preview') ||
+        (element instanceof HTMLEmbedElement && element.title.startsWith('PDF preview:')),
+    };
+  });
+}
+
+async function capturePointerFocusTabSequence(
+  page: Page,
+  steps = 5
+): Promise<{ readonly forward: FocusDescriptor[]; readonly backward: FocusDescriptor[] }> {
+  const forward = [await describeParentFocus(page)];
+  for (let index = 0; index < steps; index += 1) {
+    await page.keyboard.press('Tab');
+    forward.push(await describeParentFocus(page));
+  }
+  const backward = [forward[forward.length - 1]!];
+  for (let index = 0; index < steps; index += 1) {
+    await page.keyboard.press('Shift+Tab');
+    backward.push(await describeParentFocus(page));
+  }
+  return { forward, backward };
+}
+
+function openPreviewDialogDom(page: Page, filename: string): Locator {
+  return page.getByTestId('private-content').locator('dialog[open]').filter({ hasText: filename });
+}
+
+function previewTriggerDom(page: Page, filename: string): Locator {
+  return page
+    .getByTestId('private-content')
+    .locator('button[aria-label]')
+    .filter({ hasText: filename });
+}
+
+async function waitForNativePdfMarker(page: Page, viewer: Locator): Promise<number> {
+  const deadline = Date.now() + 10_000;
+  let redPixels: number;
+  do {
+    await page.waitForTimeout(250);
+    const screenshot = await viewer.screenshot();
+    redPixels = await page.evaluate(async (base64Png) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64Png}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) throw new Error('Canvas pixel inspection is unavailable.');
+      context.drawImage(image, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      let count = 0;
+      for (let offset = 0; offset < pixels.length; offset += 4) {
+        const red = pixels[offset] ?? 0;
+        const green = pixels[offset + 1] ?? 0;
+        const blue = pixels[offset + 2] ?? 0;
+        const alpha = pixels[offset + 3] ?? 0;
+        if (red > 180 && green < 100 && blue < 100 && alpha > 240) count += 1;
+      }
+      return count;
+    }, screenshot.toString('base64'));
+  } while (redPixels <= 300 && Date.now() < deadline);
+  return redPixels;
+}
+
+async function verifyNativePdfPointerFocusModalBehavior(
+  page: Page,
+  testInfo: TestInfo,
+  session: PointerFocusSession,
+  viewer: Locator,
+  clickViewer: () => Promise<void>,
+  ready: () => Promise<void>
+): Promise<void> {
+  const privateContent = page.getByTestId('private-content');
+  const openDialog = openPreviewDialogDom(page, session.filename);
+  const previewTrigger = previewTriggerDom(page, session.filename);
+  const verificationOverlay = page.getByText('Verifying session…');
+
+  await ready();
+  const meRequestsBeforeFrameReturn = session.api.meRequests;
+  const embedBeforeFrameReturn = await viewer.elementHandle();
+  if (!embedBeforeFrameReturn) throw new Error('Cannot capture the native PDF embed element.');
+  await clickViewer();
+  await expect
+    .poll(() => viewer.evaluate((element) => document.activeElement === element))
+    .toBe(true);
+  const afterPointerFocus = await describeParentFocus(page);
+  const dialogChrome = session.dialog.getByRole('heading', { name: session.filename });
+  const chromeBox = await dialogChrome.boundingBox();
+  if (!chromeBox) throw new Error('The preview title has no visible bounding box.');
+  await page.mouse.click(chromeBox.x + chromeBox.width / 2, chromeBox.y + chromeBox.height / 2);
+  await page.waitForTimeout(500);
+  const embedStayedMountedAfterFrameReturn = await embedBeforeFrameReturn.evaluate(
+    (element) => element.isConnected && element === document.querySelector('dialog[open] embed')
+  );
+  const meRequestsAfterFrameReturn = session.api.meRequests;
+  const overlayVisibleAfterFrameReturn = await verificationOverlay.isVisible();
+  const pageFocusedAfterFrameReturn = await page.evaluate(() => document.hasFocus());
+  await expect(verificationOverlay).toBeHidden();
+  await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
+  await expect(privateContent).not.toHaveAttribute('inert', '');
+  expect(meRequestsAfterFrameReturn).toBe(meRequestsBeforeFrameReturn);
+  expect(overlayVisibleAfterFrameReturn).toBe(false);
+  expect(pageFocusedAfterFrameReturn).toBe(true);
+  expect(embedStayedMountedAfterFrameReturn).toBe(true);
+  await expect(session.dialog).toBeVisible();
+  await expect(viewer).toBeVisible();
+
+  // Escape is consumed by Chrome's PDF viewer. Observe the parent document and dialog directly.
+  await clickViewer();
+  await expect
+    .poll(() => viewer.evaluate((element) => document.activeElement === element))
+    .toBe(true);
+  const meRequestsBeforeEscape = session.api.meRequests;
+  const dialogBeforeEscape = await openDialog.elementHandle();
+  if (!dialogBeforeEscape) throw new Error('Cannot observe Escape without an open preview dialog.');
+  await page.evaluate((filename) => {
+    const dialog = Array.from(document.querySelectorAll('dialog[open]')).find((element) =>
+      element.textContent?.includes(filename)
+    );
+    if (!(dialog instanceof HTMLDialogElement)) {
+      throw new Error('Cannot observe Escape without an open preview dialog.');
+    }
+    const trace = { documentEscapeKeydowns: 0, dialogCancels: 0, dialogCloses: 0 };
+    document.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key === 'Escape') trace.documentEscapeKeydowns += 1;
+      },
+      true
+    );
+    dialog.addEventListener('cancel', () => {
+      trace.dialogCancels += 1;
+    });
+    dialog.addEventListener('close', () => {
+      trace.dialogCloses += 1;
+    });
+    Reflect.set(window, '__nativePdfEscapeTrace', trace);
+  }, session.filename);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(1_500);
+  const escapeEventTrace = await page.evaluate(
+    () =>
+      Reflect.get(window, '__nativePdfEscapeTrace') as {
+        readonly documentEscapeKeydowns: number;
+        readonly dialogCancels: number;
+        readonly dialogCloses: number;
+      }
+  );
+  const dialogStayedOpenAfterEscape = await openDialog.evaluate(
+    (element) => element instanceof HTMLDialogElement && element.isConnected && element.open
+  );
+  const escapeTriggeredVerification = session.api.meRequests > meRequestsBeforeEscape;
+  const embedStayedMountedAfterEscape = await embedBeforeFrameReturn.evaluate(
+    (element) => element.isConnected && element === document.querySelector('dialog[open] embed')
+  );
+  const overlayVisibleAfterEscape = await verificationOverlay.isVisible();
+  await testInfo.attach('native-pdf-escape-consumption-evidence', {
+    body: JSON.stringify(
+      {
+        afterPointerFocus,
+        meRequestsBeforeEscape,
+        meRequestsAfterEscape: session.api.meRequests,
+        escapeTriggeredVerification,
+        escapeEventTrace,
+        dialogStayedOpenAfterEscape,
+        embedStayedMountedAfterEscape,
+        overlayVisibleAfterEscape,
+        embedPresentAfterEscape: await openDialog.locator('embed').count(),
+      },
+      null,
+      2
+    ),
+    contentType: 'application/json',
+  });
+  expect(escapeEventTrace).toEqual({
+    documentEscapeKeydowns: 0,
+    dialogCancels: 0,
+    dialogCloses: 0,
+  });
+  expect(dialogStayedOpenAfterEscape).toBe(true);
+  await expect(verificationOverlay).toBeHidden();
+  expect(escapeTriggeredVerification).toBe(false);
+  expect(overlayVisibleAfterEscape).toBe(false);
+  expect(session.api.meRequests).toBe(meRequestsBeforeEscape);
+  expect(embedStayedMountedAfterEscape).toBe(true);
+  await expect(session.dialog).toBeVisible();
+  await expect(openDialog).toHaveCount(1);
+  await expect(viewer).toBeVisible();
+  const dialogStayedOpenAfterEscapeReload = await dialogBeforeEscape.evaluate(
+    (element) => element instanceof HTMLDialogElement && element.isConnected && element.open
+  );
+  expect(dialogStayedOpenAfterEscapeReload).toBe(true);
+
+  await session.dialog.getByRole('button', { name: 'Close', exact: true }).focus();
+  // Chrome's native PDF viewer exposes its own toolbar Tab stops between Close and Download.
+  const tabSequence = await capturePointerFocusTabSequence(page, 20);
+  const traversedStops = [...tabSequence.forward, ...tabSequence.backward];
+  const reachedControl = (sequence: readonly FocusDescriptor[], name: string) =>
+    sequence.some((item) => item.role === 'button' && item.name === name);
+  const keyboardEvidence = {
+    afterPointerFocus,
+    meRequestsBeforeFrameReturn,
+    meRequestsAfterFrameReturn,
+    overlayVisibleAfterFrameReturn,
+    pageFocusedAfterFrameReturn,
+    embedStayedMountedAfterFrameReturn,
+    escapeEventTrace,
+    escapeTriggeredVerification,
+    dialogStayedOpenAfterEscape,
+    embedStayedMountedAfterEscape,
+    dialogStayedOpenAfterEscapeReload,
+    tabSequence,
+    forwardReachedClose: reachedControl(tabSequence.forward, 'Close'),
+    forwardReachedDownload: reachedControl(tabSequence.forward, 'Download original'),
+    backwardReachedClose: reachedControl(tabSequence.backward, 'Close'),
+    backwardReachedDownload: reachedControl(tabSequence.backward, 'Download original'),
+    stayedInsideDialog: traversedStops.every((item) => item.insideDialog),
+  };
+
+  // A click at the modal's Close button works from the native viewer even though actionability
+  // checks on the browser-owned embed itself do not.
+  await clickViewer();
+  await expect
+    .poll(() => viewer.evaluate((element) => document.activeElement === element))
+    .toBe(true);
+  const meRequestsBeforeMouseClose = session.api.meRequests;
+  const closeButton = session.dialog.getByRole('button', { name: 'Close', exact: true });
+  const mouseCloseBox = await closeButton.boundingBox();
+  if (!mouseCloseBox) throw new Error('The modal Close button has no visible bounding box.');
+  await page.mouse.click(
+    mouseCloseBox.x + mouseCloseBox.width / 2,
+    mouseCloseBox.y + mouseCloseBox.height / 2
+  );
+  await expect(openDialog).toHaveCount(0);
+  await expect(previewTrigger).toHaveCount(1);
+  await expect
+    .poll(() => previewTrigger.evaluate((element) => document.activeElement === element))
+    .toBe(true);
+  const mouseCloseReturnedFocus = await previewTrigger.evaluate(
+    (element) => document.activeElement === element
+  );
+  const editorPreservedAfterMouseClose = await session.editorHandle.evaluate(
+    (element) =>
+      element.isConnected && element === document.querySelector('.tiptap[contenteditable="true"]')
+  );
+  const editorTextAfterMouseClose = await session.editor.innerText();
+  const mainScrollAfterMouseClose = await session.main.evaluate((element) => element.scrollTop);
+  const windowScrollAfterMouseClose = await page.evaluate(() => window.scrollY);
+  await page.waitForTimeout(1_500);
+  const meRequestsAfterMouseClose = session.api.meRequests;
+  const mouseCloseTriggeredVerification = meRequestsAfterMouseClose > meRequestsBeforeMouseClose;
+  expect(mouseCloseTriggeredVerification).toBe(false);
+  await expect(verificationOverlay).toBeHidden();
+  await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
+  await expect(privateContent).not.toHaveAttribute('inert', '');
+
+  await session.trigger.click();
+  await expect(session.dialog).toBeVisible();
+  await ready();
+  await expect(openDialog).toHaveCount(1);
+  const keyboardCloseButton = session.dialog.getByRole('button', {
+    name: 'Close',
+    exact: true,
+  });
+  await keyboardCloseButton.focus();
+  const meRequestsBeforeKeyboardClose = session.api.meRequests;
+  await page.keyboard.press('Enter');
+  await expect(openDialog).toHaveCount(0);
+  await expect
+    .poll(() => previewTrigger.evaluate((element) => document.activeElement === element))
+    .toBe(true);
+  const keyboardCloseReturnedFocus = await previewTrigger.evaluate(
+    (element) => document.activeElement === element
+  );
+  await page.waitForTimeout(1_500);
+  const meRequestsAfterKeyboardClose = session.api.meRequests;
+  const keyboardCloseTriggeredVerification =
+    meRequestsAfterKeyboardClose > meRequestsBeforeKeyboardClose;
+  expect(keyboardCloseTriggeredVerification).toBe(false);
+  await expect(verificationOverlay).toBeHidden();
+  await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
+  await expect(privateContent).not.toHaveAttribute('inert', '');
+
+  const editorPreserved = await session.editorHandle.evaluate(
+    (element) =>
+      element.isConnected && element === document.querySelector('.tiptap[contenteditable="true"]')
+  );
+  const evidence = {
+    attachment: session.filename,
+    ...keyboardEvidence,
+    mouseCloseReturnedFocus,
+    mouseCloseTriggeredVerification,
+    meRequestsBeforeMouseClose,
+    meRequestsAfterMouseClose,
+    keyboardCloseReturnedFocus,
+    keyboardCloseTriggeredVerification,
+    editorPreserved,
+    editorTextUnchanged: (await session.editor.innerText()) === session.editorText,
+    editorPreservedAfterMouseClose,
+    editorTextAfterMouseClose,
+    mainScrollAfterMouseClose,
+    windowScrollAfterMouseClose,
+    mainScrollTopBefore: session.mainScrollTop,
+    mainScrollTopAfter: await session.main.evaluate((element) => element.scrollTop),
+    windowScrollYBefore: session.windowScrollY,
+    windowScrollYAfter: await page.evaluate(() => window.scrollY),
+    noteWrites: session.api.noteWrites,
+  };
+  await testInfo.attach('native-pdf-pointer-modal-keyboard-evidence', {
+    body: JSON.stringify(evidence, null, 2),
+    contentType: 'application/json',
+  });
+
+  expect(
+    keyboardEvidence.forwardReachedClose &&
+      keyboardEvidence.forwardReachedDownload &&
+      keyboardEvidence.backwardReachedClose &&
+      keyboardEvidence.backwardReachedDownload &&
+      keyboardEvidence.stayedInsideDialog,
+    `Keyboard controls were not reachable within the modal: ${JSON.stringify(keyboardEvidence, null, 2)}`
+  ).toBe(true);
+  expect(dialogStayedOpenAfterEscape, JSON.stringify(evidence, null, 2)).toBe(true);
+  expect(dialogStayedOpenAfterEscapeReload, JSON.stringify(evidence, null, 2)).toBe(true);
+  expect(mouseCloseReturnedFocus, JSON.stringify(evidence, null, 2)).toBe(true);
+  expect(editorPreservedAfterMouseClose, JSON.stringify(evidence, null, 2)).toBe(true);
+  expect(editorTextAfterMouseClose, JSON.stringify(evidence, null, 2)).toBe(session.editorText);
+  expect(mainScrollAfterMouseClose, JSON.stringify(evidence, null, 2)).toBe(session.mainScrollTop);
+  expect(windowScrollAfterMouseClose, JSON.stringify(evidence, null, 2)).toBe(
+    session.windowScrollY
+  );
+  expect(keyboardCloseReturnedFocus, JSON.stringify(evidence, null, 2)).toBe(true);
+  expect(editorPreserved, JSON.stringify(evidence, null, 2)).toBe(true);
+  expect(evidence.editorTextUnchanged, JSON.stringify(evidence, null, 2)).toBe(true);
+  expect(evidence.mainScrollTopAfter, JSON.stringify(evidence, null, 2)).toBe(
+    session.mainScrollTop
+  );
+  expect(evidence.windowScrollYAfter, JSON.stringify(evidence, null, 2)).toBe(
+    session.windowScrollY
+  );
+  expect(session.api.noteWrites).toEqual([]);
+}
+async function verifyMermaidPointerModalBehavior(
+  page: Page,
+  testInfo: TestInfo,
+  session: PointerFocusSession,
+  viewer: Locator,
+  diagram: Locator,
+  ready: () => Promise<void>
+): Promise<void> {
+  await ready();
+  const diagramBox = await diagram.boundingBox();
+  if (!diagramBox) throw new Error('The rendered Mermaid diagram has no bounding box.');
+  const meRequestsBefore = session.api.meRequests;
+  await page.mouse.click(diagramBox.x + diagramBox.width / 2, diagramBox.y + diagramBox.height / 2);
+  await page.waitForTimeout(250);
+
+  const focusAfterClick = await describeParentFocus(page);
+  const viewerFocusedAfterClick = await viewer.evaluate(
+    (element) => document.activeElement === element
+  );
+  const meRequestsAfterClick = session.api.meRequests;
+  const windowFocusedAfterClick = await page.evaluate(() => document.hasFocus());
+  expect(viewerFocusedAfterClick).toBe(false);
+  expect(focusAfterClick.insideDialog).toBe(true);
+  expect(meRequestsAfterClick).toBe(meRequestsBefore);
+  expect(windowFocusedAfterClick).toBe(true);
+
+  const tabSequence = await capturePointerFocusTabSequence(page);
+  const traversedStops = [...tabSequence.forward, ...tabSequence.backward];
+  const reachedControl = (sequence: readonly FocusDescriptor[], name: string) =>
+    sequence.some((item) => item.role === 'button' && item.name === name);
+  const tabEvidence = {
+    focusAfterClick,
+    viewerFocusedAfterClick,
+    meRequestsBefore,
+    meRequestsAfterClick,
+    windowFocusedAfterClick,
+    tabSequence,
+    forwardReachedClose: reachedControl(tabSequence.forward, 'Close'),
+    forwardReachedCopySource: reachedControl(tabSequence.forward, 'Copy source'),
+    forwardReachedDownload: reachedControl(tabSequence.forward, 'Download original'),
+    backwardReachedClose: reachedControl(tabSequence.backward, 'Close'),
+    backwardReachedCopySource: reachedControl(tabSequence.backward, 'Copy source'),
+    backwardReachedDownload: reachedControl(tabSequence.backward, 'Download original'),
+    stayedInsideDialog: traversedStops.every((item) => item.insideDialog),
+  };
+
+  await page.keyboard.press('Escape');
+  await expect(openPreviewDialogDom(page, session.filename)).toHaveCount(0, { timeout: 1_000 });
+  await expect(session.trigger).toBeFocused();
+  await page.waitForTimeout(250);
+  const meRequestsAfterEscape = session.api.meRequests;
+  const editorPreserved = await session.editorHandle.evaluate(
+    (element) =>
+      element.isConnected && element === document.querySelector('.tiptap[contenteditable="true"]')
+  );
+  const evidence = {
+    attachment: session.filename,
+    ...tabEvidence,
+    escapeClosed: true,
+    focusReturnedToOpener: await session.trigger.evaluate(
+      (element) => document.activeElement === element
+    ),
+    meRequestsAfterEscape,
+    editorPreserved,
+    editorTextUnchanged: (await session.editor.innerText()) === session.editorText,
+    mainScrollTopBefore: session.mainScrollTop,
+    mainScrollTopAfter: await session.main.evaluate((element) => element.scrollTop),
+    windowScrollYBefore: session.windowScrollY,
+    windowScrollYAfter: await page.evaluate(() => window.scrollY),
+    noteWrites: session.api.noteWrites,
+  };
+  await testInfo.attach('mermaid-pointer-modal-keyboard-evidence', {
+    body: JSON.stringify(evidence, null, 2),
+    contentType: 'application/json',
+  });
+
+  expect(
+    tabEvidence.forwardReachedClose &&
+      tabEvidence.forwardReachedCopySource &&
+      tabEvidence.forwardReachedDownload &&
+      tabEvidence.backwardReachedClose &&
+      tabEvidence.backwardReachedCopySource &&
+      tabEvidence.backwardReachedDownload &&
+      tabEvidence.stayedInsideDialog,
+    `Keyboard controls were not reachable within the modal: ${JSON.stringify(tabEvidence, null, 2)}`
+  ).toBe(true);
+  expect(meRequestsAfterEscape, JSON.stringify(evidence, null, 2)).toBe(meRequestsBefore);
+  expect(evidence.focusReturnedToOpener, JSON.stringify(evidence, null, 2)).toBe(true);
+  expect(editorPreserved, JSON.stringify(evidence, null, 2)).toBe(true);
+  expect(evidence.editorTextUnchanged, JSON.stringify(evidence, null, 2)).toBe(true);
+  expect(evidence.mainScrollTopAfter, JSON.stringify(evidence, null, 2)).toBe(
+    session.mainScrollTop
+  );
+  expect(evidence.windowScrollYAfter, JSON.stringify(evidence, null, 2)).toBe(
+    session.windowScrollY
+  );
+  expect(session.api.noteWrites).toEqual([]);
+}
+
+test(
+  'pointer focus attempt on a standalone Mermaid diagram stays in the modal and Escape closes',
+  { tag: ['@AC-80.3', '@AC-80.11'] },
+  async ({ page }, testInfo) => {
+    test.setTimeout(120_000);
+    const attachment: MockAttachmentFixture = {
+      fileId: mermaidFileId,
+      originalFilename: mermaidFilename,
+      format: 'MERMAID',
+      bytes: Buffer.from(standaloneMermaidSource, 'utf8'),
+      contentType: 'text/plain; charset=UTF-8',
+    };
+    const session = await openPointerFocusSession(page, attachment);
+    const viewer = session.dialog.locator('iframe[title="Mermaid diagram preview"]');
+    const svg = session.dialog.frameLocator('[title="Mermaid diagram preview"]').locator('svg');
+    const ready = async () => {
+      await expect(session.dialog.locator('[data-state="ready"]')).toBeVisible({
+        timeout: 60_000,
+      });
+      await expectMermaidDiagramVisiblySized(page, viewer, svg, 'light');
+    };
+    await expect(viewer).toHaveAttribute('tabindex', '-1');
+    await expect(session.dialog.getByRole('button', { name: 'Download original' })).toBeEnabled();
+    await verifyMermaidPointerModalBehavior(page, testInfo, session, viewer, svg, ready);
+  }
+);
+
+test(
+  'pointer focus attempt on embedded Mermaid stays in the modal and Escape closes',
+  { tag: ['@AC-80.3', '@AC-80.11'] },
+  async ({ page }, testInfo) => {
+    test.setTimeout(120_000);
+    const attachment: MockAttachmentFixture = {
+      fileId: markdownFileId,
+      originalFilename: markdownFilename,
+      format: 'MD',
+      bytes: markdownBytes,
+      contentType: 'text/plain; charset=UTF-8',
+    };
+    const session = await openPointerFocusSession(page, attachment);
+    const slot = session.dialog.getByTestId('markdown-mermaid-slot-0');
+    const viewer = slot.locator('iframe[title="Mermaid diagram preview"]');
+    const svg = slot.frameLocator('[title="Mermaid diagram preview"]').locator('svg');
+    const ready = async () => {
+      await expect(
+        session.dialog.getByRole('heading', { name: 'Read-only attachment proof' })
+      ).toBeVisible();
+      await expect(slot.locator('[data-state="ready"]')).toBeVisible({ timeout: 60_000 });
+      await expectMermaidDiagramVisiblySized(page, viewer, svg, 'light');
+      await expect(session.dialog.locator('[data-markdown-preview] table')).toBeVisible();
+      await expect(session.dialog.locator('[data-markdown-preview] pre code')).toContainText(
+        'code-content'
+      );
+    };
+    await expect(viewer).toHaveAttribute('tabindex', '-1');
+    await expect(session.dialog.getByRole('button', { name: 'Download original' })).toBeEnabled();
+    await verifyMermaidPointerModalBehavior(page, testInfo, session, viewer, svg, ready);
+  }
+);
+
+test(
+  'headed native PDF Escape stays in the viewer and Close works by mouse and keyboard',
+  { tag: ['@AC-80.3', '@AC-80.11'] },
+  async ({ page }, testInfo) => {
+    test.skip(
+      testInfo.project.use.headless !== false || testInfo.project.use.channel !== 'chrome',
+      'The native PDF proof requires headed Google Chrome; headless PDF presence is not evidence.'
+    );
+    test.setTimeout(120_000);
+    const attachment: MockAttachmentFixture = {
+      fileId: pdfFileId,
+      originalFilename: pdfFilename,
+      format: 'PDF',
+      bytes: BENIGN_PREVIEW_PDF.buffer,
+      contentType: 'application/pdf',
+    };
+    const session = await openPointerFocusSession(page, attachment);
+    const viewer = session.dialog.locator(`embed[title="PDF preview: ${pdfFilename}"]`);
+    const ready = async () => {
+      await expect(viewer).toBeVisible();
+      await expect
+        .poll(() => page.frames().some((frame) => frame.url().startsWith('chrome-extension://')), {
+          timeout: 30_000,
+        })
+        .toBe(true);
+      expect(await waitForNativePdfMarker(page, viewer)).toBeGreaterThan(300);
+    };
+    const clickViewer = async () => {
+      await expect(viewer).toBeVisible({ timeout: 5_000 });
+      const box = await viewer.boundingBox();
+      if (!box) throw new Error('The native PDF viewer has no visible bounding box.');
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    };
+
+    await expect(session.dialog.getByRole('button', { name: 'Download original' })).toBeEnabled();
+    await verifyNativePdfPointerFocusModalBehavior(
+      page,
+      testInfo,
+      session,
+      viewer,
+      clickViewer,
+      ready
+    );
+  }
+);
 
 test(
   'read-only Markdown recovery keeps loading, retry and download feedback accessible',
@@ -849,6 +1561,7 @@ test(
     await openMockEditor(page);
     const trigger = page.getByRole('button', { name: `Preview ${markdownFilename}`, exact: true });
     const dialog = page.getByRole('dialog', { name: markdownFilename, exact: true });
+    const openDialog = openPreviewDialogDom(page, markdownFilename);
     const heldPreviewStarted = api.holdPreview();
     await trigger.click();
     await heldPreviewStarted;
@@ -856,9 +1569,9 @@ test(
     api.changeUser(81);
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect.poll(() => api.meRequests).toBeGreaterThan(1);
-    await expect(dialog).toHaveCount(0);
+    await expect(openDialog).toHaveCount(0);
     await api.releasePreview();
-    await expect(dialog).toHaveCount(0);
+    await expect(openDialog).toHaveCount(0);
     expect(api.previewRequests).toEqual([markdownFileId]);
 
     api.changeUser(80);

@@ -252,7 +252,7 @@ export function MermaidPreview({
             aria-hidden={state.status !== 'ready'}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
-            className="w-full rounded-md border border-border bg-background"
+            className="pointer-events-none w-full rounded-md border border-border bg-background"
             style={{
               height: state.status === 'ready' ? `${state.height}px` : '16rem',
               position: state.status === 'ready' ? 'static' : 'absolute',
