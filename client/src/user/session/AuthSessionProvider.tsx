@@ -67,6 +67,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   const generationRef = useRef(0);
   const lastMarkerRef = useRef(readSessionMarker());
   const blurredIntoFrameRef = useRef(false);
+  const silentCheckRef = useRef<number | null>(null);
   const lastVerifiedUserIdRef = useRef<number | null>(null);
   const inFlightRef = useRef<{ generation: number; promise: Promise<void> } | null>(null);
 
@@ -129,6 +130,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   const verifySession = useCallback(
     async (cancelCurrentUserQuery = true): Promise<void> => {
       const generation = ++generationRef.current;
+      silentCheckRef.current = null;
       const previous = stateRef.current;
       const epoch = previous.epoch + 1;
       updateState({ ...previous, phase: 'verifying', userId: null, epoch });
@@ -160,12 +162,41 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     [acceptVerifiedUser, handleVerificationFailure, queryClient, updateState]
   );
 
+  const revalidateSessionSilently = useCallback(async (): Promise<void> => {
+    if (inFlightRef.current || silentCheckRef.current !== null) return;
+
+    const generation = ++generationRef.current;
+    silentCheckRef.current = generation;
+    try {
+      const response = await userApi.getCurrentUser();
+      if (generation !== generationRef.current) return;
+
+      const current = stateRef.current;
+      if (
+        current.phase === 'verified' &&
+        current.userId === response.data.id &&
+        lastVerifiedUserIdRef.current === response.data.id
+      ) {
+        queryClient.setQueryData(['me'], response.data);
+        return;
+      }
+
+      acceptVerifiedUser(response.data, current.epoch + 1);
+    } catch (error) {
+      if (generation !== generationRef.current) return;
+      handleVerificationFailure(error, stateRef.current.epoch + 1);
+    } finally {
+      if (silentCheckRef.current === generation) silentCheckRef.current = null;
+    }
+  }, [acceptVerifiedUser, handleVerificationFailure, queryClient]);
+
   const acceptLocalAuthentication = useCallback(
     (user: CurrentUserResponse) => {
       const previous = stateRef.current;
       const priorOwnerId = lastVerifiedUserIdRef.current;
       const changedOwner = priorOwnerId !== null && priorOwnerId !== user.id;
       generationRef.current += 1;
+      silentCheckRef.current = null;
       inFlightRef.current = null;
       void queryClient.cancelQueries({ queryKey: ['me'], exact: true });
       if (changedOwner) {
@@ -188,6 +219,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   const acceptLocalLogout = useCallback(() => {
     const previous = stateRef.current;
     generationRef.current += 1;
+    silentCheckRef.current = null;
     lastVerifiedUserIdRef.current = null;
     signalExplicitLogout();
     inFlightRef.current = null;
@@ -208,6 +240,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       if (requestEpoch !== previous.epoch || previous.phase !== 'verified') return;
 
       generationRef.current += 1;
+      silentCheckRef.current = null;
       lastVerifiedUserIdRef.current = null;
       inFlightRef.current = null;
       queryClient.removeQueries({ queryKey: ['me'], exact: true });
@@ -248,7 +281,12 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       const markerChanged = observeMarker(marker);
       const returnedFromFrame = blurredIntoFrameRef.current;
       blurredIntoFrameRef.current = false;
-      if (!markerChanged && !returnedFromFrame && !inFlightRef.current) void verifySession();
+      if (markerChanged || inFlightRef.current) return;
+      if (returnedFromFrame) {
+        void revalidateSessionSilently();
+        return;
+      }
+      void verifySession();
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -272,7 +310,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       window.removeEventListener('focus', handleResume);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [handleProtectedUnauthorized, signalExplicitLogout, verifySession]);
+  }, [handleProtectedUnauthorized, revalidateSessionSilently, signalExplicitLogout, verifySession]);
 
   const value = useMemo<AuthSessionValue>(
     () => ({

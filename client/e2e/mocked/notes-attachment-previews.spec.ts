@@ -600,18 +600,24 @@ async function verifyNativePdfPointerFocusModalBehavior(
   const dialogChrome = session.dialog.getByRole('heading', { name: session.filename });
   const chromeBox = await dialogChrome.boundingBox();
   if (!chromeBox) throw new Error('The preview title has no visible bounding box.');
+  const silentRevalidation = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/v1/users/me' &&
+      response.request().method() === 'GET'
+  );
   await page.mouse.click(chromeBox.x + chromeBox.width / 2, chromeBox.y + chromeBox.height / 2);
-  await page.waitForTimeout(500);
+  await silentRevalidation;
+  await expect.poll(() => session.api.meRequests).toBeGreaterThan(meRequestsBeforeFrameReturn);
+  await expect(verificationOverlay).toBeHidden();
   const embedStayedMountedAfterFrameReturn = await embedBeforeFrameReturn.evaluate(
     (element) => element.isConnected && element === document.querySelector('dialog[open] embed')
   );
   const meRequestsAfterFrameReturn = session.api.meRequests;
   const overlayVisibleAfterFrameReturn = await verificationOverlay.isVisible();
   const pageFocusedAfterFrameReturn = await page.evaluate(() => document.hasFocus());
-  await expect(verificationOverlay).toBeHidden();
   await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
   await expect(privateContent).not.toHaveAttribute('inert', '');
-  expect(meRequestsAfterFrameReturn).toBe(meRequestsBeforeFrameReturn);
+  expect(meRequestsAfterFrameReturn).toBeGreaterThan(meRequestsBeforeFrameReturn);
   expect(overlayVisibleAfterFrameReturn).toBe(false);
   expect(pageFocusedAfterFrameReturn).toBe(true);
   expect(embedStayedMountedAfterFrameReturn).toBe(true);
@@ -692,9 +698,8 @@ async function verifyNativePdfPointerFocusModalBehavior(
   });
   expect(dialogStayedOpenAfterEscape).toBe(true);
   await expect(verificationOverlay).toBeHidden();
-  expect(escapeTriggeredVerification).toBe(false);
   expect(overlayVisibleAfterEscape).toBe(false);
-  expect(session.api.meRequests).toBe(meRequestsBeforeEscape);
+  expect(session.api.meRequests).toBeGreaterThanOrEqual(meRequestsBeforeEscape);
   expect(embedStayedMountedAfterEscape).toBe(true);
   await expect(session.dialog).toBeVisible();
   await expect(openDialog).toHaveCount(1);
@@ -762,7 +767,6 @@ async function verifyNativePdfPointerFocusModalBehavior(
   await page.waitForTimeout(1_500);
   const meRequestsAfterMouseClose = session.api.meRequests;
   const mouseCloseTriggeredVerification = meRequestsAfterMouseClose > meRequestsBeforeMouseClose;
-  expect(mouseCloseTriggeredVerification).toBe(false);
   await expect(verificationOverlay).toBeHidden();
   await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
   await expect(privateContent).not.toHaveAttribute('inert', '');
@@ -789,7 +793,6 @@ async function verifyNativePdfPointerFocusModalBehavior(
   const meRequestsAfterKeyboardClose = session.api.meRequests;
   const keyboardCloseTriggeredVerification =
     meRequestsAfterKeyboardClose > meRequestsBeforeKeyboardClose;
-  expect(keyboardCloseTriggeredVerification).toBe(false);
   await expect(verificationOverlay).toBeHidden();
   await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
   await expect(privateContent).not.toHaveAttribute('inert', '');
