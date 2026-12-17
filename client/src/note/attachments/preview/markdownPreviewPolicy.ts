@@ -17,6 +17,7 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
   let index = 0;
   let quoteDepth = 0;
   let column = 0;
+  let quoteContentColumn = 0;
   let atContainerPrefix = true;
   let listMarkerAllowed = true;
   let thematicBreakChecked = false;
@@ -29,6 +30,7 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
       index += 1;
       quoteDepth = 0;
       column = 0;
+      quoteContentColumn = 0;
       atContainerPrefix = true;
       listMarkerAllowed = true;
       thematicBreakChecked = false;
@@ -51,9 +53,17 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
       column = advanceMarkdownColumn(column, character);
       index += 1;
       const separator = source[index];
-      if (separator === ' ' || separator === '\t') {
+      if (separator === ' ') {
         column = advanceMarkdownColumn(column, separator);
         index += 1;
+        quoteContentColumn = column;
+      } else if (separator === '\t') {
+        // The quote separator consumes one column; the rest of the tab is indentation.
+        quoteContentColumn = column + 1;
+        column = advanceMarkdownColumn(column, separator);
+        index += 1;
+      } else {
+        quoteContentColumn = column;
       }
       listMarkerAllowed = true;
       thematicBreakChecked = false;
@@ -73,9 +83,9 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
     if (listMarkerAllowed) {
       const markerEnd = markdownListMarkerEnd(source, index);
       if (markerEnd !== null) {
-        const markerColumn = column;
+        const markerColumn = column - quoteContentColumn;
         const markerWidth = markerEnd - index;
-        const afterMarkerColumn = markerColumn + markerWidth;
+        const afterMarkerColumn = column + markerWidth;
         const padding = markdownListPadding(source, markerEnd, afterMarkerColumn);
         recordMarkdownListMarker(
           activeLists,

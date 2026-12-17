@@ -12,12 +12,15 @@ import {
 
 interface MarkdownNode {
   readonly type: string;
+  readonly value?: string;
   readonly children?: readonly MarkdownNode[];
 }
 
 interface MarkdownStructure {
+  readonly containerDepth: number;
   readonly listDepth: number;
   readonly blockquoteDepth: number;
+  readonly lazyContinuationContainerDepth: number | null;
   readonly thematicBreakCount: number;
 }
 
@@ -27,9 +30,11 @@ function inspectPreviewMarkdownStructure(source: string): MarkdownStructure {
   // Mirrors MarkdownPreview's remark-parse + remark-gfm pipeline; remark-parse builds mdast via
   // mdast-util-from-markdown.
   const root = previewMarkdownParser.parse(source) as unknown as MarkdownNode;
-  const pending = [{ node: root, listDepth: 0, blockquoteDepth: 0 }];
+  const pending = [{ node: root, listDepth: 0, blockquoteDepth: 0, containerDepth: 0 }];
+  let containerDepth = 0;
   let listDepth = 0;
   let blockquoteDepth = 0;
+  let lazyContinuationContainerDepth: number | null = null;
   let thematicBreakCount = 0;
 
   while (pending.length > 0) {
@@ -38,15 +43,36 @@ function inspectPreviewMarkdownStructure(source: string): MarkdownStructure {
     const nextListDepth = current.listDepth + (current.node.type === 'list' ? 1 : 0);
     const nextBlockquoteDepth =
       current.blockquoteDepth + (current.node.type === 'blockquote' ? 1 : 0);
+    const nextContainerDepth =
+      current.containerDepth +
+      (current.node.type === 'blockquote' || current.node.type === 'list' ? 1 : 0);
+    containerDepth = Math.max(containerDepth, nextContainerDepth);
     listDepth = Math.max(listDepth, nextListDepth);
     blockquoteDepth = Math.max(blockquoteDepth, nextBlockquoteDepth);
+    if (
+      current.node.type === 'paragraph' &&
+      current.node.children?.some((child) => child.value?.includes('lazy continuation'))
+    ) {
+      lazyContinuationContainerDepth = current.containerDepth;
+    }
     if (current.node.type === 'thematicBreak') thematicBreakCount += 1;
     for (const child of current.node.children ?? []) {
-      pending.push({ node: child, listDepth: nextListDepth, blockquoteDepth: nextBlockquoteDepth });
+      pending.push({
+        node: child,
+        listDepth: nextListDepth,
+        blockquoteDepth: nextBlockquoteDepth,
+        containerDepth: nextContainerDepth,
+      });
     }
   }
 
-  return { listDepth, blockquoteDepth, thematicBreakCount };
+  return {
+    containerDepth,
+    listDepth,
+    blockquoteDepth,
+    lazyContinuationContainerDepth,
+    thematicBreakCount,
+  };
 }
 
 function applyNodeBudget(tree: unknown) {
@@ -152,6 +178,67 @@ function makeNestedBlockquoteThematicBreakSource(quoteDepth: number, thematicBre
   return `${'> '.repeat(quoteDepth)}${thematicBreak}`;
 }
 
+function makeShiftingQuotedListSource(
+  listLines: number,
+  leadingSpaces: (lineIndex: number) => number = () => 0
+) {
+  return [
+    `${' '.repeat(leadingSpaces(0))}> - a`,
+    ...Array.from(
+      { length: listLines - 1 },
+      (_, index) => `${' '.repeat(leadingSpaces(index + 1))}> ${'  '.repeat(index + 1)}- a`
+    ),
+  ].join('\n');
+}
+
+function makeShiftingNestedQuoteListSource(listLines: number) {
+  return Array.from({ length: listLines }, (_, index) => {
+    const leadingIndent = ' '.repeat(index === 0 ? 3 : (index - 1) % 4);
+    const quoteMarkers = index % 2 === 0 ? '> > ' : '>> ';
+    const listIndent = '  '.repeat(index);
+    return `${leadingIndent}${quoteMarkers}${listIndent}- a`;
+  }).join('\n');
+}
+
+function makeTabSeparatedQuoteListSource(listLines: number) {
+  return [
+    '>\t- a',
+    ...Array.from({ length: listLines - 1 }, (_, index) => `>\t${'  '.repeat(index + 1)}- a`),
+  ].join('\n');
+}
+
+function makePartiallyConsumedQuoteTabListSource(listLines: number) {
+  return [
+    '> - a',
+    ...Array.from({ length: listLines - 1 }, (_, index) => `>\t${'  '.repeat(index)}- a`),
+  ].join('\n');
+}
+
+function makeNestedPartiallyConsumedQuoteTabsListSource(listLines: number) {
+  return [
+    '> > - a',
+    ...Array.from({ length: listLines - 1 }, (_, index) => `>\t>\t${'  '.repeat(index)}- a`),
+  ].join('\n');
+}
+
+function makeCompactMixedQuoteListContinuationSource(innerListLines: number) {
+  return [
+    '   > - > - a',
+    ...Array.from({ length: innerListLines - 1 }, (_, index) => {
+      const nestedListDepth = index + 1;
+      return `${' '.repeat(index % 4)}>   > ${'  '.repeat(nestedListDepth)}- a`;
+    }),
+  ].join('\n');
+}
+
+function makeQuotedListWithLazyContinuation(listLines: number) {
+  return [
+    '> - paragraph',
+    'lazy continuation',
+    ...Array.from({ length: listLines - 1 }, (_, index) => `>   ${'  '.repeat(index)}- a`),
+  ].join('\n');
+}
+
 const compactListFixtures: ReadonlyArray<readonly [string, (depth: number) => string]> = [
   ['compact bullets', makeCompactBulletSource],
   ['four-space padding at the first marker', makeFourSpacePaddedCompactBulletSource],
@@ -207,6 +294,108 @@ describe('markdownPreviewPolicy', () => {
       expect(isMarkdownNestingDepthExceeded(source)).toBe(false);
     }
   );
+
+  it.each([
+    ['the reproduced three-space first line', 256, 257],
+    ['the reproduced three-space first line at the accepted boundary', 255, 256],
+  ])('counts parser-confirmed quote/list containers for %s', (_name, listLines, expectedDepth) => {
+    const source = makeShiftingQuotedListSource(listLines, (lineIndex) =>
+      lineIndex === 0 ? 3 : 0
+    );
+    expect(inspectPreviewMarkdownStructure(source).containerDepth).toBe(expectedDepth);
+    expect(isMarkdownNestingDepthExceeded(source)).toBe(expectedDepth > MAX_MARKDOWN_NESTING_DEPTH);
+  });
+
+  it.each([
+    ['varying 0–3 leading spaces', makeShiftingQuotedListSource],
+    ['nested quotes with alternating optional quote spaces', makeShiftingNestedQuoteListSource],
+  ])('matches parser-confirmed depth for %s', (_name, makeSource) => {
+    for (const [lineCount, expectedDepth] of [
+      [255, MAX_MARKDOWN_NESTING_DEPTH],
+      [256, MAX_MARKDOWN_NESTING_DEPTH + 1],
+    ] as const) {
+      const source =
+        makeSource === makeShiftingQuotedListSource
+          ? makeSource(lineCount, (lineIndex) => (lineIndex === 0 ? 3 : (lineIndex - 1) % 4))
+          : makeSource(lineCount - 1);
+      expect(inspectPreviewMarkdownStructure(source).containerDepth).toBe(expectedDepth);
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(
+        expectedDepth > MAX_MARKDOWN_NESTING_DEPTH
+      );
+    }
+  });
+
+  it('counts parser-confirmed quote/list containers when a tab follows the quote marker', () => {
+    for (const [lineCount, expectedDepth] of [
+      [255, MAX_MARKDOWN_NESTING_DEPTH],
+      [256, MAX_MARKDOWN_NESTING_DEPTH + 1],
+    ] as const) {
+      const source = makeTabSeparatedQuoteListSource(lineCount);
+      expect(inspectPreviewMarkdownStructure(source).containerDepth).toBe(expectedDepth);
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(
+        expectedDepth > MAX_MARKDOWN_NESTING_DEPTH
+      );
+    }
+  });
+
+  it('counts a quote-tab list at 256 and rejects it at 257 parser-confirmed containers', () => {
+    for (const [listLines, expectedDepth] of [
+      [255, MAX_MARKDOWN_NESTING_DEPTH],
+      [256, MAX_MARKDOWN_NESTING_DEPTH + 1],
+    ] as const) {
+      const source = makePartiallyConsumedQuoteTabListSource(listLines);
+      expect(inspectPreviewMarkdownStructure(source).containerDepth).toBe(expectedDepth);
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(
+        expectedDepth > MAX_MARKDOWN_NESTING_DEPTH
+      );
+    }
+  });
+
+  it('counts nested quote tabs at 256 and rejects them at 257 parser-confirmed containers', () => {
+    for (const [listLines, expectedDepth] of [
+      [254, MAX_MARKDOWN_NESTING_DEPTH],
+      [255, MAX_MARKDOWN_NESTING_DEPTH + 1],
+    ] as const) {
+      const source = makeNestedPartiallyConsumedQuoteTabsListSource(listLines);
+      expect(inspectPreviewMarkdownStructure(source).containerDepth).toBe(expectedDepth);
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(
+        expectedDepth > MAX_MARKDOWN_NESTING_DEPTH
+      );
+    }
+  });
+
+  it('confirms parser depth for a tab after each compact list marker at 256 and 257', () => {
+    for (const depth of [MAX_MARKDOWN_NESTING_DEPTH, MAX_MARKDOWN_NESTING_DEPTH + 1]) {
+      const source = makeTabPaddedCompactBulletSource(depth);
+      expect(inspectPreviewMarkdownStructure(source)).toMatchObject({
+        containerDepth: depth,
+        listDepth: depth,
+      });
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(depth > MAX_MARKDOWN_NESTING_DEPTH);
+    }
+  });
+
+  it('counts compact mixed quote/list nesting continued over later lines', () => {
+    for (const [innerListLines, expectedDepth] of [
+      [253, MAX_MARKDOWN_NESTING_DEPTH],
+      [254, MAX_MARKDOWN_NESTING_DEPTH + 1],
+    ] as const) {
+      const source = makeCompactMixedQuoteListContinuationSource(innerListLines);
+      expect(inspectPreviewMarkdownStructure(source).containerDepth).toBe(expectedDepth);
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(
+        expectedDepth > MAX_MARKDOWN_NESTING_DEPTH
+      );
+    }
+  });
+
+  it('keeps a lazy continuation line inside the parser-confirmed quoted list depth', () => {
+    const source = makeQuotedListWithLazyContinuation(255);
+    expect(inspectPreviewMarkdownStructure(source)).toMatchObject({
+      containerDepth: MAX_MARKDOWN_NESTING_DEPTH,
+      lazyContinuationContainerDepth: 2,
+    });
+    expect(isMarkdownNestingDepthExceeded(source)).toBe(false);
+  });
 
   it.each(compactListFixtures)(
     'rejects parser-confirmed 257 levels for %s',
