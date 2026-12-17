@@ -1,6 +1,5 @@
 import {
   Children,
-  Component,
   Suspense,
   isValidElement,
   useCallback,
@@ -10,7 +9,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { ErrorInfo, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -32,38 +31,6 @@ export interface MarkdownPreviewProps {
   readonly theme: 'light' | 'dark';
   readonly identity: PreviewIdentity;
   readonly onFailure: (failure: PreviewFailure) => void;
-}
-
-interface MarkdownErrorBoundaryProps {
-  readonly children: ReactNode;
-  readonly onFailure: (failure: PreviewFailure) => void;
-}
-
-interface MarkdownErrorBoundaryState {
-  readonly failed: boolean;
-}
-
-class MarkdownErrorBoundary extends Component<
-  MarkdownErrorBoundaryProps,
-  MarkdownErrorBoundaryState
-> {
-  state: MarkdownErrorBoundaryState = { failed: false };
-
-  static getDerivedStateFromError(): MarkdownErrorBoundaryState {
-    return { failed: true };
-  }
-
-  componentDidCatch(_error: Error, _info: ErrorInfo) {
-    this.props.onFailure(previewFailures.invalidContent);
-  }
-
-  render() {
-    if (this.state.failed) {
-      return <MarkdownUnavailable />;
-    }
-
-    return this.props.children;
-  }
 }
 
 function MarkdownUnavailable() {
@@ -96,14 +63,18 @@ export function MarkdownPreview({ source, theme, identity, onFailure }: Markdown
   }
 
   return (
-    <MarkdownErrorBoundary key={identityKey} onFailure={onFailure}>
+    <PreviewRendererErrorBoundary
+      key={identityKey}
+      onError={() => onFailure(previewFailures.invalidContent)}
+      fallback={<MarkdownUnavailable />}
+    >
       <MarkdownDocument
         key={JSON.stringify([identityKey, source, theme])}
         source={source}
         theme={theme}
         identity={identity}
       />
-    </MarkdownErrorBoundary>
+    </PreviewRendererErrorBoundary>
   );
 }
 
@@ -144,20 +115,20 @@ function MarkdownDocument({
 
   const components: Components = {
     h1: ({ children, id }) => (
-      <h1 id={id} className="break-words text-2xl font-semibold leading-tight">
+      <h1 id={id} className="break-words text-balance text-2xl font-semibold leading-tight">
         {children}
       </h1>
     ),
     h2: ({ children, id }) => (
       <h2
         id={id}
-        className="break-words border-b border-border pb-2 text-xl font-semibold leading-tight"
+        className="break-words border-b border-border pb-2 text-balance text-xl font-semibold leading-tight"
       >
         {children}
       </h2>
     ),
     h3: ({ children, id }) => (
-      <h3 id={id} className="break-words text-lg font-semibold leading-snug">
+      <h3 id={id} className="break-words text-balance text-lg font-semibold leading-snug">
         {children}
       </h3>
     ),
@@ -178,7 +149,14 @@ function MarkdownDocument({
     ),
     p: ({ children }) => <p className="break-words leading-7">{children}</p>,
     ul: ({ children }) => <ul className="list-disc space-y-1 pl-6">{children}</ul>,
-    ol: ({ children }) => <ol className="list-decimal space-y-1 pl-6">{children}</ol>,
+    ol: ({ children, start }) => (
+      <ol
+        start={typeof start === 'number' ? start : undefined}
+        className="list-decimal space-y-1 pl-6"
+      >
+        {children}
+      </ol>
+    ),
     li: ({ children }) => <li className="break-words pl-1">{children}</li>,
     blockquote: ({ children }) => (
       <blockquote className="border-l-2 border-border pl-4 text-muted-foreground">
@@ -210,12 +188,10 @@ function MarkdownDocument({
               const scrollContainer = preview?.closest<HTMLElement>(
                 '[data-preview-scroll-container]'
               );
-              const targetId = link.id.startsWith('user-content-')
-                ? link.id
-                : `user-content-${link.id}`;
-              const target = Array.from(preview?.querySelectorAll<HTMLElement>('[id]') ?? []).find(
-                (element) => element.id === targetId
-              );
+              const targets = Array.from(preview?.querySelectorAll<HTMLElement>('[id]') ?? []);
+              const target =
+                targets.find((element) => element.id === `user-content-${link.id}`) ??
+                targets.find((element) => element.id === link.id);
               if (scrollContainer && target) {
                 scrollContainer.scrollTop +=
                   target.getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top;

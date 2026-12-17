@@ -138,6 +138,16 @@ describe('MarkdownPreview', () => {
     expect(onFailure).not.toHaveBeenCalled();
   });
 
+  it('preserves an explicit ordered-list start and leaves implicit lists at one', () => {
+    const { container } = renderMarkdown('3. Third\n4. Fourth\n\nFirst list:\n\n1. First');
+    const lists = Array.from(container.querySelectorAll<HTMLOListElement>('ol'));
+
+    expect(lists).toHaveLength(2);
+    expect(lists[0]).toHaveAttribute('start', '3');
+    expect(lists[1]).not.toHaveAttribute('start');
+    expect(lists[1]?.start).toBe(1);
+  });
+
   it('drops raw HTML elements and their active attributes instead of mounting them', () => {
     renderMarkdown(
       '<script>window.__markdownAttack = true</script>\n\n' +
@@ -383,6 +393,62 @@ describe('MarkdownPreview', () => {
     expect(fragmentLink).toHaveAttribute('href', '#user-content-intro');
     fireEvent.click(fragmentLink);
     expect(window.location.hash).not.toBe('#user-content-intro');
+  });
+
+  it('resolves an already-prefixed bare slug to the corresponding doubly-prefixed heading', () => {
+    const outsideTarget = document.createElement('div');
+    outsideTarget.id = 'user-content-user-content-intro';
+    outsideTarget.scrollTop = 17;
+    document.body.append(outsideTarget);
+    const { container, unmount } = render(
+      <div data-testid="preview-scroll-container" data-preview-scroll-container>
+        <MarkdownPreview
+          source={'[jump to intro](#user-content-intro)\n\n# User Content Intro'}
+          theme="light"
+          identity={identity}
+          onFailure={vi.fn()}
+        />
+      </div>
+    );
+    const scrollContainer = screen.getByTestId('preview-scroll-container');
+    const heading = container.querySelector<HTMLElement>('h1');
+    expect(heading).toHaveAttribute('id', 'user-content-user-content-intro');
+    scrollContainer.scrollTop = 10;
+    vi.spyOn(scrollContainer, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 100,
+      top: 100,
+      right: 500,
+      bottom: 500,
+      left: 0,
+      width: 500,
+      height: 400,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(heading as HTMLElement, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 280,
+      top: 280,
+      right: 400,
+      bottom: 320,
+      left: 0,
+      width: 400,
+      height: 40,
+      toJSON: () => ({}),
+    });
+
+    const fragmentLink = screen.getByRole('link', { name: 'jump to intro' });
+    const originalHash = window.location.hash;
+    const originalHistoryLength = window.history.length;
+    fireEvent.click(fragmentLink);
+
+    expect(scrollContainer.scrollTop).toBe(190);
+    expect(outsideTarget.scrollTop).toBe(17);
+    expect(window.location.hash).toBe(originalHash);
+    expect(window.history.length).toBe(originalHistoryLength);
+
+    unmount();
+    outsideTarget.remove();
   });
 
   it.each([

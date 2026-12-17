@@ -83,7 +83,10 @@ export function AttachmentPreviewDialog({
     >
       <header className="flex shrink-0 items-start justify-between gap-4 border-b border-border px-4 py-4 sm:px-6">
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} className="text-lg font-semibold leading-6 [overflow-wrap:anywhere]">
+          <h2
+            id={titleId}
+            className="text-balance text-lg font-semibold leading-6 [overflow-wrap:anywhere]"
+          >
             {attachment.originalFilename}
           </h2>
           <p id={metadataId} className="mt-1 text-sm text-muted-foreground">
@@ -212,7 +215,7 @@ function PreviewFailureView({
       aria-live={failure.retryable ? 'polite' : 'assertive'}
       className="mx-auto flex min-h-64 max-w-xl flex-col items-center justify-center gap-3 p-6 text-center"
     >
-      <h3 className="text-base font-semibold">{title}</h3>
+      <h3 className="text-balance text-base font-semibold">{title}</h3>
       <p className="text-sm leading-6 text-muted-foreground">{failure.message}</p>
       {downloadOnly && (
         <p className="text-sm leading-6 text-muted-foreground">
