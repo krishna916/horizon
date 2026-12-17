@@ -219,6 +219,9 @@ export function NoteFilesSection({
   const downloadGeneration = useRef(0);
   const previewOpener = useRef<HTMLElement | null>(null);
   const filesSection = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (selectedPreview === null) previewOpener.current = null;
+  }, [selectedPreview]);
   const liveIdentity = useRef<LiveAttachmentIdentity>({
     noteId,
     files,
@@ -361,6 +364,19 @@ export function NoteFilesSection({
     files.some((file) => matchesAttachment(file, selectedAttachment));
   const selectedFileWasRemoved =
     selectedAttachment !== null && !filesLoading && !filesError && !selectedFileIsPresent;
+  const selectedPreviewInvalidated =
+    selectedPreview !== null &&
+    (phase === 'retryable-error' ||
+      phase === 'unauthenticated' ||
+      ownerRevision !== selectedPreview.ownerRevision ||
+      (phase === 'verified' && verifiedUserId !== selectedPreview.sessionUserId) ||
+      selectedPreview.noteId !== noteId ||
+      disabled ||
+      selectedFileWasRemoved ||
+      removeTarget !== null);
+  if (selectedPreviewInvalidated) {
+    setSelectedPreview(null);
+  }
   const previewAttachment =
     selectedAttachment && (selectedFileIsPresent || filesLoading || filesError)
       ? selectedAttachment

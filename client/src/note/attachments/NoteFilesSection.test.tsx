@@ -812,8 +812,10 @@ describe('NoteFilesSection', () => {
     await waitFor(() => expect(previewTrigger).toHaveFocus());
   });
 
-  it('closes the retained preview shell when re-verification fails', async () => {
+  it('does not reopen a preview after failed verification until the user opens it again', async () => {
     const harness = await openAuthorizedPdfPreview();
+    const dialog = harness.dialog;
+    const previewTrigger = harness.previewTrigger;
     authSessionState.value = {
       phase: 'verifying',
       verifiedUserId: null,
@@ -823,7 +825,11 @@ describe('NoteFilesSection', () => {
     };
     setCurrentSessionEpoch(1);
     harness.rerenderFiles();
-    expect(screen.getByRole('dialog', { name: attachment.originalFilename })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: attachment.originalFilename })).toBe(dialog);
+    expect(screen.getByText('Loading preview…')).toBeInTheDocument();
+    expect(
+      screen.queryByTitle(`PDF preview: ${attachment.originalFilename}`)
+    ).not.toBeInTheDocument();
 
     authSessionState.value = {
       phase: 'retryable-error',
@@ -836,6 +842,133 @@ describe('NoteFilesSection', () => {
     harness.rerenderFiles();
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    authSessionState.value = {
+      phase: 'verifying',
+      verifiedUserId: null,
+      ownerRevision: 0,
+      epoch: 2,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(2);
+    harness.rerenderFiles();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    authSessionState.value = {
+      phase: 'verified',
+      verifiedUserId: 12,
+      ownerRevision: 0,
+      epoch: 2,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(2);
+    harness.rerenderFiles();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(harness.preview).toHaveBeenCalledOnce();
+
+    fireEvent.click(previewTrigger);
+    const reopenedDialog = await screen.findByRole('dialog', {
+      name: attachment.originalFilename,
+    });
+    expect(reopenedDialog).not.toBe(dialog);
+    await waitFor(() => expect(harness.preview).toHaveBeenCalledTimes(2));
+  });
+
+  it('does not reopen a preview after unauthenticated state and same-owner login', async () => {
+    const harness = await openAuthorizedPdfPreview();
+    const previewTrigger = harness.previewTrigger;
+    authSessionState.value = {
+      phase: 'unauthenticated',
+      verifiedUserId: null,
+      ownerRevision: 1,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    setCurrentOwnerRevision(1);
+    harness.rerenderFiles();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    authSessionState.value = {
+      phase: 'verified',
+      verifiedUserId: 12,
+      ownerRevision: 1,
+      epoch: 2,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(2);
+    harness.rerenderFiles();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(harness.preview).toHaveBeenCalledOnce();
+
+    fireEvent.click(previewTrigger);
+    expect(
+      await screen.findByRole('dialog', { name: attachment.originalFilename })
+    ).toBeInTheDocument();
+    await waitFor(() => expect(harness.preview).toHaveBeenCalledTimes(2));
+  });
+
+  it('does not reopen a preview after verification changes to a different owner', async () => {
+    const harness = await openAuthorizedPdfPreview();
+    const dialog = harness.dialog;
+    const previewTrigger = harness.previewTrigger;
+    authSessionState.value = {
+      phase: 'verifying',
+      verifiedUserId: null,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    harness.rerenderFiles();
+    expect(screen.getByRole('dialog', { name: attachment.originalFilename })).toBe(dialog);
+
+    authSessionState.value = {
+      phase: 'verified',
+      verifiedUserId: 13,
+      ownerRevision: 1,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    setCurrentOwnerRevision(1);
+    harness.rerenderFiles();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    authSessionState.value = {
+      phase: 'verified',
+      verifiedUserId: 12,
+      ownerRevision: 2,
+      epoch: 2,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(2);
+    setCurrentOwnerRevision(2);
+    harness.rerenderFiles();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(harness.preview).toHaveBeenCalledOnce();
+
+    fireEvent.click(previewTrigger);
+    expect(
+      await screen.findByRole('dialog', { name: attachment.originalFilename })
+    ).toBeInTheDocument();
+    await waitFor(() => expect(harness.preview).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps a silent same-owner frame-return check from reloading an open preview', async () => {
+    const harness = await openAuthorizedPdfPreview();
+    const dialog = harness.dialog;
+    const viewer = screen.getByTitle(`PDF preview: ${attachment.originalFilename}`);
+    const viewerSource = viewer.getAttribute('src');
+
+    // R22's silent same-owner result leaves the session identity consumed by this component unchanged.
+    authSessionState.value = { ...authSessionState.value };
+    harness.rerenderFiles();
+
+    expect(screen.getByRole('dialog', { name: attachment.originalFilename })).toBe(dialog);
+    expect(screen.getByTitle(`PDF preview: ${attachment.originalFilename}`)).toBe(viewer);
+    expect(viewer).toHaveAttribute('src', viewerSource);
+    expect(harness.preview).toHaveBeenCalledOnce();
   });
 
   it('aborts stale downloads when the session is no longer verified', async () => {

@@ -818,3 +818,18 @@ Changed-marker, storage-event, ordinary blur/focus, and hidden-to-visible resume
 The same-owner path leaves the state consumed by `AuthenticatedSessionBoundary` unchanged, so #67 does not hide the page or show its overlay. `src/app/layout` passed 2 files / 8 tests. `NoteFilesSection` keys an open preview to phase, verified user, epoch, and owner revision; none change on the same-owner path, and the `['me']` cache is not a `NoteFilesSection` input. Its open preview therefore remains mounted and does not fetch again. The tests assert verified phase and unchanged epoch/revision while the silent request is pending and after it succeeds, and assert private query cancellation is not invoked.
 
 The mocked headed-PDF proof now waits for the frame-return `/users/me` response, then checks that the overlay stays absent and the same embed remains mounted; later viewer returns allow an additional request when the browser emits a parent focus event. Browser limit: returning by clicking directly back into the still-focused iframe/embed/object emits no parent window-focus event, so this check runs at the next parent focus or visibility change. Owner browser verification is pending for the headed native-PDF preview proof, the #43/#67 session specs, and the attachment-preview specs; no browser pass is claimed here.
+
+### R23 — F127-10: clear invalidated preview selection (2026-12-17)
+
+Owner decision — clear the retained selection and opener when a preview is invalidated by `retryable-error` or `unauthenticated`, owner-revision or verified-user change, Note change, editor disablement, authoritative file removal, or opening the removal dialog. The selection is cleared during render so a previously closed dialog cannot flash open; the opener is cleared in a layout effect before modal cleanup can restore focus. No focus is moved by invalidation. R14 remains unchanged for an uninterrupted same-owner `verified → verifying → verified` transition: retain only the modal shell during verification, clear its old payload, disable downloads, and request fresh content for the new epoch. A silent R22 same-owner result leaves the open preview and payload unchanged.
+
+R23 RED: before the source fix, `NoteFilesSection.test.tsx` failed because a preview hidden by `retryable-error` reopened during the next same-owner verification, before any user action. GREEN: `NoteFilesSection.test.tsx` passed 39/39. Tests cover the retryable-error/reverification regression and explicit reopen, unauthenticated then same-owner login, a different owner, uninterrupted R14 reload, and no reload on the silent R22 same-owner path. The requested Note/session suites passed 57 files / 784 tests with `--minWorkers=1 --maxWorkers=2`; `npm run typecheck` passed; `npm run lint` passed with zero errors and the four existing Fast Refresh warnings; Prettier passed. Browser verification is pending Claude; no browser pass is claimed.
+
+### F127 follow-up summary — R21–R23
+
+- R21 / F127-03A: parser-confirmed CommonMark column tracking; policy and Markdown preview tests passed.
+- R22 / F127-09: silent `/users/me` revalidation on frame return; session and Note tests passed, with no overlay for a same-owner result.
+- R23 / F127-10: invalidated preview selections are cleared; 39 focused tests and 57 Note/session files (784 tests) passed.
+
+SHA: `__SHA__`
+CI: `__CI__`
