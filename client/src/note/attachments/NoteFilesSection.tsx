@@ -476,12 +476,17 @@ export function NoteFilesSection({
   function restorePreviewFocus() {
     if (previewOpener.current?.isConnected) {
       previewOpener.current.focus();
-      return;
+      if (document.activeElement === previewOpener.current) return;
     }
     const section = filesSection.current;
-    const fallbackButton = section?.querySelector<HTMLButtonElement>('button:not([disabled])');
-    if (fallbackButton) fallbackButton.focus();
-    else section?.querySelector<HTMLHeadingElement>('h2')?.focus();
+    const heading = section?.querySelector<HTMLHeadingElement>('h2');
+    const fallbackButton =
+      heading?.parentElement?.querySelector<HTMLButtonElement>('button:not([disabled])');
+    if (fallbackButton) {
+      fallbackButton.focus();
+      if (document.activeElement === fallbackButton) return;
+    }
+    heading?.focus();
   }
 
   async function download(file: Attachment) {

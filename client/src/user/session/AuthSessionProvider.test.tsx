@@ -359,12 +359,57 @@ describe('AuthSessionProvider', () => {
       expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3);
       expect(screen.getByTestId('phase')).toHaveTextContent('verified');
       expect(screen.getByTestId('epoch').textContent).toBe(epoch);
-      expect(cancelQueries).not.toHaveBeenCalled();
+      expect(cancelQueries).toHaveBeenCalledWith({ queryKey: ['me'], exact: true });
+      expect(cancelQueries).toHaveBeenCalledTimes(1);
       await act(async () => pending.resolve(user(1)));
       expect(screen.getByTestId('phase')).toHaveTextContent('verified');
       expect(screen.getByTestId('epoch').textContent).toBe(epoch);
     }
   );
+
+  it('cancels an in-flight current-user query before a silent frame-return check', async () => {
+    const silentCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    let queryWasAborted = false;
+    let queryWasAbortedWhenSilentCheckStarted = false;
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockImplementationOnce(() => {
+        queryWasAbortedWhenSilentCheckStarted = queryWasAborted;
+        return silentCheck.promise;
+      });
+    const harness = renderSession();
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+
+    const staleMeQuery = deferred<{ id: number; email: string }>();
+    const staleMeRequest = harness.queryClient.fetchQuery({
+      queryKey: ['me'],
+      queryFn: ({ signal }) => {
+        signal.addEventListener('abort', () => {
+          queryWasAborted = true;
+        });
+        return staleMeQuery.promise;
+      },
+    });
+    void staleMeRequest.catch(() => undefined);
+    await waitFor(() =>
+      expect(harness.queryClient.getQueryState(['me'])?.fetchStatus).toBe('fetching')
+    );
+
+    const focused = focusIntoFrame('iframe');
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+    focused.restore();
+
+    expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
+    expect(queryWasAbortedWhenSilentCheckStarted).toBe(true);
+    await act(async () => silentCheck.resolve(user(1)));
+    expect(queryWasAborted).toBe(true);
+    await act(async () => staleMeQuery.resolve({ id: 9, email: 'stale@example.com' }));
+    expect(harness.queryClient.getQueryData(['me'])).toEqual({ id: 1, email: '1@example.com' });
+  });
 
   it('invalidates the old owner when a silent frame-return check verifies a different user', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();

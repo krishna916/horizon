@@ -25,6 +25,7 @@ test('native PDF unsupported, fetch, MIME and truncated responses fail separatel
       body: Buffer.from('{}'),
       expectedRequests: 1,
       expectedState: 'error',
+      expectedErrorCode: 'preview-unavailable',
     },
     {
       mode: 'wrong-mime',
@@ -33,6 +34,7 @@ test('native PDF unsupported, fetch, MIME and truncated responses fail separatel
       body: BENIGN_PREVIEW_PDF.buffer,
       expectedRequests: 1,
       expectedState: 'error',
+      expectedErrorCode: 'invalid-response',
     },
     {
       mode: 'truncated',
@@ -41,6 +43,7 @@ test('native PDF unsupported, fetch, MIME and truncated responses fail separatel
       body: TRUNCATED_PREVIEW_PDF.buffer,
       expectedRequests: 1,
       expectedState: 'error',
+      expectedErrorCode: 'invalid-pdf-bytes',
     },
   ];
 
@@ -60,10 +63,11 @@ test('native PDF unsupported, fetch, MIME and truncated responses fail separatel
       });
     });
     await page.goto(`${pdfHarnessPath}?mode=${scenario.mode}`);
-    await expect(page.getByTestId('pdf-preview-state')).toHaveAttribute(
-      'data-state',
-      scenario.expectedState
-    );
+    const previewState = page.getByTestId('pdf-preview-state');
+    await expect(previewState).toHaveAttribute('data-state', scenario.expectedState);
+    if (scenario.expectedErrorCode !== undefined) {
+      await expect(previewState).toHaveAttribute('data-error-code', scenario.expectedErrorCode);
+    }
     await expect(page.getByTestId('download-original')).toBeVisible();
     expect(previewRequests - before).toBe(scenario.expectedRequests);
     await page.unroute('**/api/v1/notes/80/files/*/preview');

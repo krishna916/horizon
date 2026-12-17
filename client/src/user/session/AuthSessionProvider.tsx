@@ -168,6 +168,9 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     const generation = ++generationRef.current;
     silentCheckRef.current = generation;
     try {
+      await queryClient.cancelQueries({ queryKey: ['me'], exact: true });
+      if (generation !== generationRef.current) return;
+
       const response = await userApi.getCurrentUser();
       if (generation !== generationRef.current) return;
 

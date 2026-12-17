@@ -434,10 +434,49 @@ describe('NoteFilesSection', () => {
     await waitFor(() => expect(previewTrigger).toHaveFocus());
   });
 
-  it('keeps row Download and Remove actions independent from opening a preview', () => {
+  it('falls back to the enabled Files action when session verification disables the preview opener', async () => {
+    const { dialog, previewTrigger, rerenderFiles } = await openAuthorizedPdfPreview();
+    authSessionState.value = {
+      phase: 'verifying',
+      verifiedUserId: null,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    rerenderFiles();
+
+    expect(previewTrigger).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus();
+  });
+
+  it('falls back to the Files heading when every Files action is disabled', async () => {
+    const { dialog, rerenderFiles } = await openAuthorizedPdfPreview();
+
+    rerenderFiles({ disabled: true });
+
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(screen.getByRole('heading', { name: 'Files 1' })).toHaveFocus();
+  });
+
+  it('keeps row Download and Remove actions independent from opening a preview', async () => {
+    const { noteAttachmentApi } = await import('./attachmentApi');
+    const download = vi
+      .spyOn(noteAttachmentApi, 'download')
+      .mockResolvedValue(blobResponse(blobOfSize(attachment.sizeBytes)));
+    const createObjectURL = vi.fn(() => 'blob:independent-download');
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
     const { props } = renderFiles();
 
     fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+    await waitFor(() =>
+      expect(download).toHaveBeenCalledWith(7, 'file-1', expect.any(AbortSignal))
+    );
+    expect(download).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Remove itinerary.pdf' }));
 

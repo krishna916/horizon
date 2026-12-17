@@ -497,7 +497,7 @@ test('opaque Mermaid startup failures surface as a sanitized error state', async
 
 test(
   'integrated read-only Markdown keeps active content inert around the real Mermaid sandbox',
-  { tag: ['@AC-80.3', '@AC-80.5', '@AC-80.9'] },
+  { tag: ['@AC-80.3', '@AC-80.5', '@AC-80.9', '@AC-80.10', '@AC-80.14'] },
   async ({ page }) => {
     test.setTimeout(120_000);
     const externalRequests: string[] = [];
@@ -694,7 +694,7 @@ test(
 
 test(
   'closing an integrated Markdown preview disposes its active frame and cancels queued diagrams',
-  { tag: ['@AC-80.10', '@AC-80.14'] },
+  { tag: ['@AC-80.1'] },
   async ({ page }) => {
     test.setTimeout(90_000);
     await page.goto(integratedHarnessPath);
@@ -713,7 +713,7 @@ test(
 
 test(
   'integrated preview contains maximum Markdown, diagram and image workloads with measurable cleanup',
-  { tag: ['@AC-80.10', '@AC-80.14'] },
+  { tag: ['@AC-80.1'] },
   async ({ page }) => {
     test.setTimeout(240_000);
     const pageErrors: string[] = [];
