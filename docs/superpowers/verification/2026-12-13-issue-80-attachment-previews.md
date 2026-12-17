@@ -831,5 +831,14 @@ R23 RED: before the source fix, `NoteFilesSection.test.tsx` failed because a pre
 - R22 / F127-09: silent `/users/me` revalidation on frame return; session and Note tests passed, with no overlay for a same-owner result.
 - R23 / F127-10: invalidated preview selections are cleared; 39 focused tests and 57 Note/session files (784 tests) passed.
 
-SHA: `__SHA__`
-CI: `__CI__`
+Claude browser and whole-branch verification at code head `0b1cee2` (client-only changes since `85fe66f`; the backend is unchanged, so its 794-test `verify` from F127-07 still applies):
+
+- R22: headed native PDF proof 3/3; mocked `cross-tab-session` + `notes-attachment-previews` 14 passed, 1 skipped; real `cross-tab-session` + `notes-session` + `notes-attachment-previews` 20/20 (`--workers=1`).
+- R23: mocked `notes-attachment-previews` 9 passed, 1 skipped; real `notes-attachment-previews` 3/3.
+- Typecheck, format check: pass. Lint: 0 errors, the 4 existing Fast Refresh warnings.
+- Full Vitest (`--minWorkers=1 --maxWorkers=2`): **111 files / 1,304 tests** passed.
+- `npm run build`: pass. `npm run e2e:coverage`: pass.
+- Full mocked Playwright (`--workers=2`): **152 passed, 1 skipped**.
+- Full real-backend Playwright (`--workers=2`): 124 passed, 1 failed. The failure was `e2e/real/notes-session.spec.ts:112` (`@BUG-87.3`) at its sign-in helper (the email field was empty, so the page stayed on `/login`), before any changed code ran. This branch does not touch `e2e/real` since `85fe66f`; the spec then passed 27/27 (`--repeat-each=3`, `--workers=2`). It is recorded as a sign-in timing flake, with no retry or waiver added.
+
+Hosted CI results for the final head are recorded on PR #127.
