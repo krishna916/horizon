@@ -1,3 +1,6 @@
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_MARKDOWN_NESTING_DEPTH,
@@ -6,6 +9,45 @@ import {
   markdownNodeBudgetPlugin,
   safeMarkdownLink,
 } from './markdownPreviewPolicy';
+
+interface MarkdownNode {
+  readonly type: string;
+  readonly children?: readonly MarkdownNode[];
+}
+
+interface MarkdownStructure {
+  readonly listDepth: number;
+  readonly blockquoteDepth: number;
+  readonly thematicBreakCount: number;
+}
+
+const previewMarkdownParser = unified().use(remarkParse).use(remarkGfm);
+
+function inspectPreviewMarkdownStructure(source: string): MarkdownStructure {
+  // Mirrors MarkdownPreview's remark-parse + remark-gfm pipeline; remark-parse builds mdast via
+  // mdast-util-from-markdown.
+  const root = previewMarkdownParser.parse(source) as unknown as MarkdownNode;
+  const pending = [{ node: root, listDepth: 0, blockquoteDepth: 0 }];
+  let listDepth = 0;
+  let blockquoteDepth = 0;
+  let thematicBreakCount = 0;
+
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current) continue;
+    const nextListDepth = current.listDepth + (current.node.type === 'list' ? 1 : 0);
+    const nextBlockquoteDepth =
+      current.blockquoteDepth + (current.node.type === 'blockquote' ? 1 : 0);
+    listDepth = Math.max(listDepth, nextListDepth);
+    blockquoteDepth = Math.max(blockquoteDepth, nextBlockquoteDepth);
+    if (current.node.type === 'thematicBreak') thematicBreakCount += 1;
+    for (const child of current.node.children ?? []) {
+      pending.push({ node: child, listDepth: nextListDepth, blockquoteDepth: nextBlockquoteDepth });
+    }
+  }
+
+  return { listDepth, blockquoteDepth, thematicBreakCount };
+}
 
 function applyNodeBudget(tree: unknown) {
   const transformer = markdownNodeBudgetPlugin() as (tree: unknown) => void;
@@ -57,6 +99,73 @@ function makeCompactMixedSource(depth: number) {
   return `${Array.from({ length: depth }, (_, index) => (index % 2 === 0 ? '> ' : '- ')).join('')}nested text`;
 }
 
+function makeFourSpacePaddedCompactBulletSource(depth: number) {
+  return `-    ${'- '.repeat(depth - 1)}leaf`;
+}
+
+function makeAlternatingPaddedCompactBulletSource(depth: number) {
+  return `${Array.from({ length: depth }, (_, index) => (index % 2 === 0 ? '-    ' : '- ')).join('')}leaf`;
+}
+
+function makeVariablePaddedCompactBulletSource(depth: number) {
+  return `${Array.from({ length: depth }, (_, index) => `-${' '.repeat((index % 4) + 1)}`).join('')}leaf`;
+}
+
+function makeFiveSpacePaddedCompactBulletSource(depth: number) {
+  return `${'- '.repeat(depth - 1)}-     leaf`;
+}
+
+function makeRepeatedFiveSpacePaddedBulletSource(depth: number) {
+  return `${'-     '.repeat(depth)}leaf`;
+}
+
+function makeTabPaddedCompactBulletSource(depth: number) {
+  return `${'-\t'.repeat(depth)}leaf`;
+}
+
+function makeEndOfLinePaddedBulletSource(depth: number) {
+  return Array.from({ length: depth }, (_, index) => `${'  '.repeat(index)}-`).join('\n');
+}
+
+function makeCompactOrderedParenthesisSource(depth: number) {
+  return `${'1) '.repeat(depth)}leaf`;
+}
+
+function makeCompactMixedListSource(depth: number) {
+  const markers = ['-', '1.', '+', '2)', '*', '3.'];
+  return `${Array.from({ length: depth }, (_, index) => `${markers[index % markers.length]} `).join('')}leaf`;
+}
+
+function makeContinuedCompactBulletSource(totalDepth: number) {
+  const compactDepth = totalDepth - 1;
+  const contentColumn = compactDepth * 2;
+  const indentation = ' '.repeat(contentColumn);
+  return `${'- '.repeat(compactDepth)}parent\n${indentation}continuation\n${indentation}- child`;
+}
+
+function makeNestedThematicBreakSource(listDepth: number, thematicBreak: string) {
+  const contentColumn = listDepth * 2;
+  return `${'- '.repeat(listDepth)}leaf\n${' '.repeat(contentColumn)}${thematicBreak}`;
+}
+
+function makeNestedBlockquoteThematicBreakSource(quoteDepth: number, thematicBreak: string) {
+  return `${'> '.repeat(quoteDepth)}${thematicBreak}`;
+}
+
+const compactListFixtures: ReadonlyArray<readonly [string, (depth: number) => string]> = [
+  ['compact bullets', makeCompactBulletSource],
+  ['four-space padding at the first marker', makeFourSpacePaddedCompactBulletSource],
+  ['alternating four-space and one-space padding', makeAlternatingPaddedCompactBulletSource],
+  ['variable one-to-four-space padding', makeVariablePaddedCompactBulletSource],
+  ['five-space padding', makeFiveSpacePaddedCompactBulletSource],
+  ['tab padding', makeTabPaddedCompactBulletSource],
+  ['end-of-line marker padding', makeEndOfLinePaddedBulletSource],
+  ['compact ordered 1. markers', makeCompactOrderedSource],
+  ['compact ordered 1) markers', makeCompactOrderedParenthesisSource],
+  ['mixed compact bullet and ordered markers', makeCompactMixedListSource],
+  ['compact nesting with indented continuation lines', makeContinuedCompactBulletSource],
+];
+
 describe('markdownPreviewPolicy', () => {
   it('uses the approved 20,000 syntax-node budget', () => {
     expect(MAX_MARKDOWN_NODES).toBe(20_000);
@@ -89,6 +198,79 @@ describe('markdownPreviewPolicy', () => {
   ])('rejects 257 levels of %s nesting', (_name, makeSource) => {
     expect(isMarkdownNestingDepthExceeded(makeSource(MAX_MARKDOWN_NESTING_DEPTH + 1))).toBe(true);
   });
+
+  it.each(compactListFixtures)(
+    'accepts parser-confirmed 256 levels for %s',
+    (_name, makeSource) => {
+      const source = makeSource(MAX_MARKDOWN_NESTING_DEPTH);
+      expect(inspectPreviewMarkdownStructure(source).listDepth).toBe(MAX_MARKDOWN_NESTING_DEPTH);
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(false);
+    }
+  );
+
+  it.each(compactListFixtures)(
+    'rejects parser-confirmed 257 levels for %s',
+    (_name, makeSource) => {
+      const source = makeSource(MAX_MARKDOWN_NESTING_DEPTH + 1);
+      expect(inspectPreviewMarkdownStructure(source).listDepth).toBe(
+        MAX_MARKDOWN_NESTING_DEPTH + 1
+      );
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(true);
+    }
+  );
+
+  it('uses one-column padding for 5+ spaces and conservatively counts later marker columns', () => {
+    for (const depth of [MAX_MARKDOWN_NESTING_DEPTH, MAX_MARKDOWN_NESTING_DEPTH + 1]) {
+      const source = makeRepeatedFiveSpacePaddedBulletSource(depth);
+      expect(inspectPreviewMarkdownStructure(source).listDepth).toBe(1);
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(depth > MAX_MARKDOWN_NESTING_DEPTH);
+    }
+  });
+
+  it('recognizes the reported 256-level compact-list fixture before its thematic break', () => {
+    const source = `${'- '.repeat(MAX_MARKDOWN_NESTING_DEPTH)}* * *`;
+    expect(inspectPreviewMarkdownStructure(source)).toMatchObject({
+      listDepth: MAX_MARKDOWN_NESTING_DEPTH,
+      thematicBreakCount: 1,
+    });
+    expect(isMarkdownNestingDepthExceeded(source)).toBe(false);
+  });
+
+  it.each(['* * *', '- - -', '___'])(
+    'does not count a nested %s thematic break as extra list levels at the boundary',
+    (thematicBreak) => {
+      const source = makeNestedThematicBreakSource(MAX_MARKDOWN_NESTING_DEPTH, thematicBreak);
+      expect(inspectPreviewMarkdownStructure(source)).toMatchObject({
+        listDepth: MAX_MARKDOWN_NESTING_DEPTH,
+        thematicBreakCount: 1,
+      });
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(false);
+    }
+  );
+
+  it.each(['* * *', '- - -', '___'])(
+    'still rejects 257 list levels before nested %s thematic break',
+    (thematicBreak) => {
+      const source = makeNestedThematicBreakSource(MAX_MARKDOWN_NESTING_DEPTH + 1, thematicBreak);
+      expect(inspectPreviewMarkdownStructure(source)).toMatchObject({
+        listDepth: MAX_MARKDOWN_NESTING_DEPTH + 1,
+        thematicBreakCount: 1,
+      });
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(true);
+    }
+  );
+
+  it.each([MAX_MARKDOWN_NESTING_DEPTH, MAX_MARKDOWN_NESTING_DEPTH + 1])(
+    'checks the blockquote depth before a thematic break at quote depth %i',
+    (depth) => {
+      const source = makeNestedBlockquoteThematicBreakSource(depth, '* * *');
+      expect(inspectPreviewMarkdownStructure(source)).toMatchObject({
+        blockquoteDepth: depth,
+        thematicBreakCount: 1,
+      });
+      expect(isMarkdownNestingDepthExceeded(source)).toBe(depth > MAX_MARKDOWN_NESTING_DEPTH);
+    }
+  );
 
   it('leaves ordinary documents with shallow mixed containers below the nesting budget', () => {
     expect(

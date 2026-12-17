@@ -3,7 +3,7 @@ export const MAX_MARKDOWN_NESTING_DEPTH = 256;
 
 interface MarkdownListNestingLevel {
   readonly quoteDepth: number;
-  readonly indentation: number;
+  readonly contentColumn: number;
 }
 
 /**
@@ -13,10 +13,10 @@ interface MarkdownListNestingLevel {
  */
 export function isMarkdownNestingDepthExceeded(source: string): boolean {
   const activeLists: MarkdownListNestingLevel[] = [];
+  const thematicBreakStarts = markdownThematicBreakStarts(source);
   let index = 0;
   let quoteDepth = 0;
-  let indentation = 0;
-  let compactListDepth = 0;
+  let column = 0;
   let atContainerPrefix = true;
   let listMarkerAllowed = true;
   let thematicBreakChecked = false;
@@ -28,8 +28,7 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
       if (character === '\r' && source[index + 1] === '\n') index += 1;
       index += 1;
       quoteDepth = 0;
-      indentation = 0;
-      compactListDepth = 0;
+      column = 0;
       atContainerPrefix = true;
       listMarkerAllowed = true;
       thematicBreakChecked = false;
@@ -42,16 +41,20 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
     }
 
     if (character === ' ' || character === '\t') {
-      indentation += character === '\t' ? 4 : 1;
+      column = advanceMarkdownColumn(column, character);
       index += 1;
       continue;
     }
 
     if (character === '>') {
       quoteDepth += 1;
+      column = advanceMarkdownColumn(column, character);
       index += 1;
-      if (source[index] === ' ' || source[index] === '\t') index += 1;
-      indentation = 0;
+      const separator = source[index];
+      if (separator === ' ' || separator === '\t') {
+        column = advanceMarkdownColumn(column, separator);
+        index += 1;
+      }
       listMarkerAllowed = true;
       thematicBreakChecked = false;
       if (quoteDepth + activeLists.length > MAX_MARKDOWN_NESTING_DEPTH) return true;
@@ -60,9 +63,9 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
 
     if (!thematicBreakChecked && (character === '-' || character === '*' || character === '_')) {
       thematicBreakChecked = true;
-      const thematicBreakEnd = markdownThematicBreakLineEnd(source, index);
-      if (thematicBreakEnd !== null) {
-        index = thematicBreakEnd;
+      if (thematicBreakStarts[index] === 1) {
+        atContainerPrefix = false;
+        index += 1;
         continue;
       }
     }
@@ -70,12 +73,20 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
     if (listMarkerAllowed) {
       const markerEnd = markdownListMarkerEnd(source, index);
       if (markerEnd !== null) {
-        recordMarkdownListMarker(activeLists, quoteDepth, indentation + compactListDepth);
-        compactListDepth += 1;
-        index = markerEnd;
-        if (source[index] === ' ' || source[index] === '\t') index += 1;
-        indentation = 0;
+        const markerColumn = column;
+        const markerWidth = markerEnd - index;
+        const afterMarkerColumn = markerColumn + markerWidth;
+        const padding = markdownListPadding(source, markerEnd, afterMarkerColumn);
+        recordMarkdownListMarker(
+          activeLists,
+          quoteDepth,
+          markerColumn,
+          markerColumn + markerWidth + padding.padding
+        );
+        index = padding.endIndex;
+        column = padding.endColumn;
         listMarkerAllowed = true;
+        thematicBreakChecked = false;
         if (quoteDepth + activeLists.length > MAX_MARKDOWN_NESTING_DEPTH) return true;
         continue;
       }
@@ -88,28 +99,69 @@ export function isMarkdownNestingDepthExceeded(source: string): boolean {
   return false;
 }
 
-function markdownThematicBreakLineEnd(source: string, start: number): number | null {
-  const marker = source[start];
-  if (marker !== '-' && marker !== '*' && marker !== '_') return null;
+function markdownThematicBreakStarts(source: string): Uint8Array {
+  const starts = new Uint8Array(source.length);
+  let lineStart = 0;
 
-  let index = start;
-  let markerCount = 0;
-  while (index < source.length) {
-    const character = source[index];
-    if (character === marker) {
-      markerCount += 1;
-      index += 1;
-      continue;
+  while (lineStart < source.length) {
+    let lineEnd = lineStart;
+    while (lineEnd < source.length && source[lineEnd] !== '\r' && source[lineEnd] !== '\n') {
+      lineEnd += 1;
     }
-    if (character === ' ' || character === '\t') {
-      index += 1;
-      continue;
+
+    let marker: string | undefined;
+    let markerCount = 0;
+    for (let index = lineEnd - 1; index >= lineStart; index -= 1) {
+      const character = source[index];
+      if (character === ' ' || character === '\t') continue;
+      if (
+        (character === '-' || character === '*' || character === '_') &&
+        (marker === undefined || marker === character)
+      ) {
+        marker = character;
+        markerCount += 1;
+        if (markerCount >= 3) starts[index] = 1;
+        continue;
+      }
+      break;
     }
-    if (character === '\r' || character === '\n') return markerCount >= 3 ? index : null;
-    return null;
+
+    if (lineEnd === source.length) break;
+    lineStart = lineEnd + 1;
+    if (source[lineEnd] === '\r' && source[lineEnd + 1] === '\n') lineStart += 1;
   }
 
-  return markerCount >= 3 ? index : null;
+  return starts;
+}
+
+function advanceMarkdownColumn(column: number, character: string): number {
+  return character === '\t' ? column + (4 - (column % 4)) : column + 1;
+}
+
+interface MarkdownListPadding {
+  readonly padding: number;
+  readonly endIndex: number;
+  readonly endColumn: number;
+}
+
+function markdownListPadding(
+  source: string,
+  markerEnd: number,
+  afterMarkerColumn: number
+): MarkdownListPadding {
+  let index = markerEnd;
+  let endColumn = afterMarkerColumn;
+  let hasWhitespace = false;
+
+  while (source[index] === ' ' || source[index] === '\t') {
+    hasWhitespace = true;
+    endColumn = advanceMarkdownColumn(endColumn, source[index] ?? ' ');
+    index += 1;
+  }
+
+  const whitespaceColumns = endColumn - afterMarkerColumn;
+  const padding = !hasWhitespace || whitespaceColumns > 4 ? 1 : whitespaceColumns;
+  return { padding, endIndex: index, endColumn };
 }
 
 function markdownListMarkerEnd(source: string, start: number): number | null {
@@ -145,7 +197,8 @@ function isMarkdownListMarkerBoundary(character: string | undefined): boolean {
 function recordMarkdownListMarker(
   activeLists: MarkdownListNestingLevel[],
   quoteDepth: number,
-  indentation: number
+  markerColumn: number,
+  contentColumn: number
 ): void {
   let last = activeLists.at(-1);
   while (last && last.quoteDepth > quoteDepth) {
@@ -153,13 +206,12 @@ function recordMarkdownListMarker(
     last = activeLists.at(-1);
   }
 
-  while (last?.quoteDepth === quoteDepth && last.indentation > indentation) {
+  while (last?.quoteDepth === quoteDepth && last.contentColumn > markerColumn) {
     activeLists.pop();
     last = activeLists.at(-1);
   }
 
-  if (last?.quoteDepth === quoteDepth && last.indentation === indentation) return;
-  activeLists.push({ quoteDepth, indentation });
+  activeLists.push({ quoteDepth, contentColumn });
 }
 
 export type SafeMarkdownLink =
