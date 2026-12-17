@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFile } from 'node:fs/promises';
 import mermaid from 'mermaid';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_EMBEDDED_DIAGRAMS,
   MAX_MERMAID_EDGES,
@@ -9,6 +9,26 @@ import {
   validateMermaidSource,
 } from './mermaidPreviewPolicy';
 import { initializeMermaidRenderer, parseAndValidateMermaidSource } from './mermaidSandboxPolicy';
+
+const mermaidTestOverrides = vi.hoisted(() => ({
+  diagramFactory: null as (() => unknown) | null,
+}));
+
+vi.mock('mermaid', async () => {
+  const actual = await vi.importActual<typeof import('mermaid')>('mermaid');
+  const actualMermaidApi = actual.default.mermaidAPI;
+  const mermaidApi = {
+    ...actualMermaidApi,
+    getConfig: actualMermaidApi.getConfig.bind(actualMermaidApi),
+    getDiagramFromText: (...args: Parameters<typeof actualMermaidApi.getDiagramFromText>) =>
+      mermaidTestOverrides.diagramFactory === null
+        ? actualMermaidApi.getDiagramFromText(...args)
+        : mermaidTestOverrides.diagramFactory(),
+  };
+  const defaultExport = { ...actual.default, mermaidAPI: mermaidApi };
+
+  return { ...actual, default: defaultExport };
+});
 
 type DiagramFixture = {
   readonly name: string;
@@ -92,6 +112,26 @@ const relationshipDiagrams: readonly DiagramFixture[] = [
   },
 ];
 
+async function expectSyntheticSequenceRecordToExceedBudget(extraRecord: unknown) {
+  mermaidTestOverrides.diagramFactory = async () => ({
+    getType: () => 'sequence',
+    db: {
+      getMessages: () => [
+        ...Array.from({ length: MAX_MERMAID_EDGES }, () => ({ type: 0 })),
+        extraRecord,
+      ],
+    },
+  });
+
+  try {
+    await expect(
+      parseAndValidateMermaidSource('sequenceDiagram\nA->>B: message')
+    ).rejects.toMatchObject({ failureKind: 'restricted' });
+  } finally {
+    mermaidTestOverrides.diagramFactory = null;
+  }
+}
+
 describe('Mermaid preview policy', () => {
   it('keeps the Mermaid parser out of the parent preview dependency path', async () => {
     const [componentSource, policySource] = await Promise.all([
@@ -161,6 +201,7 @@ describe('Mermaid preview policy', () => {
       'icon or image resource',
       'architecture-beta\nservice api(server)[API]\nicon: https://example.invalid/icon.svg',
     ],
+    ['multiline icon directive', 'architecture-beta\nicon\n: https://example.invalid/icon.svg'],
     ['raw HTML element', 'flowchart TD\nA[<img src=x onerror=alert(1)>] --> B'],
   ])('rejects %s before Mermaid can process it', (_name, source) => {
     expect(() => validateMermaidSource(source)).toThrow();
@@ -175,6 +216,21 @@ describe('Mermaid preview policy', () => {
     ['CSS class assignment statement', 'flowchart TD; A-->B; cssClass "A" x'],
   ])('rejects restricted semicolon-delimited %s statements', (_name, source) => {
     expect(() => validateMermaidSource(source)).toThrow();
+  });
+
+  it.each([
+    ['many empty lines', 'graph TD\n' + '\n'.repeat(40_000) + 'A-->B'],
+    ['many whitespace-only lines', 'graph TD\n' + ' \n'.repeat(24_000) + 'A-->B'],
+    ['many incomplete tags in a label', 'graph TD\nA["' + '<a'.repeat(24_000) + '"]'],
+  ])('validates %s in linear time', (_name, source) => {
+    const startedAt = performance.now();
+    expect(() => validateMermaidSource(source)).not.toThrow();
+    expect(performance.now() - startedAt).toBeLessThan(100);
+  });
+
+  it('accepts a long label containing incomplete tag-like text but still rejects complete tags', () => {
+    expect(() => validateMermaidSource('graph TD\nA["' + '<a'.repeat(12_000) + '"]')).not.toThrow();
+    expect(() => validateMermaidSource('graph TD\nA[<a href="x">label</a>]')).toThrow();
   });
 
   it.each([
@@ -204,6 +260,34 @@ describe('Mermaid preview policy', () => {
     const atLimit = await parseAndValidateMermaidSource(make(500));
     expect(atLimit.edgeCount).toBe(500);
     await expect(parseAndValidateMermaidSource(make(501))).rejects.toThrow();
+  });
+
+  it('allows 500 sequence arrows with notes and loop/alt controls', async () => {
+    const sequence = relationshipDiagrams.find(({ name }) => name === 'sequence messages');
+    if (!sequence) throw new Error('Sequence diagram fixture is required.');
+
+    await expect(
+      parseAndValidateMermaidSource(
+        `${sequence.make(500)}\n` +
+          'Note over A: summary\n' +
+          'loop retry\nNote over A: retry note\nend\n' +
+          'alt accepted\nNote over A: accepted branch\n' +
+          'else skipped\nNote over A: skipped branch\nend'
+      )
+    ).resolves.toMatchObject({
+      diagramType: 'sequence',
+      edgeCount: 500,
+    });
+  });
+
+  it.each([
+    ['central connection', { type: 59 }],
+    ['reverse central connection', { type: 60 }],
+    ['dual central connection', { type: 61 }],
+    ['unknown type', { type: 999 }],
+    ['missing type', {}],
+  ])('counts a sequence record with %s toward the edge budget', async (_name, record) => {
+    await expectSyntheticSequenceRecordToExceedBudget(record);
   });
 
   it('rejects malformed syntax and every diagram type without a verified edge accessor', async () => {

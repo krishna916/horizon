@@ -9,6 +9,12 @@ import type { MermaidDiagramBudget } from './mermaidPreviewPolicy';
 
 type MermaidTheme = 'light' | 'dark';
 
+// Mermaid 12.4.1 LINETYPE and Message records: node_modules/mermaid/dist/chunks/mermaid.core/sequenceDiagram-3LA2ROMG.mjs:1177-1225,1388-1397,1504-1511.
+// Exclude only known note/control records; unknown and missing types count conservatively.
+const nonArrowSequenceMessageTypes = new Set([
+  2, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 26, 27, 28, 29, 30, 31, 32,
+]);
+
 export function initializeMermaidRenderer(theme: MermaidTheme): void {
   const configuredSecureKeys = mermaid.mermaidAPI.getConfig().secure ?? [];
   const secure = Array.from(
@@ -68,7 +74,7 @@ function countParsedMermaidEdges(diagramType: string, database: unknown): number
     case 'er':
       return readArray(database, 'getRelationships').length;
     case 'sequence':
-      return readArray(database, 'getMessages').length;
+      return readArray(database, 'getMessages').filter(isCountedSequenceMessage).length;
     case 'classDiagram':
     case 'stateDiagram':
       return readArray(database, 'getRelations').length;
@@ -86,6 +92,12 @@ function countParsedMermaidEdges(diagramType: string, database: unknown): number
     default:
       throw new MermaidPreviewPolicyError('restricted');
   }
+}
+
+function isCountedSequenceMessage(record: unknown): boolean {
+  if (typeof record !== 'object' || record === null) return true;
+  const type = (record as { readonly type?: unknown }).type;
+  return typeof type !== 'number' || !nonArrowSequenceMessageTypes.has(type);
 }
 
 function readArray(database: unknown, accessorName: string): unknown[] {

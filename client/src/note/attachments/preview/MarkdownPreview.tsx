@@ -252,11 +252,9 @@ function MarkdownDocument({
       const code = Children.only(children);
       if (
         isValidElement<{
-          className?: string;
           children?: ReactNode;
           'data-mermaid-ordinal'?: number | string;
         }>(code) &&
-        code.props.className === 'language-mermaid' &&
         code.props['data-mermaid-ordinal'] !== undefined
       ) {
         const ordinal = Number(code.props['data-mermaid-ordinal']);

@@ -89,6 +89,18 @@ function getBoundedDimensions(svg: SVGSVGElement): { width: number; height: numb
   const [, , rawWidth, rawHeight] = values;
   if (typeof rawWidth !== 'number' || typeof rawHeight !== 'number') return null;
   if (rawWidth <= 0 || rawHeight <= 0) return null;
+
+  const scale = Math.min(1, maxDimension / rawWidth, maxDimension / rawHeight);
+  if (scale < 1) {
+    const width = Math.max(1, rawWidth * scale);
+    const height = Math.max(1, rawHeight * scale);
+    // Keep the full viewBox and map it into a bounded viewport so no SVG content is clipped.
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(height));
+    svg.setAttribute('style', 'width: 100%; height: auto; max-width: 100%;');
+    return { width, height };
+  }
+
   return {
     width: Math.max(1, Math.min(maxDimension, Math.ceil(rawWidth))),
     height: Math.max(1, Math.min(maxDimension, Math.ceil(rawHeight))),

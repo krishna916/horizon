@@ -241,6 +241,35 @@ describe('renderSanitizedMermaidDiagram', () => {
     expect(text?.querySelectorAll('tspan')).toHaveLength(2);
   });
 
+  it.each([
+    [5_000, 1_000, 4_096, 819.2],
+    [1_000, 5_000, 819.2, 4_096],
+  ])(
+    'scales oversized SVG content to the bounded viewBox viewport',
+    async (rawWidth, rawHeight, width, height) => {
+      const root = document.createElement('div');
+      document.body.append(root);
+      vi.spyOn(mermaid, 'render').mockResolvedValue({
+        svg: `<svg viewBox="0 0 ${rawWidth} ${rawHeight}" style="max-width: ${rawWidth}px; height: auto;"><path d="M0 0 L${rawWidth} ${rawHeight}" /></svg>`,
+        bindFunctions: undefined,
+        diagramType: 'flowchart-v2',
+      });
+
+      await expect(
+        renderSanitizedMermaidDiagram('flowchart TD\nA --> B', 'light', 'scaled-render', root)
+      ).resolves.toEqual({ width, height });
+
+      const svg = root.querySelector('svg');
+      expect(svg).not.toBeNull();
+      expect(svg?.getAttribute('viewBox')).toBe(`0 0 ${rawWidth} ${rawHeight}`);
+      expect(svg?.getAttribute('width')).toBe(String(width));
+      expect(svg?.getAttribute('height')).toBe(String(height));
+      expect(svg?.getAttribute('style')).toBe('width: 100%; height: auto; max-width: 100%;');
+      expect(width).toBeLessThanOrEqual(4_096);
+      expect(height).toBeLessThanOrEqual(4_096);
+    }
+  );
+
   it('does not mount rejected SVG and rejects source restrictions before invoking Mermaid', async () => {
     const root = document.createElement('div');
     document.body.append(root);

@@ -459,6 +459,22 @@ describe('MarkdownPreview', () => {
     expect(document.querySelectorAll('iframe')).toHaveLength(2);
   });
 
+  it('routes mixed-case Mermaid fences into their policy-assigned queue slots', async () => {
+    renderMarkdown(
+      '```Mermaid\nflowchart TD\nA --> B\n```\n\n' + '```mermaid\nflowchart TD\nB --> C\n```'
+    );
+
+    await waitFor(() => expect(sandboxMocks.create).toHaveBeenCalledTimes(2));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('markdown-mermaid-slot-0').querySelector('[data-state="ready"]')
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId('markdown-mermaid-slot-1').querySelector('[data-state="ready"]')
+      ).toBeInTheDocument();
+    });
+  });
+
   it('renders at most 20 embedded diagrams and leaves diagram 21 inert without a render job', async () => {
     const firstRender = deferred<DiagramResult>();
     sandboxMocks.create.mockImplementation(() => ({
