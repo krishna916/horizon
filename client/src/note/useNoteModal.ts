@@ -74,7 +74,7 @@ export function useNoteModal(
       if (dialog.open && typeof dialog.close === 'function') dialog.close();
       else dialog.removeAttribute('open');
       if (previousFocus?.isConnected) previousFocus.focus();
-      else onRestoreFallbackFocusRef.current?.();
+      if (document.activeElement !== previousFocus) onRestoreFallbackFocusRef.current?.();
     };
   }, [open]);
 

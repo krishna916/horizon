@@ -249,6 +249,8 @@ export function createApi(request: APIRequestContext) {
     request.get(`/api/v1/notes/${noteId}/files`);
   const downloadAttachmentRaw = (noteId: number, fileId: string): Promise<APIResponse> =>
     request.get(`/api/v1/notes/${noteId}/files/${fileId}/download`);
+  const previewAttachmentRaw = (noteId: number, fileId: string): Promise<APIResponse> =>
+    request.get(`/api/v1/notes/${noteId}/files/${fileId}/preview`);
   const finalizeAttachmentRaw = (
     noteId: number,
     fileId: string,
@@ -529,6 +531,7 @@ export function createApi(request: APIRequestContext) {
     inspectAttachmentUploadRaw,
     listAttachmentsRaw,
     downloadAttachmentRaw,
+    previewAttachmentRaw,
     finalizeAttachmentRaw,
     removeAttachmentRaw,
 

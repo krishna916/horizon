@@ -2,16 +2,19 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NoteEditorPage } from './NoteEditorPage';
 import type { NoteDraft } from './noteDraft';
-import type { NoteDetail } from './types';
+import type { Attachment, NoteDetail } from './types';
+import { setCurrentOwnerRevision, setCurrentSessionEpoch } from '@/user/session/sessionRuntime';
 
 const state = vi.hoisted(() => ({
   session: {
     phase: 'verified',
     verifiedUserId: 12 as number | null,
     ownerRevision: 0,
+    epoch: 0,
     verifySession: vi.fn(),
   },
   note: null as NoteDetail | null,
+  attachments: [] as Attachment[],
   snapshot: {
     draft: { title: '', content: null as NoteDraft['content'] } as NoteDraft,
     phase: 'clean',
@@ -74,7 +77,7 @@ vi.mock('./queries', () => ({
   useNoteAttachments: () => ({
     isPending: false,
     isError: false,
-    data: { data: { items: [] } },
+    data: { data: { items: state.attachments } },
     refetch: vi.fn(),
   }),
   useNoteUploadPolicy: () => ({
@@ -203,7 +206,17 @@ const archivedNote: NoteDetail = {
   updatedAt: '2026-11-09T10:00:00Z',
 };
 
+const archivedAttachment: Attachment = {
+  fileId: 'file-archive',
+  originalFilename: 'archive-notes.md',
+  format: 'MD',
+  sizeBytes: 18,
+  attachedAt: '2026-11-29T10:00:00Z',
+};
+
 function renderEditor(routeNoteId: string | null = null) {
+  setCurrentSessionEpoch(state.session.epoch);
+  setCurrentOwnerRevision(state.session.ownerRevision);
   return render(
     <NoteEditorPage
       routeNoteId={routeNoteId}
@@ -220,9 +233,11 @@ describe('NoteEditorPage', () => {
       phase: 'verified',
       verifiedUserId: 12,
       ownerRevision: 0,
+      epoch: 0,
       verifySession: vi.fn(),
     };
     state.note = null;
+    state.attachments = [];
     state.snapshot = {
       draft: { title: '', content: null as NoteDraft['content'] } as NoteDraft,
       phase: 'clean',
@@ -633,6 +648,7 @@ describe('NoteEditorPage', () => {
       phase: 'verifying',
       verifiedUserId: null,
       ownerRevision: 0,
+      epoch: 0,
       verifySession: vi.fn(),
     };
     rendered.rerender(
@@ -640,6 +656,51 @@ describe('NoteEditorPage', () => {
     );
 
     expect(screen.getByLabelText('Note content')).toBe(editor);
+  });
+
+  it('opens an archived note attachment without changing route, version, draft, scroll, or history', async () => {
+    const { noteAttachmentApi } = await import('./attachments/attachmentApi');
+    vi.spyOn(noteAttachmentApi, 'preview').mockResolvedValue({
+      data: new Blob([new Uint8Array(archivedAttachment.sizeBytes)], { type: 'text/plain' }),
+      headers: { 'content-type': 'text/plain; charset=UTF-8' },
+    } as never);
+    state.note = { ...archivedNote, title: 'Archived note', attachmentCount: 1 };
+    state.attachments = [archivedAttachment];
+    state.snapshot = {
+      ...state.snapshot,
+      draft: { title: 'Unsaved draft title', content },
+      phase: 'dirty',
+      hasUnsavedChanges: true,
+      persisted: { id: archivedNote.id, version: archivedNote.version },
+    };
+    const route = window.location.href;
+    const historyLength = window.history.length;
+    const pushState = vi.spyOn(window.history, 'pushState');
+    const replaceState = vi.spyOn(window.history, 'replaceState');
+    const scrollY = window.scrollY;
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    renderEditor(String(archivedNote.id));
+    state.edit.mockClear();
+    state.flush.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview archive-notes.md' }));
+    expect(
+      await screen.findByRole('dialog', { name: archivedAttachment.originalFilename })
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(window.location.href).toBe(route);
+    expect(window.history.length).toBe(historyLength);
+    expect(pushState).not.toHaveBeenCalled();
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(window.scrollY).toBe(scrollY);
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveValue('Unsaved draft title');
+    expect(screen.getByRole('button', { name: 'Restore from Archive' })).toBeInTheDocument();
+    expect(state.edit).not.toHaveBeenCalled();
+    expect(state.flush).not.toHaveBeenCalled();
+    expect(state.note?.version).toBe(archivedNote.version);
+    expect(state.lifecycleRun).not.toHaveBeenCalled();
   });
 
   it('closes the conflict confirmation with Escape', () => {

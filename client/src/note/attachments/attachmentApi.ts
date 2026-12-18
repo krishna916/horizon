@@ -58,6 +58,18 @@ export const noteAttachmentApi = {
       ...(signal ? { signal } : {}),
     }),
 
+  preview: (
+    noteId: number,
+    fileId: string,
+    signal?: AbortSignal,
+    onDownloadProgress?: (event: AxiosProgressEvent) => void
+  ) =>
+    apiClient.get<Blob>(`${uploadPath(noteId, fileId)}/preview`, {
+      responseType: 'blob',
+      ...(signal ? { signal } : {}),
+      ...(onDownloadProgress ? { onDownloadProgress } : {}),
+    }),
+
   download: (noteId: number, fileId: string, signal?: AbortSignal) =>
     apiClient.get<Blob>(`${uploadPath(noteId, fileId)}/download`, {
       responseType: 'blob',

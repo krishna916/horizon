@@ -5,6 +5,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
@@ -16,6 +18,7 @@ import com.krishnamurti.horizon.file.application.port.ObjectStorageException;
 import com.krishnamurti.horizon.file.application.port.StoredObject;
 import com.krishnamurti.horizon.user.application.UserCommandService;
 import jakarta.servlet.http.Cookie;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
@@ -143,10 +146,10 @@ class NoteAttachmentDownloadIntegrationTest {
     }
 
     @Test
-    void admittedDownloadFinishesAcrossDetachAndTrashButLaterReadsAreDenied() throws Exception {
+    void detachOrTrashCommittedDuringProviderOpenDeniesDownloadAndClosesStream() throws Exception {
         long detachedNoteId = createNote();
         String detachedFileId = prepareTransferAndFinalize(detachedNoteId, "detach-race.webp");
-        assertAdmittedDownloadFinishesAcross(
+        assertProviderOpenRaceIsDenied(
                 detachedNoteId,
                 detachedFileId,
                 delete("/api/v1/notes/{id}/files/{fileId}", detachedNoteId, detachedFileId)
@@ -155,7 +158,7 @@ class NoteAttachmentDownloadIntegrationTest {
 
         long trashedNoteId = createNote();
         String trashedFileId = prepareTransferAndFinalize(trashedNoteId, "trash-race.webp");
-        assertAdmittedDownloadFinishesAcross(
+        assertProviderOpenRaceIsDenied(
                 trashedNoteId,
                 trashedFileId,
                 delete("/api/v1/notes/{id}", trashedNoteId)
@@ -163,25 +166,119 @@ class NoteAttachmentDownloadIntegrationTest {
                         .header("X-Expected-Version", 1));
     }
 
-    private void assertAdmittedDownloadFinishesAcross(
+    @Test
+    void downloadPastFinalAdmissionMayFinishButLaterReadsAreDenied() throws Exception {
+        long noteId = createNote();
+        String fileId = prepareTransferAndFinalize(noteId, "admitted-stream.webp");
+        storage.resetReadTracking();
+        CountDownLatch firstReadStarted = new CountDownLatch(1);
+        CountDownLatch allowStreamingToFinish = new CountDownLatch(1);
+        AtomicInteger closeCount = new AtomicInteger();
+        InputStream delayed =
+                new InputStream() {
+                    private final ByteArrayInputStream source =
+                            new ByteArrayInputStream(VALID_WEBP);
+                    private boolean firstRead = true;
+
+                    private void awaitFirstReadRelease() throws IOException {
+                        if (!firstRead) return;
+                        firstRead = false;
+                        firstReadStarted.countDown();
+                        try {
+                            if (!allowStreamingToFinish.await(10, TimeUnit.SECONDS)) {
+                                throw new IOException("Timed out waiting to finish streaming");
+                            }
+                        } catch (InterruptedException exception) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(
+                                    "Interrupted while waiting to finish streaming", exception);
+                        }
+                    }
+
+                    @Override
+                    public int read() throws IOException {
+                        awaitFirstReadRelease();
+                        return source.read();
+                    }
+
+                    @Override
+                    public int read(byte[] bytes, int offset, int length) throws IOException {
+                        awaitFirstReadRelease();
+                        return source.read(bytes, offset, length);
+                    }
+
+                    @Override
+                    public void close() throws IOException {
+                        closeCount.incrementAndGet();
+                        source.close();
+                    }
+                };
+        storage.nextGetObject(() -> new StoredObject(delayed, VALID_WEBP.length, "image/webp"));
+
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var download =
+                    executor.submit(
+                            () ->
+                                    mockMvc.perform(
+                                                    get(
+                                                                    "/api/v1/notes/{id}/files/{fileId}/download",
+                                                                    noteId,
+                                                                    fileId)
+                                                            .cookie(ownerCookie))
+                                            .andReturn());
+            try {
+                assertThat(firstReadStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                mockMvc.perform(
+                                delete("/api/v1/notes/{id}/files/{fileId}", noteId, fileId)
+                                        .cookie(ownerCookie)
+                                        .header("X-Expected-Version", 1))
+                        .andExpect(status().isOk());
+            } finally {
+                allowStreamingToFinish.countDown();
+            }
+
+            MvcResult admitted = download.get(5, TimeUnit.SECONDS);
+            assertThat(admitted.getResponse().getStatus()).isEqualTo(200);
+            assertThat(admitted.getResponse().getContentAsByteArray()).containsExactly(VALID_WEBP);
+        } finally {
+            allowStreamingToFinish.countDown();
+        }
+
+        assertThat(closeCount).hasValue(1);
+        mockMvc.perform(
+                        get("/api/v1/notes/{id}/files/{fileId}/download", noteId, fileId)
+                                .cookie(ownerCookie))
+                .andExpect(status().isNotFound());
+        assertThat(storage.getCount()).isEqualTo(1);
+    }
+
+    private void assertProviderOpenRaceIsDenied(
             long noteId, String fileId, MockHttpServletRequestBuilder mutation) throws Exception {
         storage.resetReadTracking();
-        CountDownLatch storageReadStarted = new CountDownLatch(1);
-        CountDownLatch allowStorageReadToFinish = new CountDownLatch(1);
+        CountDownLatch providerOpenStarted = new CountDownLatch(1);
+        CountDownLatch allowProviderOpenToFinish = new CountDownLatch(1);
+        AtomicInteger closeCount = new AtomicInteger();
         storage.nextGetObject(
                 () -> {
-                    storageReadStarted.countDown();
+                    providerOpenStarted.countDown();
                     try {
-                        if (!allowStorageReadToFinish.await(5, TimeUnit.SECONDS)) {
-                            throw new IllegalStateException("Timed out waiting to finish the read");
+                        if (!allowProviderOpenToFinish.await(10, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException(
+                                    "Timed out waiting to finish provider open");
                         }
                     } catch (InterruptedException exception) {
                         Thread.currentThread().interrupt();
                         throw new IllegalStateException(
-                                "Interrupted while waiting to finish the read", exception);
+                                "Interrupted while waiting to finish provider open", exception);
                     }
                     return new StoredObject(
-                            new java.io.ByteArrayInputStream(VALID_WEBP),
+                            new ByteArrayInputStream(VALID_WEBP) {
+                                @Override
+                                public void close() throws IOException {
+                                    closeCount.incrementAndGet();
+                                    super.close();
+                                }
+                            },
                             VALID_WEBP.length,
                             "image/webp");
                 });
@@ -198,18 +295,21 @@ class NoteAttachmentDownloadIntegrationTest {
                                                             .cookie(ownerCookie))
                                             .andReturn());
             try {
-                assertThat(storageReadStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(providerOpenStarted.await(5, TimeUnit.SECONDS)).isTrue();
                 mockMvc.perform(mutation).andExpect(status().isOk());
             } finally {
-                allowStorageReadToFinish.countDown();
+                allowProviderOpenToFinish.countDown();
             }
 
-            MvcResult admitted = download.get(5, TimeUnit.SECONDS);
-            assertThat(admitted.getResponse().getStatus()).isEqualTo(200);
-            assertThat(admitted.getResponse().getContentAsByteArray()).containsExactly(VALID_WEBP);
+            MvcResult denied = download.get(5, TimeUnit.SECONDS);
+            assertThat(denied.getResponse().getStatus()).isEqualTo(404);
+            assertThat(denied.getResponse().getHeader("Content-Disposition")).isNull();
+            assertThat(denied.getResponse().getContentAsByteArray()).isNotEqualTo(VALID_WEBP);
         } finally {
-            allowStorageReadToFinish.countDown();
+            allowProviderOpenToFinish.countDown();
         }
+
+        assertThat(closeCount).hasValue(1);
 
         mockMvc.perform(
                         get("/api/v1/notes/{id}/files/{fileId}/download", noteId, fileId)
@@ -281,8 +381,20 @@ class NoteAttachmentDownloadIntegrationTest {
                 mockMvc.perform(
                                 get("/api/v1/notes/{id}/files/{fileId}/download", noteId, fileId)
                                         .cookie(ownerCookie))
+                        .andExpect(status().isServiceUnavailable())
+                        .andExpect(
+                                content()
+                                        .contentTypeCompatibleWith(
+                                                MediaType.APPLICATION_PROBLEM_JSON))
+                        .andExpect(jsonPath("$.title").value("Attachment Request Failed"))
+                        .andExpect(
+                                jsonPath("$.detail")
+                                        .value("Attachment storage is temporarily unavailable."))
+                        .andExpect(jsonPath("$.status").value(503))
+                        .andExpect(jsonPath("$.code").doesNotExist())
                         .andReturn();
-        assertThat(result.getResponse().getStatus()).isEqualTo(500);
+        assertThat(result.getResponse().getContentAsString())
+                .doesNotContain("simulated read failure");
         assertThat(closeCount).hasValue(1);
     }
 

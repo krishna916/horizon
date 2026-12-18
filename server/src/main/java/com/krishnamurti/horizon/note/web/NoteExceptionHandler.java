@@ -2,6 +2,7 @@ package com.krishnamurti.horizon.note.web;
 
 import com.krishnamurti.horizon.file.api.FileOperationException;
 import com.krishnamurti.horizon.note.application.InvalidNoteTagReferenceException;
+import com.krishnamurti.horizon.note.application.NoteAttachmentPreviewException;
 import com.krishnamurti.horizon.note.application.NoteCreationConflictException;
 import com.krishnamurti.horizon.note.application.NoteImageReferenceConflictException;
 import com.krishnamurti.horizon.note.application.NoteImageThumbnailException;
@@ -82,6 +83,17 @@ public class NoteExceptionHandler {
                 });
         detail.setInstance(URI.create(NOTES_PATH));
         return ResponseEntity.status(status).body(detail);
+    }
+
+    @ExceptionHandler(NoteAttachmentPreviewException.class)
+    public ResponseEntity<ProblemDetail> handleAttachmentPreview(
+            NoteAttachmentPreviewException exception) {
+        ProblemDetail detail = ProblemDetail.forStatus(HttpStatus.UNPROCESSABLE_ENTITY);
+        detail.setTitle("Attachment Preview Unavailable");
+        detail.setDetail("Attachment preview unavailable.");
+        detail.setInstance(URI.create(NOTES_PATH));
+        detail.setProperty("code", exception.reason().name());
+        return ResponseEntity.unprocessableEntity().body(detail);
     }
 
     @ExceptionHandler(NoteImageThumbnailException.class)

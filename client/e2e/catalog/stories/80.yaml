@@ -1,0 +1,46 @@
+issue: 80
+title: '[Notes] Provide safe attachment previews and original downloads'
+snapshotAt: 2026-12-13
+criteria:
+  - id: AC-80.1
+    text: 'Approved previews render securely and read-only for owned Note files.'
+    level: e2e
+  - id: AC-80.2
+    text: 'Download-only and previewable original attachments download safely.'
+    level: e2e
+  - id: AC-80.3
+    text: 'Markdown and Mermaid are not introduced as editable Note authoring.'
+    level: any
+  - id: AC-80.4
+    text: 'Preview and download deny foreign, trashed and unassociated resources.'
+    level: e2e
+  - id: AC-80.5
+    text: 'Unsupported content cannot execute as active web content.'
+    level: any
+  - id: AC-80.6
+    text: 'Approved formats preview or download according to the approved format contract; all approved originals download.'
+    level: e2e
+  - id: AC-80.7
+    text: 'Authenticated Note-scoped reads enforce ownership, live association, role and lifecycle; archive remains accessible and inaccessible resources return safe 404.'
+    level: e2e
+  - id: AC-80.8
+    text: 'Verified media types, disposition, escaped filename, nosniff and private cache headers are safe.'
+    level: e2e
+  - id: AC-80.9
+    text: 'Browser restrictions prevent uploaded active HTML, SVG, executable content and unsafe sniffing.'
+    level: any
+  - id: AC-80.10
+    text: 'Restricted Markdown and Mermaid rendering prevents unsafe HTML, script, URLs and resource loading.'
+    level: any
+  - id: AC-80.11
+    text: 'Modal loading, failure, retry, download failure, missing-object handling, keyboard, focus and accessibility work.'
+    level: any
+  - id: AC-80.12
+    text: 'Provider-agnostic private storage is accessed only through authenticated Note endpoints without direct or presigned browser URLs.'
+    level: e2e
+  - id: AC-80.13
+    text: 'Real backend MIME spoofing, role, PDF delivery, original headers, cross-user and lifecycle/session contracts are verified.'
+    level: e2e
+  - id: AC-80.14
+    text: 'Hostile Markdown and Mermaid payloads are tested with restricted browser rendering.'
+    level: any

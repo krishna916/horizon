@@ -105,4 +105,19 @@ describe('noteAttachmentApi', () => {
       responseType: 'blob',
     });
   });
+
+  it('fetches authorized preview bytes as a Blob and forwards cancellation and download progress', async () => {
+    const blob = new Blob(['image'], { type: 'image/png' });
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValue(response(blob) as never);
+    const signal = new AbortController().signal;
+    const onDownloadProgress = vi.fn<(event: AxiosProgressEvent) => void>();
+
+    await noteAttachmentApi.preview(42, attachment.fileId, signal, onDownloadProgress);
+
+    expect(get).toHaveBeenCalledWith(`/notes/42/files/${attachment.fileId}/preview`, {
+      responseType: 'blob',
+      signal,
+      onDownloadProgress,
+    });
+  });
 });

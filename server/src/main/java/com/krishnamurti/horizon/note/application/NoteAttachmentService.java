@@ -4,6 +4,7 @@ import com.krishnamurti.horizon.file.api.FileOperationException;
 import com.krishnamurti.horizon.file.api.FileService;
 import com.krishnamurti.horizon.file.api.model.FileContent;
 import com.krishnamurti.horizon.file.api.model.FileDescriptor;
+import com.krishnamurti.horizon.file.api.model.FileLifecycle;
 import com.krishnamurti.horizon.file.api.model.FileMetadata;
 import com.krishnamurti.horizon.file.api.model.FileSnapshot;
 import com.krishnamurti.horizon.file.api.query.InspectFileQuery;
@@ -15,6 +16,7 @@ import com.krishnamurti.horizon.note.web.NoteTransferResponse;
 import com.krishnamurti.horizon.note.web.NoteUploadPolicyResponse;
 import com.krishnamurti.horizon.note.web.NoteUploadSnapshotResponse;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -116,29 +118,59 @@ public class NoteAttachmentService {
     }
 
     public FileContent openDownload(Long noteId, UUID fileId) {
+        return openRead(noteId, fileId, false);
+    }
+
+    public FileContent openPreview(Long noteId, UUID fileId) {
+        return openRead(noteId, fileId, true);
+    }
+
+    private FileContent openRead(Long noteId, UUID fileId, boolean preview) {
         var admitted = transactions.authorizeLiveAttachment(noteId, fileId);
+        if (!Objects.equals(fileId, admitted.reference().fileId())) {
+            throw unavailableAttachment();
+        }
         FileSnapshot snapshot = fileService.inspect(new InspectFileQuery(admitted.reference()));
-        FileMetadata inspectedMetadata = readableMetadata(snapshot);
-        var current = transactions.authorizeLiveAttachment(noteId, fileId);
-        if (!Objects.equals(admitted.attachedAt(), current.attachedAt())) {
+        FileMetadata inspectedMetadata = readableMetadata(snapshot, fileId);
+
+        if (preview) {
+            try {
+                AttachmentPreviewPolicy.requirePreviewable(inspectedMetadata);
+            } catch (NoteAttachmentPreviewException restriction) {
+                var current = transactions.authorizeLiveAttachment(noteId, fileId);
+                if (!sameAdmission(admitted, current)) {
+                    throw unavailableAttachment();
+                }
+                throw restriction;
+            }
+        }
+
+        var beforeOpen = transactions.authorizeLiveAttachment(noteId, fileId);
+        if (!sameAdmission(admitted, beforeOpen)) {
             throw unavailableAttachment();
         }
 
-        FileContent content = fileService.openRead(new ReadFileQuery(current.reference()));
-        if (!inspectedMetadata.equals(content.metadata())) {
-            try {
-                content.close();
-            } catch (java.io.IOException ignored) {
-                // Preserve the safe semantic failure when the inspected metadata changed.
+        FileContent content = fileService.openRead(new ReadFileQuery(beforeOpen.reference()));
+        try {
+            if (!inspectedMetadata.equals(content.metadata())) {
+                throw unavailableAttachment();
             }
-            throw unavailableAttachment();
+
+            var afterOpen = transactions.authorizeLiveAttachment(noteId, fileId);
+            if (!sameAdmission(admitted, afterOpen)) {
+                throw unavailableAttachment();
+            }
+            return content;
+        } catch (RuntimeException failure) {
+            closeQuietly(content);
+            throw failure;
         }
-        return content;
     }
 
     private static FileMetadata readableMetadata(FileSnapshot snapshot) {
-        FileMetadata metadata = snapshot.metadata();
-        if (snapshot.lifecycle() != com.krishnamurti.horizon.file.api.model.FileLifecycle.CLAIMED
+        FileMetadata metadata = snapshot == null ? null : snapshot.metadata();
+        if (snapshot == null
+                || snapshot.lifecycle() != FileLifecycle.CLAIMED
                 || metadata == null
                 || metadata.originalFilename() == null
                 || metadata.validatedFormat() == null
@@ -146,6 +178,28 @@ public class NoteAttachmentService {
             throw unavailableAttachment();
         }
         return metadata;
+    }
+
+    private static FileMetadata readableMetadata(FileSnapshot snapshot, UUID expectedFileId) {
+        if (snapshot == null || !Objects.equals(expectedFileId, snapshot.fileId())) {
+            throw unavailableAttachment();
+        }
+        return readableMetadata(snapshot);
+    }
+
+    private static boolean sameAdmission(
+            NoteAttachmentTransactions.AttachmentAdmission expected,
+            NoteAttachmentTransactions.AttachmentAdmission current) {
+        return Objects.equals(expected.reference(), current.reference())
+                && Objects.equals(expected.attachedAt(), current.attachedAt());
+    }
+
+    private static void closeQuietly(FileContent content) {
+        try {
+            content.close();
+        } catch (IOException | RuntimeException ignored) {
+            // Preserve the safe authorization or metadata failure if cleanup also fails.
+        }
     }
 
     private static FileOperationException unavailableAttachment() {

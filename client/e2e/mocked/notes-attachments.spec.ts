@@ -2,6 +2,10 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
+import {
+  expectMermaidDiagramVisiblySized,
+  installMermaidDimensionProbe,
+} from '../support/mermaid-preview-assertions';
 
 const time = '2026-11-29T10:00:00Z';
 const fileId = '6d506b42-dc62-4fdb-9134-6eaef25db369';
@@ -587,4 +591,47 @@ test('hashes and uploads a file from a genuinely insecure HTTP origin', async ({
     ]
   ).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   expect(api.transferredBodies).toEqual([fileBytes]);
+});
+
+test('renders standalone and embedded Mermaid from a genuinely insecure HTTP origin', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const host = nonLoopbackIPv4();
+  const e2ePort = process.env.PLAYWRIGHT_PORT ?? '5174';
+  const origin = `http://${host}:${e2ePort}`;
+  const assertInsecureCrypto = async () => {
+    const capabilities = await page.evaluate(() => ({
+      secureContext: window.isSecureContext,
+      subtle: typeof window.crypto.subtle,
+    }));
+    expect(capabilities).toEqual({ secureContext: false, subtle: 'undefined' });
+  };
+
+  await installMermaidDimensionProbe(page);
+  await page.goto(`${origin}/e2e/fixtures/mermaid-component-harness.html`);
+  await assertInsecureCrypto();
+
+  const standaloneFrame = page.getByTitle('Mermaid diagram preview');
+  const standaloneSvg = page.frameLocator('[title="Mermaid diagram preview"]').locator('svg');
+  await expect(page.getByLabel('Theme')).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('[data-state]')).toHaveAttribute('data-state', 'ready', {
+    timeout: 30_000,
+  });
+  await expect(standaloneSvg).toContainText('Alpha');
+  await expect(standaloneSvg).toContainText('Beta');
+  await expectMermaidDiagramVisiblySized(page, standaloneFrame, standaloneSvg, 'light');
+
+  await page.goto(`${origin}/e2e/fixtures/production/integrated-preview.html`);
+  await assertInsecureCrypto();
+
+  const dialog = page.getByRole('dialog', { name: 'preview.md' });
+  const embeddedSlot = dialog.getByTestId('markdown-mermaid-slot-0');
+  await expect(dialog).toBeVisible();
+  await expect(embeddedSlot.locator('[data-state="ready"]')).toBeVisible({ timeout: 30_000 });
+  const embeddedFrame = dialog.getByTitle('Mermaid diagram preview');
+  const embeddedSvg = dialog.frameLocator('[title="Mermaid diagram preview"]').locator('svg');
+  await expect(embeddedSvg).toContainText('Start');
+  await expect(embeddedSvg).toContainText('Finish');
+  await expectMermaidDiagramVisiblySized(page, embeddedFrame, embeddedSvg, 'light');
 });
