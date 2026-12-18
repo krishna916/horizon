@@ -14,6 +14,41 @@ const mermaidTestOverrides = vi.hoisted(() => ({
   diagramFactory: null as (() => unknown) | null,
 }));
 
+interface ValidationMeasurement {
+  readonly durationMs: number;
+  readonly rejected: boolean;
+}
+
+function measureMermaidValidation(source: string): ValidationMeasurement {
+  const startedAt = performance.now();
+  let rejected = false;
+  try {
+    validateMermaidSource(source);
+  } catch {
+    rejected = true;
+  }
+  return { durationMs: performance.now() - startedAt, rejected };
+}
+
+function median(values: readonly number[]): number {
+  return [...values].sort((left, right) => left - right)[Math.floor(values.length / 2)]!;
+}
+
+function expectLinearValidationGrowth(sourceAtN: string, sourceAtFourN: string): void {
+  expect(sourceAtN.length).toBeLessThanOrEqual(MAX_MERMAID_SOURCE_UNITS);
+  expect(sourceAtFourN.length).toBeLessThanOrEqual(MAX_MERMAID_SOURCE_UNITS);
+  expect(measureMermaidValidation(sourceAtN).rejected).toBe(false);
+
+  const smallRuns = Array.from({ length: 3 }, () => measureMermaidValidation(sourceAtN));
+  const largeRuns = Array.from({ length: 3 }, () => measureMermaidValidation(sourceAtFourN));
+  expect(smallRuns.every((run) => !run.rejected)).toBe(true);
+  expect(largeRuns.every((run) => !run.rejected)).toBe(true);
+
+  const smallMedianMs = median(smallRuns.map((run) => run.durationMs));
+  const largeMedianMs = median(largeRuns.map((run) => run.durationMs));
+  expect(largeMedianMs).toBeLessThan(8 * Math.max(smallMedianMs, 1));
+}
+
 vi.mock('mermaid', async () => {
   const actual = await vi.importActual<typeof import('mermaid')>('mermaid');
   const actualMermaidApi = actual.default.mermaidAPI;
@@ -218,15 +253,20 @@ describe('Mermaid preview policy', () => {
     expect(() => validateMermaidSource(source)).toThrow();
   });
 
-  it.each([
-    ['many empty lines', 'graph TD\n' + '\n'.repeat(40_000) + 'A-->B'],
-    ['many whitespace-only lines', 'graph TD\n' + ' \n'.repeat(24_000) + 'A-->B'],
-    ['many incomplete tags in a label', 'graph TD\nA["' + '<a'.repeat(24_000) + '"]'],
-  ])('validates %s in linear time', (_name, source) => {
-    const startedAt = performance.now();
-    expect(() => validateMermaidSource(source)).not.toThrow();
-    expect(performance.now() - startedAt).toBeLessThan(100);
-  });
+  it('validates many empty lines with linear growth', () => {
+    const sourceAtN = (lines: number) => 'graph TD\n' + '\n'.repeat(lines) + 'A-->B';
+    expectLinearValidationGrowth(sourceAtN(10_000), sourceAtN(40_000));
+  }, 60_000);
+
+  it('validates many whitespace-only lines with linear growth', () => {
+    const sourceAtN = (lines: number) => 'graph TD\n' + ' \n'.repeat(lines) + 'A-->B';
+    expectLinearValidationGrowth(sourceAtN(5_000), sourceAtN(20_000));
+  }, 60_000);
+
+  it('validates a long incomplete-tag label with linear growth', () => {
+    const sourceAtN = (labels: number) => 'graph TD\nA["' + '<a'.repeat(labels) + '"]';
+    expectLinearValidationGrowth(sourceAtN(5_000), sourceAtN(20_000));
+  }, 60_000);
 
   it('accepts a long label containing incomplete tag-like text but still rejects complete tags', () => {
     expect(() => validateMermaidSource('graph TD\nA["' + '<a'.repeat(12_000) + '"]')).not.toThrow();
