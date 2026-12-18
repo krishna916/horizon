@@ -3,6 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 const e2ePort = process.env.PLAYWRIGHT_REAL_PORT ?? '5175';
 const readinessUrl = 'http://localhost:8081/actuator/health/readiness';
 const isCi = !!process.env.CI;
+const localWorkers = Number(process.env.PLAYWRIGHT_WORKERS) || 2;
 
 export default defineConfig({
   testDir: './e2e/real',
@@ -11,8 +12,9 @@ export default defineConfig({
   forbidOnly: isCi,
   // No retries: a retried pass would hide flakiness the required-check promotion relies on.
   retries: 0,
-  // Locally, more headless browsers than this exhaust dev-machine memory alongside the app stack.
-  workers: isCi ? 1 : 3,
+  // Locally, more headless browsers than this exhaust dev-machine memory alongside the app stack;
+  // override with PLAYWRIGHT_WORKERS.
+  workers: isCi ? 1 : localWorkers,
   // The real backend answers slower than faked routes; slow-but-successful responses are out of scope pre-launch.
   expect: { timeout: 10_000 },
   reporter: isCi ? [['list'], ['html', { open: 'never' }]] : 'list',
