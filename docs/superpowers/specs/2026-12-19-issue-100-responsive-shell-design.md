@@ -1,7 +1,7 @@
 # Issue #100 — Responsive application shell and 390px Notes acceptance
 
 **Date:** 2026-12-19 · **Owner:** Krishna · **Intended implementer:** Luna  
-**Status:** D100-01–09 and consolidated design approved by Krishna on 2026-12-19. Implementation plan, feature branch and Luna handoff approved by Krishna on 2026-12-19. Execution follows the issue #100 handoff. Review amendments A100-01–04 approved by Krishna on 2026-12-19 (§3.1).  
+**Status:** D100-01–09 and consolidated design approved by Krishna on 2026-12-19. Implementation plan, feature branch and Luna handoff approved by Krishna on 2026-12-19. Execution follows the issue #100 handoff. Review amendments A100-01–04 and follow-up refinements F100-01–04 approved by Krishna on 2026-12-19 (§§3.1–3.2).  
 **Issue:** [#100](https://github.com/krishna916/horizon/issues/100) · **Roadmap:** [#14](https://github.com/krishna916/horizon/issues/14) · **Related:** [Notes epic #4](https://github.com/krishna916/horizon/issues/4), [#68](https://github.com/krishna916/horizon/issues/68), [#19](https://github.com/krishna916/horizon/issues/19), [#78](https://github.com/krishna916/horizon/issues/78), [#79](https://github.com/krishna916/horizon/issues/79), [#80](https://github.com/krishna916/horizon/issues/80).
 
 ## 1. Intent and scope
@@ -54,10 +54,21 @@ A plan review against the code at `18c1d26` surfaced four gaps. Krishna approved
 
 | ID | Approved decision | Alternatives / rationale |
 | --- | --- | --- |
-| A100-01 | Sign-out failure alert shown at shell (header) level in every mode, and in the navigation surface when visible; logout state hoisted out of `AppSidebar`. | Auto-opening the drawer forces a modal on the user; showing it only in the drawer hides it on mobile/Hidden. |
-| A100-02 | Resize- or mode-driven Task split/overlay transitions keep focus, caret and scroll in place; user-initiated overlay open/close keeps existing focus behaviour. | Treating a layout change as a dialog open pulls focus out of an active draft. |
+| A100-01 | Sign-out failure alert shown at shell (header) level in every mode, and in the navigation surface when visible; logout state hoisted out of `AppSidebar`. Consume safely after commit; avoid duplicate announcements (F100-03). | Auto-opening the drawer forces a modal on the user; showing it only in the drawer hides it on mobile/Hidden. |
+| A100-02 | Resize- or mode-driven Task split/overlay transitions preserve focus, caret and scroll where the previous target remains valid for the new presentation; modal/guard focus takes precedence (F100-01). User-initiated overlay open/close keeps existing focus behaviour. | Treating a layout change as a dialog open pulls focus out of an active draft. |
 | A100-03 | ENG-002 (both copies) and ADR-004 amendment text are prepared in the evidence report only; neither copy is edited in the #100 PR. | Matches the handoff; the repo and knowledge-store ENG-002 copies already differ. |
 | A100-04 | Rail labels use the installed `radix-ui` Tooltip plus `aria-label`. | Native `title` does not show on keyboard focus or touch. |
+
+### 3.2 Follow-up review refinements (approved 2026-12-19)
+
+Krishna approved these four implementation refinements after reviewing the Opus amendments at `f4f3f67`. They clarify existing behavior and acceptance, do not change D100-01–09, and take precedence over any conflicting earlier wording. The implementation plan maps them to the affected tasks without creating new acceptance IDs.
+
+| Finding | Binding refinement |
+| --- | --- |
+| F100-01 | Task layout transitions preserve editor identity/draft and restore focus/caret only when the previous target is connected, visible, focusable and belongs to the currently permitted focus scope. If a split-to-overlay transition starts with focus in the list/sidebar/drawer, focus a logical control inside the new Task modal instead. An active navigation guard or other permitted topmost modal owns focus; never steal it or focus inert/private UI. Coordinate closing the drawer and opening the Task modal, avoid competing focus traps, preserve relevant scroll positions within the new containers' valid range and retain user-initiated overlay behavior. Prove both directions and the drawer-mode transition in a real browser. |
+| F100-02 | Preserve #80's existing download-only experience for DOCX/XLSX/PPTX/TXT/CSV: selecting the filename opens the existing **Download to open** modal, with no preview API request or unsupported content renderer; Download original and direct row download retain exact original bytes, Close/Escape returns focus and editor context. Do not remove the filename action or change File contracts. |
+| F100-03 | Consume the stored logout failure from a committed, lifecycle-safe shell operation, not a destructive render-time initializer. Repeated StrictMode setup must not clear the already displayed failure; mode/drawer changes must not re-consume it. Show the header error in every mode and the navigation-surface copy when visible without duplicate live announcements; respect active modal and verified-session scope. Preserve existing logout sequence and retry. |
+| F100-04 | Geometry assertions cover document and main scroll hosts, positive usable filename width, left/right bounds and actual reachability/interaction of visible controls. Intentional local toolbar/code/table/preview scrolling remains permitted; scroll each toolbar command into view or keyboard-focus it and prove usable, rather than requiring every control to fit simultaneously. Modal controls are operable within their modal bounds. The baseline must reproduce a meaningful usability failure (record actual failed assertions, not demand every metric fail or fabricate a known result). |
 
 ## 4. Production experience
 
@@ -88,7 +99,7 @@ Expanded sidebar exposes layout selector; rail exposes accessible icon selector 
 
 ### Feature-local requirements
 
-Notes: direct editor for New and existing notes, first meaningful creation promotes the route in place without losing caret, no Note side panel. Preserve 808px document/736px prose max design; adapt narrow padding and sticky action row. Visible toolbar commands remain reachable even if toolbar scrolls locally or wraps; focus/menus must not clip. Files below body; flexible filename column with accessible full name, long names wrap or truncate, usable picker/download/remove/retry/progress controls. Confirm removal and failure/uncertainty keep existing mutation/ownership semantics. Preview is existing file modal; image, native PDF or supported fallback, Markdown with embedded Mermaid, standalone Mermaid, download-only formats. Maintain editor return/focus and original bytes; scope does not change rendering security or File APIs.
+Notes: direct editor for New and existing notes, first meaningful creation promotes the route in place without losing caret, no Note side panel. Preserve 808px document/736px prose max design; adapt narrow padding and sticky action row. Visible toolbar commands remain reachable even if toolbar scrolls locally or wraps; focus/menus must not clip. Files below body; flexible filename column with accessible full name, long names wrap or truncate, usable picker/download/remove/retry/progress controls. Confirm removal and failure/uncertainty keep existing mutation/ownership semantics. Preview is existing file modal; image, native PDF or supported fallback, Markdown with embedded Mermaid, standalone Mermaid. Download-only formats keep the existing Download to open modal with no preview API request, original download from modal and row, and return/focus (F100-02). Maintain editor return/focus and original bytes; scope does not change rendering security or File APIs.
 
 Tasks: preserve existing list/detail and create flows, selected task query, canonical /tasks/{id}, Back/origin context, resizable split at workspace width ≥845px and modal overlay below; retain last requested ratio and draft/selection during mode transitions. Verify no state loss; if layout refactoring would introduce product/guard changes, stop and ask. No new Task data or lifecycle fields.
 
@@ -99,7 +110,7 @@ Home/Today/Inbox/Settings and Notes browse: verify representative existing surfa
 | ID | Approved test level | Required evidence / implementation surface |
 | --- | --- | --- |
 | AC-100.1 | any | Reproduce 390×844 baseline on actual running app; record actual viewport, document/main/sidebar/filename metrics and sanitized screenshots before/after; design report. |
-| AC-100.2 | any | Actual browser at 390×844: document scrollWidth ≤390, positive usable filename width, reach all controls vertically without horizontal document scroll; check long filename/actions and not merely hidden overflow. AppShell, header/sidebar/content, NoteEditorPage, Files/AttachmentRow. |
+| AC-100.2 | any | Actual browser at 390×844: document scrollWidth ≤390 and main scrollWidth ≤ clientWidth, positive usable filename width, actual reachability and both horizontal bounds of visible controls after intentional local scrolling if needed; check long filename/actions and not merely hidden overflow. AppShell, header/sidebar/content, NoteEditorPage, Files/AttachmentRow. |
 | AC-100.3 | e2e | Real first-file Note create, upload, original byte download, cancel/confirm versioned detach, correct counts including reload. |
 | AC-100.4 | any | Deterministic uncertain/failure/retry states, keyboard focus, Escape/Cancel and actionable failures for files. Retain existing insecure-origin coverage. |
 | AC-100.5 | e2e | Mobile/tablet/desktop navigation, route/title/active, deep link, refresh, Back/origin, logout/session privacy, dirty Task/Note navigation; actual router and real backend for persisted/session contract. |
@@ -107,7 +118,7 @@ Home/Today/Inbox/Settings and Notes browse: verify representative existing surfa
 | AC-100.7 | e2e | Full real and mocked Playwright suites, frontend verify and actual hosted CI+SonarCloud final SHA. Tagged real E2E regression plus recorded command/hosted evidence; a test tag alone is not proof CI ran. |
 | AC-100.8 | e2e | 390×844 first-image create, authenticated editor rendering and card thumbnails, confirmed removal/cancel and saved content. |
 | AC-100.9 | any | 390×844 progress/retry/failed and uncertain image states, keyboard/touch/focus, guard and no overflow. |
-| AC-100.10 | e2e | 390×844 integrated editor→preview→original download/close→same context for image, native PDF or supported fallback, Markdown+Mermaid, standalone Mermaid and download-only formats. |
+| AC-100.10 | e2e | 390×844 integrated editor→preview→original download/close→same context for image, native PDF or supported fallback, Markdown+Mermaid and standalone Mermaid; download-only filename→Download to open modal (no preview API), modal and row byte-identical downloads and restored context. |
 | AC-100.11 | any | 390×844 integrated preview loading/failure/retry, focus, touch/keyboard, no inaccessible filenames or clipped actions; retain #80 modal-only test. |
 
 Run representative widths 390×844, 767/768, 1024, 1151/1152, 1440 (existing tablet 768×900 and desktop 1440×900 retained). Measure actual rendered geometry, including main content and any clipped descendants; test 390 with touch emulation and keyboard, both themes and prefers-reduced-motion. The desktop and tablet journeys already have regression baselines. Use actual app browser evidence, clearly label real backend versus injected failure/mock. Do not claim physical-device or screen-reader validation unless performed. Record any limitations honestly; no silent waiver.
