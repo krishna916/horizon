@@ -24,8 +24,8 @@ vi.mock('@tanstack/react-router', () => ({
       className={className}
       {...props}
       onClick={(event) => {
-        event.preventDefault();
         onClick?.(event);
+        event.preventDefault();
       }}
     >
       {children}

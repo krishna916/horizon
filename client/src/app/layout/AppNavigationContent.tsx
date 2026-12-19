@@ -1,6 +1,7 @@
 import { Link, useLocation } from '@tanstack/react-router';
 import { LogOut, Plus } from 'lucide-react';
 import { Tooltip } from 'radix-ui';
+import type { MouseEvent } from 'react';
 import { getNavigationItem, navigationItems } from './navigation';
 import { SidebarLayoutSelector } from './SidebarLayoutSelector';
 import type { SidebarMode, ViewportBand } from './shellLayout';
@@ -39,6 +40,23 @@ export function AppNavigationContent({
   const primaryItems = navigationItems.filter((item) => item.group !== 'footer');
   const footerItems = navigationItems.filter((item) => item.group === 'footer');
 
+  const handleLinkClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    const target = event.currentTarget.target;
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      (target !== '' && target !== '_self') ||
+      event.currentTarget.hasAttribute('download')
+    ) {
+      return;
+    }
+    onNavigate?.();
+  };
+
   const renderLink = (item: (typeof navigationItems)[number]) => {
     const Icon = item.icon;
     const isActive = activePath === item.path;
@@ -48,7 +66,7 @@ export function AppNavigationContent({
         to={item.path}
         aria-label={isRail ? item.label : undefined}
         aria-current={isActive ? 'page' : undefined}
-        onClick={onNavigate}
+        onClick={handleLinkClick}
         className={`flex min-h-10 items-center rounded-md text-sm text-sidebar-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
           isRail ? 'mx-auto w-10 justify-center' : 'gap-3 px-3 py-2.5'
         } ${

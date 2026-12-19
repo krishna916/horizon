@@ -24,6 +24,9 @@ export function AppShell() {
   const navigate = useNavigate();
   const router = useRouter();
   const navigationTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [navigationPortalContainer, setNavigationPortalContainer] = useState<HTMLDivElement | null>(
+    null
+  );
   const ownerKey =
     phase === 'verified' && verifiedUserId !== null ? `${ownerRevision}:${verifiedUserId}` : null;
   const currentOwnerKeyRef = useRef(ownerKey);
@@ -84,7 +87,7 @@ export function AppShell() {
         <AppSidebar
           band={layout.band}
           mode={layout.mode}
-          user={ownerKey === null ? undefined : user}
+          user={ownerKey === null || user?.id !== verifiedUserId ? undefined : user}
           logoutError={logoutError}
           logoutPending={logoutPending}
           onClearLogoutError={clearLogoutError}
@@ -92,6 +95,7 @@ export function AppShell() {
           onModeChange={layout.setMode}
           drawerOpen={layout.drawerOpen}
           navigationTriggerRef={navigationTriggerRef}
+          navigationPortalContainer={navigationPortalContainer}
           onDrawerOpenChange={handleDrawerOpenChange}
         />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -106,6 +110,7 @@ export function AppShell() {
             <Outlet />
           </AppContent>
         </div>
+        <div ref={setNavigationPortalContainer} className="contents" />
       </div>
     </AuthenticatedSessionBoundary>
   );

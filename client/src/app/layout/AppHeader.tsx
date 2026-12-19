@@ -41,6 +41,7 @@ export function AppHeader({
             ref={navigationTriggerRef}
             type="button"
             aria-label="Open navigation"
+            data-shell-navigation-trigger
             onClick={onOpenNavigation}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >

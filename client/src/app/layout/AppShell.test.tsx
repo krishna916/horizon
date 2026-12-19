@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     epoch: 0,
     verifySession: vi.fn(),
   },
+  user: { id: 1 as number, email: 'user@example.com' as string },
   navigate: vi.fn(),
   back: vi.fn(),
   logout: vi.fn(),
@@ -28,7 +29,7 @@ const mocks = vi.hoisted(() => ({
 // Mock the hooks
 vi.mock('@/user/hooks/useCurrentUser', () => ({
   useCurrentUser: () => ({
-    data: { id: 1, email: 'user@example.com' },
+    data: mocks.user,
     isLoading: false,
   }),
 }));
@@ -88,7 +89,9 @@ vi.mock('@tanstack/react-router', () => ({
   },
   useNavigate: () => mocks.navigate,
   useRouter: () => ({
-    state: { location: { pathname: mockPathname } },
+    get state() {
+      return { location: { pathname: mockPathname } };
+    },
     history: { back: mocks.back },
   }),
   useLocation: () => ({
@@ -104,6 +107,8 @@ beforeEach(() => {
   mocks.auth.verifiedUserId = 1;
   mocks.auth.ownerRevision = 0;
   mocks.auth.epoch = 0;
+  mocks.user.id = 1;
+  mocks.user.email = 'user@example.com';
   mocks.navigate.mockReset().mockResolvedValue(undefined);
   mocks.back.mockReset();
   mocks.logout.mockReset();
@@ -138,6 +143,43 @@ describe('Layout Components', () => {
 
     // Check user profile info
     expect(screen.getByText('user@example.com')).toBeInTheDocument();
+  });
+
+  it('keeps the drawer portal inside the authenticated private-content boundary', async () => {
+    window.localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'hidden', tablet: 'compact' })
+    );
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
+
+    expect(screen.getByTestId('private-content')).toContainElement(drawer);
+  });
+
+  it('removes the drawer during verification and never shows a cached previous-owner profile', async () => {
+    window.localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'hidden', tablet: 'compact' })
+    );
+    const { rerender } = render(<AppShell />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
+    expect(within(drawer).getByText('user@example.com')).toBeInTheDocument();
+
+    mocks.auth.phase = 'verifying';
+    rerender(<AppShell />);
+    expect(screen.queryByRole('dialog', { name: 'Navigation' })).not.toBeInTheDocument();
+    expect(screen.queryByText('user@example.com')).not.toBeInTheDocument();
+    expect(screen.getByTestId('private-content')).not.toContainElement(
+      document.activeElement as HTMLElement
+    );
+
+    mocks.auth.phase = 'verified';
+    mocks.auth.verifiedUserId = 2;
+    mocks.auth.ownerRevision = 1;
+    rerender(<AppShell />);
+    expect(screen.queryByText('user@example.com')).not.toBeInTheDocument();
   });
 
   it('renders Header with title, search input and actions', () => {
@@ -399,6 +441,8 @@ describe('Layout Components', () => {
     fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(trigger).toHaveFocus();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.back).not.toHaveBeenCalled();
 
     fireEvent.click(trigger);
     await screen.findByRole('dialog', { name: 'Navigation' });
@@ -409,12 +453,64 @@ describe('Layout Components', () => {
     });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(trigger).toHaveFocus();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.back).not.toHaveBeenCalled();
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole('dialog', { name: 'Navigation' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close navigation' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(trigger).toHaveFocus();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.back).not.toHaveBeenCalled();
+  });
+
+  it('does not sign out when navigation to Login stays blocked on the current route', async () => {
+    window.localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'hidden', tablet: 'compact' })
+    );
+    mockPathname = '/tasks';
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
+
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Sign out' }));
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith({ to: '/login' }));
+    expect(mocks.logout).not.toHaveBeenCalled();
+  });
+
+  // @covers AC-100.6
+  it('returns to the route after logout failure, announces recovery, and retries logout', async () => {
+    mocks.navigate.mockImplementation(async ({ to }: { to: string }) => {
+      mockPathname = to;
+    });
+    mocks.back.mockImplementation(() => {
+      mockPathname = '/tasks';
+    });
+    mocks.logout.mockRejectedValueOnce(new Error('network'));
+    const initialRender = render(<AppShell />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    await waitFor(() => expect(mocks.back).toHaveBeenCalledOnce());
+    expect(mockPathname).toBe('/tasks');
+    expect(mocks.logout).toHaveBeenCalledOnce();
+    initialRender.unmount();
+
+    mocks.logout.mockResolvedValueOnce(undefined);
+    render(<AppShell />);
+    const header = screen.getByRole('banner');
+    expect(await within(header).findByRole('alert')).toHaveTextContent(
+      'Sign out failed. Please try again.'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    await waitFor(() => expect(mocks.logout).toHaveBeenCalledTimes(2));
+    expect(mocks.back).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   // @covers AC-100.6

@@ -297,6 +297,57 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
           <Dialog.Content
             role="alertdialog"
             aria-describedby="task-draft-description"
+            onCloseAutoFocus={(event) => {
+              const dialogContent = event.currentTarget as HTMLElement;
+              const activeModal = Array.from(
+                document.querySelectorAll<HTMLElement>(
+                  'dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'
+                )
+              )
+                .filter((modal) => modal !== event.currentTarget)
+                .find(
+                  (modal) =>
+                    !modal.hidden &&
+                    !modal.closest('[inert]') &&
+                    !modal.closest('[aria-hidden="true"]')
+                );
+              if (activeModal) {
+                event.preventDefault();
+                if (!activeModal.contains(document.activeElement)) {
+                  const focusTarget = activeModal.querySelector<HTMLElement>(
+                    '[data-note-modal-initial-focus], button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                  );
+                  (focusTarget ?? activeModal).focus();
+                }
+                return;
+              }
+
+              const activeElement = document.activeElement;
+              if (
+                activeElement instanceof HTMLElement &&
+                activeElement.isConnected &&
+                activeElement !== document.body &&
+                !dialogContent.contains(activeElement) &&
+                !activeElement.closest('[inert]') &&
+                !activeElement.closest('[aria-hidden="true"]') &&
+                !activeElement.hidden
+              ) {
+                return;
+              }
+
+              const fallback = document.querySelector<HTMLButtonElement>(
+                '[data-shell-navigation-trigger]'
+              );
+              if (
+                fallback?.isConnected &&
+                !fallback.disabled &&
+                !fallback.closest('[inert]') &&
+                !fallback.closest('[aria-hidden="true"]')
+              ) {
+                event.preventDefault();
+                fallback.focus();
+              }
+            }}
             onEscapeKeyDown={(event) => {
               event.preventDefault();
               keepEditing();

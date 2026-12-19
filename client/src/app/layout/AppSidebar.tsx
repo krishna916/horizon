@@ -6,12 +6,14 @@ import { AppNavigationDrawer } from './AppNavigationDrawer';
 export interface AppSidebarProps extends Omit<AppNavigationContentProps, 'surface' | 'onNavigate'> {
   readonly drawerOpen: boolean;
   readonly navigationTriggerRef: RefObject<HTMLButtonElement | null>;
+  readonly navigationPortalContainer: HTMLElement | null;
   readonly onDrawerOpenChange: (open: boolean) => void;
 }
 
 export function AppSidebar({
   drawerOpen,
   navigationTriggerRef,
+  navigationPortalContainer,
   onDrawerOpenChange,
   ...navigationProps
 }: AppSidebarProps): React.JSX.Element {
@@ -37,6 +39,7 @@ export function AppSidebar({
         open={drawerOpen}
         onOpenChange={onDrawerOpenChange}
         triggerRef={navigationTriggerRef}
+        portalContainer={navigationPortalContainer}
       />
     </>
   );

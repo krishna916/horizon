@@ -1,12 +1,31 @@
 import { useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { MouseEventHandler, ReactNode } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AppNavigationDrawer } from './AppNavigationDrawer';
 
+let mockLinkDefaultPrevented: boolean | null = null;
+
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ children, to, ...props }: { children: ReactNode; to: string }) => (
-    <a href={to} {...props}>
+  Link: ({
+    children,
+    to,
+    onClick,
+    ...props
+  }: {
+    children: ReactNode;
+    to: string;
+    onClick?: MouseEventHandler<HTMLAnchorElement>;
+  }) => (
+    <a
+      href={to}
+      {...props}
+      onClick={(event) => {
+        onClick?.(event);
+        mockLinkDefaultPrevented = event.defaultPrevented;
+        event.preventDefault();
+      }}
+    >
       {children}
     </a>
   ),
@@ -15,22 +34,27 @@ vi.mock('@tanstack/react-router', () => ({
 
 function DrawerHarness() {
   const [open, setOpen] = useState(true);
+  const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   return (
     <>
       <button ref={triggerRef}>Open navigation</button>
-      <AppNavigationDrawer
-        open={open}
-        band="desktop"
-        mode="hidden"
-        logoutError={null}
-        logoutPending={false}
-        triggerRef={triggerRef}
-        onClearLogoutError={vi.fn()}
-        onLogout={vi.fn()}
-        onModeChange={vi.fn()}
-        onOpenChange={setOpen}
-      />
+      {portalContainer && (
+        <AppNavigationDrawer
+          open={open}
+          band="desktop"
+          mode="hidden"
+          logoutError={null}
+          logoutPending={false}
+          triggerRef={triggerRef}
+          portalContainer={portalContainer}
+          onClearLogoutError={vi.fn()}
+          onLogout={vi.fn()}
+          onModeChange={vi.fn()}
+          onOpenChange={setOpen}
+        />
+      )}
+      <div ref={setPortalContainer} />
     </>
   );
 }
@@ -54,5 +78,16 @@ describe('AppNavigationDrawer', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Navigation' });
 
     expect(dialog).toHaveStyle({ width: 'min(280px, 100vw)' });
+  });
+
+  it('keeps the drawer open and preserves modified Link navigation', async () => {
+    mockLinkDefaultPrevented = null;
+    render(<DrawerHarness />);
+    const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
+
+    fireEvent.click(within(drawer).getByRole('link', { name: 'Notes' }), { ctrlKey: true });
+
+    expect(screen.getByRole('dialog', { name: 'Navigation' })).toBeInTheDocument();
+    expect(mockLinkDefaultPrevented).toBe(false);
   });
 });

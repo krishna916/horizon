@@ -126,7 +126,18 @@ export function NoteEditorNavigationGuard({
     setDiscardBlockedBySentWrite(false);
     blocker.reset?.();
   }, [blocker, releaseDecisionHold]);
-  const leaveDialogRef = useNoteModal(blocker.status === 'blocked', stay);
+  const restoreShellFocus = useCallback(() => {
+    const target = document.querySelector<HTMLButtonElement>('[data-shell-navigation-trigger]');
+    if (
+      target?.isConnected &&
+      !target.disabled &&
+      !target.closest('[inert]') &&
+      !target.closest('[aria-hidden="true"]')
+    ) {
+      target.focus();
+    }
+  }, []);
+  const leaveDialogRef = useNoteModal(blocker.status === 'blocked', stay, restoreShellFocus, true);
   const isExplicitLogout = blocker.status === 'blocked' && blocker.next.pathname === '/login';
   const latestNavigationState = getNavigationSaveStateNow();
   const currentWriteIsActive =
