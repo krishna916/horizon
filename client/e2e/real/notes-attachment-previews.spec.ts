@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
-import type { APIResponse, Page } from '@playwright/test';
+import type { APIResponse, Locator, Page } from '@playwright/test';
 import type { FileFixture } from '../support/files';
 import { createApi } from '../support/api';
 import { expect, test } from '../support/fixtures';
@@ -89,6 +89,62 @@ async function expectVerifiedFileResponse(
   expect(Buffer.from(await response.body())).toEqual(fixture.buffer);
 }
 
+async function expectMobilePreviewControlsWithinBounds(
+  dialog: Locator,
+  viewport: { readonly width: number; readonly height: number }
+): Promise<void> {
+  const dialogBounds = await dialog.boundingBox();
+  if (!dialogBounds) throw new Error('The attachment preview dialog has no visible bounds.');
+  expect(dialogBounds.x).toBeGreaterThanOrEqual(0);
+  expect(dialogBounds.y).toBeGreaterThanOrEqual(0);
+  expect(dialogBounds.x + dialogBounds.width).toBeLessThanOrEqual(viewport.width + 1);
+  expect(dialogBounds.y + dialogBounds.height).toBeLessThanOrEqual(viewport.height + 1);
+
+  for (const name of ['Close', 'Download original']) {
+    const control = dialog.getByRole('button', { name, exact: true });
+    await expect(control).toBeVisible();
+    const bounds = await control.boundingBox();
+    if (!bounds) throw new Error(`The ${name} control has no visible bounds.`);
+    expect(bounds.x).toBeGreaterThanOrEqual(dialogBounds.x - 1);
+    expect(bounds.y).toBeGreaterThanOrEqual(dialogBounds.y - 1);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(dialogBounds.x + dialogBounds.width + 1);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(dialogBounds.y + dialogBounds.height + 1);
+  }
+}
+
+async function expectMobileDocumentFits(page: Page, viewportWidth: number): Promise<void> {
+  const metrics = await page.evaluate(() => ({
+    documentWidth: document.documentElement.scrollWidth,
+    viewportWidth: window.innerWidth,
+  }));
+  expect(metrics.viewportWidth).toBe(viewportWidth);
+  expect(metrics.documentWidth).toBeLessThanOrEqual(viewportWidth);
+}
+
+async function expectUiOriginalDownload(
+  page: Page,
+  button: Locator,
+  fixture: FileFixture,
+  noteId: number,
+  fileId: string,
+  expectedOrigin: string
+): Promise<void> {
+  const downloadPromise = page.waitForEvent('download');
+  const responsePromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname === pathFor(noteId, fileId, 'download')
+  );
+  await button.click();
+  const [download, response] = await Promise.all([downloadPromise, responsePromise]);
+  const expectedType =
+    fixture.mimeType === 'text/vnd.mermaid' ? 'text/plain;charset=UTF-8' : fixture.mimeType;
+  await expectVerifiedFileResponse(response, fixture, expectedType, 'attachment', expectedOrigin);
+  const downloadedPath = await download.path();
+  if (!downloadedPath) throw new Error(`The ${fixture.name} download did not produce a file.`);
+  expect(await readFile(downloadedPath)).toEqual(fixture.buffer);
+}
+
 async function expectHiddenFileResponse(
   responses: readonly APIResponse[],
   fileId: string,
@@ -149,7 +205,9 @@ async function expectSizeLimitedPreview(response: FileHttpResponse): Promise<voi
 
 test(
   'owned previews render actual formats and preserve editor context',
-  { tag: ['@AC-80.1', '@AC-80.3', '@AC-80.6', '@AC-80.8', '@AC-80.12', '@AC-80.13'] },
+  {
+    tag: ['@AC-80.1', '@AC-80.3', '@AC-80.6', '@AC-80.8', '@AC-80.12', '@AC-80.13', '@AC-100.10'],
+  },
   async ({ api, baseURL, page }, testInfo) => {
     test.setTimeout(240_000);
     if (!baseURL) throw new Error('The real e2e baseURL is required for attachment preview proof');
@@ -370,6 +428,149 @@ test(
       }
     }
 
+    const mobileImage = files.previewable.find((fixture) => fixture.mimeType === 'image/png');
+    const mobilePdf = files.previewable.find((fixture) => fixture.mimeType === 'application/pdf');
+    const mobileMarkdown = files.previewable.find(
+      (fixture) => fixture.mimeType === 'text/markdown'
+    );
+    const mobileMermaid = files.previewable.find(
+      (fixture) => fixture.name === 'diagram.mmd' && fixture.mimeType === 'text/vnd.mermaid'
+    );
+    if (!mobileImage || !mobilePdf || !mobileMarkdown || !mobileMermaid) {
+      throw new Error('The Issue 80 mobile preview fixtures are incomplete.');
+    }
+    const mobileCases = [
+      { kind: 'image', fixture: mobileImage },
+      { kind: 'pdf', fixture: mobilePdf },
+      { kind: 'markdown', fixture: mobileMarkdown },
+      { kind: 'mermaid', fixture: mobileMermaid },
+    ] as const;
+    const mobileViewport = { width: 390, height: 844 };
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize(mobileViewport);
+    await expect(page.locator('html')).toHaveClass(/\blight\b/);
+    const mobileEditorHandle = await editor.elementHandle();
+    if (!mobileEditorHandle) throw new Error('The canonical Note editor is not mounted.');
+
+    for (const [index, item] of mobileCases.entries()) {
+      const { fixture } = item;
+      const entry = seeded.get(fixture.name);
+      if (!entry) throw new Error(`The uploaded ${fixture.name} attachment was not recorded`);
+      const trigger = page.getByRole('button', {
+        name: `Preview ${fixture.name}`,
+        exact: true,
+      });
+      await trigger.scrollIntoViewIfNeeded();
+      await expect(trigger).toBeVisible();
+      const requestPath = pathFor(created.id, entry.fileId, 'preview');
+      const responsePromise = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'GET' && new URL(response.url()).pathname === requestPath
+      );
+      await trigger.click();
+      const response = await responsePromise;
+      const dialog = page.getByRole('dialog', { name: fixture.name, exact: true });
+      await expect(dialog).toBeVisible();
+      await expectMobilePreviewControlsWithinBounds(dialog, mobileViewport);
+      await expectMobileDocumentFits(page, mobileViewport.width);
+
+      if (item.kind === 'image') {
+        await expectVerifiedFileResponse(response, fixture, fixture.mimeType, 'inline', appOrigin);
+        const image = dialog.getByRole('img', { name: fixture.name, exact: true });
+        await expect(image).toBeVisible();
+        await expect
+          .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
+          .toBeGreaterThan(0);
+        await expect
+          .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalHeight))
+          .toBeGreaterThan(0);
+      } else if (item.kind === 'pdf') {
+        await expectVerifiedFileResponse(response, fixture, fixture.mimeType, 'inline', appOrigin);
+        const pdfEmbed = dialog.getByTitle(`PDF preview: ${fixture.name}`, { exact: true });
+        const fallbackHeading = dialog
+          .getByRole('alert')
+          .getByRole('heading', { name: 'Preview unavailable', exact: true });
+        const fallbackMessage = dialog
+          .getByRole('alert')
+          .getByText(
+            'This browser cannot display a PDF preview. Download the original to open it.',
+            { exact: true }
+          );
+        await expect
+          .poll(async () => (await pdfEmbed.count()) + (await fallbackHeading.count()))
+          .toBe(1);
+        const presentation =
+          (await pdfEmbed.count()) === 1 ? 'native-browser-embed' : 'existing-browser-fallback';
+        if (presentation === 'native-browser-embed') {
+          await expect(pdfEmbed).toBeVisible();
+          await expect(pdfEmbed).toHaveAttribute('type', 'application/pdf');
+        } else {
+          await expect(fallbackHeading).toBeVisible();
+          await expect(fallbackMessage).toBeVisible();
+        }
+        await testInfo.attach('issue-100-mobile-pdf-presentation.json', {
+          body: JSON.stringify({ filename: fixture.name, presentation }, null, 2),
+          contentType: 'application/json',
+        });
+      } else if (item.kind === 'markdown') {
+        await expectVerifiedFileResponse(response, fixture, 'text/plain', 'attachment', appOrigin);
+        const markdown = dialog.locator('[data-markdown-preview]');
+        await expect(
+          markdown.getByRole('heading', { name: 'Attachment Markdown proof' })
+        ).toBeVisible();
+        await expect(markdown.getByRole('table')).toContainText('Markdown');
+        await expect(markdown.locator('pre code')).toContainText('ordinary source code');
+        const diagram = dialog.locator('[data-testid="markdown-mermaid-slot-0"]');
+        await expect(diagram.locator('[data-state="ready"]')).toBeVisible({ timeout: 60_000 });
+        const frame = dialog.getByTitle('Mermaid diagram preview');
+        const svg = dialog.frameLocator('iframe[title="Mermaid diagram preview"]').locator('svg');
+        await expectMermaidNodeLabels(svg, ['Markdown start', 'Markdown rendered'], 60_000);
+        await expectMermaidDiagramVisiblySized(page, frame, svg, 'light');
+      } else {
+        await expectVerifiedFileResponse(response, fixture, 'text/plain', 'attachment', appOrigin);
+        const frame = dialog.getByTitle('Mermaid diagram preview');
+        const svg = dialog.frameLocator('iframe[title="Mermaid diagram preview"]').locator('svg');
+        await expectMermaidNodeLabels(svg, ['Standalone start', 'Standalone rendered'], 60_000);
+        await expectMermaidDiagramVisiblySized(page, frame, svg, 'light');
+      }
+
+      const mainScrollAtOpen = await main.evaluate((element) => element.scrollTop);
+      await expectUiOriginalDownload(
+        page,
+        dialog.getByRole('button', { name: 'Download original', exact: true }),
+        fixture,
+        created.id,
+        entry.fileId,
+        appOrigin
+      );
+      if (item.kind === 'pdf' || index % 2 === 0) {
+        await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      } else {
+        await page.keyboard.press('Escape');
+      }
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(mainScrollAtOpen);
+      expect(page.url()).toBe(editorUrlBeforePreview);
+      expect(await editor.innerText()).toBe(editorTextBefore);
+      expect(await mobileEditorHandle.evaluate((element) => element.isConnected)).toBe(true);
+      await expectMobileDocumentFits(page, mobileViewport.width);
+      await testInfo.attach(`issue-100-mobile-preview-${item.kind}`, {
+        body: JSON.stringify(
+          {
+            filename: fixture.name,
+            viewport: mobileViewport,
+            canonicalUrl: page.url(),
+            mainScrollTop: mainScrollAtOpen,
+            closeMethod: item.kind === 'pdf' || index % 2 === 0 ? 'Close button' : 'Escape',
+          },
+          null,
+          2
+        ),
+        contentType: 'application/json',
+      });
+    }
+
     const afterPreview = await requireNote(api, created.id);
     expect(afterPreview.version).toBe(beforePreview.version);
     expect(afterPreview.updatedAt).toBe(beforePreview.updatedAt);
@@ -385,7 +586,9 @@ test(
 
 test(
   'originals download unchanged through row and modal',
-  { tag: ['@AC-80.2', '@AC-80.6', '@AC-80.8', '@AC-80.12', '@AC-80.13'] },
+  {
+    tag: ['@AC-80.2', '@AC-80.6', '@AC-80.8', '@AC-80.12', '@AC-80.13', '@AC-100.10'],
+  },
   async ({ api, baseURL, page }) => {
     test.setTimeout(240_000);
     if (!baseURL) throw new Error('The real e2e baseURL is required for attachment download proof');
@@ -527,13 +730,98 @@ test(
       page.getByRole('button', { name: `Preview ${officeFixture.name}`, exact: true })
     ).toBeFocused();
 
+    const expectedFileRequests = [
+      pathFor(created.id, unicodeEntry.fileId, 'download'),
+      pathFor(created.id, officeEntry.fileId, 'download'),
+    ];
+    const mobileViewport = { width: 390, height: 844 };
+    await page.setViewportSize(mobileViewport);
+    const editor = page.locator('.tiptap[contenteditable="true"]');
+    await expect(editor).toBeVisible();
+    const editorTextBeforeMobileActions = await editor.innerText();
+    const editorHandle = await editor.elementHandle();
+    if (!editorHandle) throw new Error('The canonical Note editor is not mounted.');
+    const editorUrlBeforeMobileActions = page.url();
+    const main = page.getByRole('main');
+
+    for (const [index, fixture] of files.downloadOnly.entries()) {
+      const entry = seeded.get(fixture.name);
+      if (!entry) throw new Error(`The uploaded ${fixture.name} attachment was not recorded`);
+      const previewTrigger = page.getByRole('button', {
+        name: `Preview ${fixture.name}`,
+        exact: true,
+      });
+      await previewTrigger.scrollIntoViewIfNeeded();
+      const mainScrollBeforePreview = await main.evaluate((element) => element.scrollTop);
+      const previewPath = pathFor(created.id, entry.fileId, 'preview');
+      const previewCountBefore = requests.filter(
+        (request) => request.method === 'GET' && request.pathname === previewPath
+      ).length;
+      await previewTrigger.click();
+      const dialog = page.getByRole('dialog', { name: fixture.name, exact: true });
+      await expect(dialog).toBeVisible();
+      await expect(
+        dialog.getByRole('heading', { name: 'Download to open', exact: true })
+      ).toBeVisible();
+      await expectMobilePreviewControlsWithinBounds(dialog, mobileViewport);
+      await expectMobileDocumentFits(page, mobileViewport.width);
+      expect(
+        requests.filter((request) => request.method === 'GET' && request.pathname === previewPath)
+      ).toHaveLength(previewCountBefore);
+      await expect(
+        dialog.locator(
+          '[data-markdown-preview], iframe[title="Mermaid diagram preview"], embed, img'
+        )
+      ).toHaveCount(0);
+
+      const downloadPath = pathFor(created.id, entry.fileId, 'download');
+      await expectUiOriginalDownload(
+        page,
+        dialog.getByRole('button', { name: 'Download original', exact: true }),
+        fixture,
+        created.id,
+        entry.fileId,
+        appOrigin
+      );
+      expectedFileRequests.push(downloadPath);
+      if (index % 2 === 0) {
+        await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      } else {
+        await page.keyboard.press('Escape');
+      }
+      await expect(dialog).toHaveCount(0);
+      await expect(previewTrigger).toBeFocused();
+      expect(page.url()).toBe(editorUrlBeforeMobileActions);
+      expect(await editor.innerText()).toBe(editorTextBeforeMobileActions);
+      expect(await editorHandle.evaluate((element) => element.isConnected)).toBe(true);
+      await expect
+        .poll(() => main.evaluate((element) => element.scrollTop))
+        .toBe(mainScrollBeforePreview);
+      await expectMobileDocumentFits(page, mobileViewport.width);
+
+      const rowDownloadButton = page.getByRole('button', {
+        name: `Download ${fixture.name}`,
+        exact: true,
+      });
+      await rowDownloadButton.scrollIntoViewIfNeeded();
+      await expectUiOriginalDownload(
+        page,
+        rowDownloadButton,
+        fixture,
+        created.id,
+        entry.fileId,
+        appOrigin
+      );
+      expectedFileRequests.push(downloadPath);
+      await expectMobileDocumentFits(page, mobileViewport.width);
+      expect(page.url()).toBe(editorUrlBeforeMobileActions);
+      expect(await editor.innerText()).toBe(editorTextBeforeMobileActions);
+    }
+
     const fileRequests = requests.filter(
       (request) => request.pathname.endsWith('/preview') || request.pathname.endsWith('/download')
     );
-    expect(fileRequests.map((request) => request.pathname)).toEqual([
-      pathFor(created.id, unicodeEntry.fileId, 'download'),
-      pathFor(created.id, officeEntry.fileId, 'download'),
-    ]);
+    expect(fileRequests.map((request) => request.pathname)).toEqual(expectedFileRequests);
     expect(fileRequests.every((request) => request.origin === appOrigin)).toBe(true);
     expect(requests.filter((request) => request.origin !== appOrigin)).toEqual([]);
   }
