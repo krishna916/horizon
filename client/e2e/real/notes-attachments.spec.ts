@@ -1150,3 +1150,259 @@ test(
     ]);
   }
 );
+
+test(
+  '390px first-file note preserves bytes and versioned detach',
+  { tag: ['@AC-100.2', '@AC-100.3'] },
+  async ({ api, page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const title = uniqueTitle('Issue 100 mobile first-file note');
+    const body = 'The file-first editor remains the same mobile Note after promotion.';
+    const requestSequence: Array<{
+      method: string;
+      pathname: string;
+      body?: unknown;
+      headers: Record<string, string>;
+    }> = [];
+    const deleteRequests: Array<{ pathname: string; expectedVersion?: string }> = [];
+
+    page.on('request', (request) => {
+      const pathname = new URL(request.url()).pathname;
+      const method = request.method();
+      if (
+        (method === 'POST' && pathname === '/api/v1/notes') ||
+        (method === 'POST' && /\/api\/v1\/notes\/\d+\/files\/prepare$/.test(pathname)) ||
+        (method === 'PUT' && /\/api\/v1\/notes\/\d+\/files\/[^/]+\/content$/.test(pathname))
+      ) {
+        let requestBody: unknown;
+        if (method === 'POST') requestBody = request.postDataJSON();
+        requestSequence.push({
+          method,
+          pathname,
+          ...(requestBody === undefined ? {} : { body: requestBody }),
+          headers: request.headers(),
+        });
+      }
+      if (method === 'DELETE' && /\/api\/v1\/notes\/\d+\/files\/[^/]+$/.test(pathname)) {
+        deleteRequests.push({
+          pathname,
+          expectedVersion: request.headers()['x-expected-version'],
+        });
+      }
+    });
+
+    await page.goto('/notes/new');
+    const titleInput = page.getByRole('textbox', { name: 'Note title', exact: true });
+    const contentEditor = page.getByLabel('Note content editor', { exact: true });
+    await expect(titleInput).toHaveValue('');
+    await expect(contentEditor).toHaveText('');
+    const originalTitleInput = await titleInput.elementHandle();
+    const originalContentEditor = await contentEditor.elementHandle();
+    if (!originalTitleInput || !originalContentEditor) {
+      throw new Error('The new Note editor controls were not available before file selection');
+    }
+
+    const picker = page.getByRole('button', { name: 'Attach file', exact: true });
+    await expect(picker).toBeVisible();
+    await expect(picker).toBeEnabled();
+    const chooserPromise = page.waitForEvent('filechooser');
+    await picker.click();
+    const chooser = await chooserPromise;
+    await chooser.setFiles(fileInput(MOBILE_GEOMETRY_FILE));
+
+    await expect(page).toHaveURL(/\/notes\/\d+$/);
+    const noteMatch = /\/notes\/(\d+)$/.exec(new URL(page.url()).pathname);
+    if (!noteMatch) throw new Error('The promoted file-first Note route did not contain an ID');
+    const noteId = Number(noteMatch[1]);
+    await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+    await expect(
+      page.getByRole('button', {
+        name: `Preview ${MOBILE_GEOMETRY_FILENAME}`,
+        exact: true,
+      })
+    ).toBeVisible();
+
+    expect(
+      await originalTitleInput.evaluate((original) => {
+        return original === document.querySelector('input[aria-label="Note title"]');
+      })
+    ).toBe(true);
+    expect(
+      await originalContentEditor.evaluate((original) => {
+        return (
+          original ===
+          document.querySelector('[contenteditable="true"][aria-label="Note content editor"]')
+        );
+      })
+    ).toBe(true);
+
+    const createIndex = requestSequence.findIndex(
+      ({ method, pathname }) => method === 'POST' && pathname === '/api/v1/notes'
+    );
+    const prepareIndex = requestSequence.findIndex(
+      ({ method, pathname }) =>
+        method === 'POST' && /\/api\/v1\/notes\/\d+\/files\/prepare$/.test(pathname)
+    );
+    const transferIndex = requestSequence.findIndex(
+      ({ method, pathname }) =>
+        method === 'PUT' && /\/api\/v1\/notes\/\d+\/files\/[^/]+\/content$/.test(pathname)
+    );
+    expect(
+      requestSequence.filter(
+        ({ method, pathname }) => method === 'POST' && pathname === '/api/v1/notes'
+      )
+    ).toHaveLength(1);
+    expect(createIndex).toBeGreaterThanOrEqual(0);
+    expect(prepareIndex).toBeGreaterThan(createIndex);
+    expect(transferIndex).toBeGreaterThan(prepareIndex);
+    expect(requestSequence[createIndex]?.body).toMatchObject({ creationIntent: 'FILE_FIRST' });
+
+    const row = page.getByRole('list', { name: 'Attached files' }).getByRole('listitem').first();
+    const mobileGeometry = await row.evaluate((element) => {
+      const main = element.closest('main');
+      const filenameAction = Array.from(element.querySelectorAll('button')).find((button) =>
+        button.getAttribute('aria-label')?.startsWith('Preview ')
+      );
+      const actions = Array.from(element.querySelectorAll('button'))
+        .filter((button) => /^(Download|Remove) /.test(button.getAttribute('aria-label') ?? ''))
+        .map((button) => {
+          const rect = button.getBoundingClientRect();
+          return {
+            name: button.getAttribute('aria-label'),
+            left: rect.left,
+            right: rect.right,
+            width: rect.width,
+          };
+        });
+      const filenameRect = filenameAction?.getBoundingClientRect();
+      const mainRect = main?.getBoundingClientRect();
+      return {
+        viewportWidth: window.innerWidth,
+        documentScrollWidth: document.documentElement.scrollWidth,
+        mainClientWidth: main?.clientWidth ?? 0,
+        mainScrollWidth: main?.scrollWidth ?? 0,
+        mainLeft: mainRect?.left ?? 0,
+        mainRight: mainRect?.right ?? 0,
+        filenameWidth: filenameRect?.width ?? 0,
+        actions,
+      };
+    });
+    expect(mobileGeometry.viewportWidth).toBe(390);
+    expect(mobileGeometry.documentScrollWidth).toBeLessThanOrEqual(390);
+    expect(mobileGeometry.mainScrollWidth).toBeLessThanOrEqual(mobileGeometry.mainClientWidth);
+    expect(mobileGeometry.filenameWidth).toBeGreaterThan(0);
+    expect(mobileGeometry.actions).toHaveLength(2);
+    expect(mobileGeometry.actions.map(({ name }) => name)).toEqual([
+      `Download ${MOBILE_GEOMETRY_FILENAME}`,
+      `Remove ${MOBILE_GEOMETRY_FILENAME}`,
+    ]);
+    for (const action of mobileGeometry.actions) {
+      expect(action.width).toBeGreaterThan(0);
+      expect(action.left).toBeGreaterThanOrEqual(0);
+      expect(action.right).toBeLessThanOrEqual(390);
+      expect(action.left).toBeGreaterThanOrEqual(mobileGeometry.mainLeft);
+      expect(action.right).toBeLessThanOrEqual(mobileGeometry.mainRight);
+    }
+
+    const savedPatchPromise = page.waitForResponse((response) => {
+      return (
+        response.request().method() === 'PATCH' &&
+        new URL(response.url()).pathname === `/api/v1/notes/${noteId}`
+      );
+    });
+    await titleInput.fill(title);
+    await contentEditor.fill(body);
+    expect((await savedPatchPromise).status()).toBe(200);
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+
+    const persistedBeforeReload = await requireNote(api, noteId);
+    expect(persistedBeforeReload.title).toBe(title);
+    expect(persistedBeforeReload.content).toEqual(textDocument(body));
+    expect(persistedBeforeReload.attachmentCount).toBe(1);
+    const attachmentListBeforeReload = await api.listAttachments(noteId);
+    expect(attachmentListBeforeReload.items.map((file) => file.originalFilename)).toEqual([
+      MOBILE_GEOMETRY_FILENAME,
+    ]);
+    const notesBeforeReload = await api.listNotes({ page: 0, size: 50 });
+    expect(notesBeforeReload.items).toHaveLength(1);
+    expect(notesBeforeReload.items.filter((note) => note.id === noteId)).toHaveLength(1);
+    expect(notesBeforeReload.items.find((note) => note.id === noteId)?.attachmentCount).toBe(1);
+    expect(notesBeforeReload.counts).toEqual({ active: 1, archived: 0 });
+
+    await page.reload();
+    await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+    await expect(titleInput).toHaveValue(title);
+    await expect(contentEditor).toHaveText(body);
+    await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+    const downloadPromise = page.waitForEvent('download');
+    await page
+      .getByRole('button', { name: `Download ${MOBILE_GEOMETRY_FILENAME}`, exact: true })
+      .click();
+    const download = await downloadPromise;
+    const downloadPath = await download.path();
+    if (!downloadPath) throw new Error('The mobile attachment download did not produce a file');
+    expect(download.suggestedFilename()).toBe(MOBILE_GEOMETRY_FILENAME);
+    expect(await readFile(downloadPath)).toEqual(TEXT_FILE.buffer);
+
+    const remove = page.getByRole('button', {
+      name: `Remove ${MOBILE_GEOMETRY_FILENAME}`,
+      exact: true,
+    });
+    const attachedBeforeCancel = await api.listAttachments(noteId);
+    expect(attachedBeforeCancel.items).toHaveLength(1);
+    const detachedFile = attachedBeforeCancel.items[0];
+    if (!detachedFile) throw new Error('The attached file did not have an attachment record');
+    const noteBeforeCancel = await requireNote(api, noteId);
+    await remove.click();
+    const removalDialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
+    await expect(removalDialog).toBeVisible();
+    await removalDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(removalDialog).not.toBeVisible();
+    await expect(remove).toBeVisible();
+    expect(deleteRequests).toEqual([]);
+    expect((await api.listAttachments(noteId)).items).toEqual(attachedBeforeCancel.items);
+    expect((await requireNote(api, noteId)).attachmentCount).toBe(1);
+    expect((await requireNote(api, noteId)).version).toBe(noteBeforeCancel.version);
+
+    const versionForDetach = noteBeforeCancel.version;
+    const detachResponsePromise = page.waitForResponse((response) => {
+      return (
+        response.request().method() === 'DELETE' &&
+        new URL(response.url()).pathname === `/api/v1/notes/${noteId}/files/${detachedFile.fileId}`
+      );
+    });
+    await remove.click();
+    await expect(removalDialog).toBeVisible();
+    await removalDialog.getByRole('button', { name: 'Remove file', exact: true }).click();
+    const detachResponse = await detachResponsePromise;
+    expect(detachResponse.status()).toBe(200);
+    expect(((await detachResponse.json()) as NoteDetail).attachmentCount).toBe(0);
+    expect(deleteRequests).toEqual([
+      {
+        pathname: `/api/v1/notes/${noteId}/files/${detachedFile.fileId}`,
+        expectedVersion: String(versionForDetach),
+      },
+    ]);
+    await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
+    const removedNote = await requireNote(api, noteId);
+    expect(removedNote.attachmentCount).toBe(0);
+    expect((await api.listAttachments(noteId)).items).toEqual([]);
+    expect((await api.downloadAttachmentRaw(noteId, detachedFile.fileId)).status()).toBe(404);
+
+    await page.reload();
+    await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+    await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
+    await expect(
+      page.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
+    ).toHaveCount(0);
+    const notesAfterReload = await api.listNotes({ page: 0, size: 50 });
+    const matchingNotes = notesAfterReload.items.filter((note) => note.id === noteId);
+    expect(notesAfterReload.items).toHaveLength(1);
+    expect(matchingNotes).toHaveLength(1);
+    expect(matchingNotes[0]?.attachmentCount).toBe(0);
+    expect(notesAfterReload.counts).toEqual({ active: 1, archived: 0 });
+    await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    await expect(page.getByRole('link', { name: title })).toBeVisible();
+  }
+);

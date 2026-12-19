@@ -296,6 +296,17 @@ async function installAttachmentApi(page: Page) {
   };
 }
 
+async function choosePdfThroughVisiblePicker(page: Page): Promise<void> {
+  const chooserPromise = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Attach file', exact: true }).click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({
+    name: 'agenda.pdf',
+    mimeType: 'application/pdf',
+    buffer: fileBytes,
+  });
+}
+
 test('creates a Note with its first file, downloads the original, and confirms versioned detach', async ({
   page,
 }) => {
@@ -539,6 +550,69 @@ test(
 );
 
 test(
+  'keeps 390px upload-status recovery keyboard accessible after transfer failure',
+  { tag: ['@AC-100.4'] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const api = await installAttachmentApi(page);
+    api.failTransferOnce();
+    api.setUnknownFinalization(true);
+    const uploadStatusResponses: number[] = [];
+    page.on('response', (response) => {
+      const request = response.request();
+      if (request.method() === 'GET' && new URL(response.url()).pathname.endsWith('/upload')) {
+        uploadStatusResponses.push(response.status());
+      }
+    });
+    await page.goto('/notes/new');
+    await choosePdfThroughVisiblePicker(page);
+
+    await expect(page).toHaveURL(/\/notes\/42$/);
+    const retry = page.getByRole('button', { name: 'Retry upload agenda.pdf', exact: true });
+    const dismiss = page.getByRole('button', { name: 'Dismiss upload agenda.pdf', exact: true });
+    await expect(retry).toBeVisible();
+    await expect(retry).toBeEnabled();
+    await expect(page.getByText('Checking upload status')).toBeVisible();
+    await expect(page.getByRole('alert')).toContainText('Upload status could not be confirmed.');
+    await expect(dismiss).toHaveCount(0);
+    expect(api.transferredBodies).toEqual([]);
+
+    const retryStatusResponse = page.waitForResponse((response) => {
+      return (
+        response.request().method() === 'GET' &&
+        new URL(response.url()).pathname.endsWith('/upload')
+      );
+    });
+    await retry.focus();
+    await expect(retry).toBeFocused();
+    await page.keyboard.press('Enter');
+    expect((await retryStatusResponse).status()).toBe(503);
+    await expect(page.getByText('Checking upload status')).toBeVisible();
+    await expect(retry).toBeEnabled();
+    await expect(dismiss).toHaveCount(0);
+    expect(uploadStatusResponses).toContain(503);
+    expect(api.createBodies).toHaveLength(1);
+    expect(api.createBodies[0]).toMatchObject({
+      title: null,
+      content: null,
+      creationIntent: 'FILE_FIRST',
+    });
+    expect(api.prepareBodies).toHaveLength(1);
+    await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
+    await expect(
+      page.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
+    ).toHaveCount(0);
+    const geometry = await page.evaluate(() => ({
+      documentScrollWidth: document.documentElement.scrollWidth,
+      mainClientWidth: document.querySelector('main')?.clientWidth ?? 0,
+      mainScrollWidth: document.querySelector('main')?.scrollWidth ?? 0,
+    }));
+    expect(geometry.documentScrollWidth).toBeLessThanOrEqual(390);
+    expect(geometry.mainScrollWidth).toBeLessThanOrEqual(geometry.mainClientWidth);
+  }
+);
+
+test(
   'keeps unknown finalization visible and offers an explicit status retry',
   { tag: ['@AC-78.6'] },
   async ({ page }) => {
@@ -592,6 +666,80 @@ test('retains an attached file row when removal has an unknown outcome', async (
   ).toHaveLength(2);
   expect(api.createBodies).toHaveLength(1);
 });
+
+test(
+  'recovers from unknown attachment removal with mobile keyboard and bounded dialog controls',
+  { tag: ['@AC-100.4'] },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const api = await installAttachmentApi(page);
+    await page.goto('/notes/new');
+    await choosePdfThroughVisiblePicker(page);
+    await expect(page).toHaveURL(/\/notes\/42$/);
+    await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+
+    const remove = page.getByRole('button', { name: 'Remove agenda.pdf', exact: true });
+    await remove.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
+    await expect(dialog).toBeVisible();
+    const dialogBounds = await dialog.evaluate((element) => {
+      const dialogRect = element.getBoundingClientRect();
+      const buttons = Array.from(element.querySelectorAll('button')).map((button) => {
+        const rect = button.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+      });
+      return {
+        left: dialogRect.left,
+        right: dialogRect.right,
+        top: dialogRect.top,
+        bottom: dialogRect.bottom,
+        buttons,
+      };
+    });
+    expect(dialogBounds.left).toBeGreaterThanOrEqual(0);
+    expect(dialogBounds.right).toBeLessThanOrEqual(390);
+    for (const button of dialogBounds.buttons) {
+      expect(button.left).toBeGreaterThanOrEqual(dialogBounds.left);
+      expect(button.right).toBeLessThanOrEqual(dialogBounds.right);
+      expect(button.top).toBeGreaterThanOrEqual(dialogBounds.top);
+      expect(button.bottom).toBeLessThanOrEqual(dialogBounds.bottom);
+    }
+    await page.keyboard.press('Escape');
+    await expect(dialog).not.toBeVisible();
+    await expect(remove).toBeFocused();
+    expect(
+      api.uploads.filter(({ method, path }) => method === 'DELETE' && path.endsWith(`/${fileId}`))
+    ).toHaveLength(0);
+
+    api.setUnknownRemoval(true);
+    await remove.click();
+    await dialog.getByRole('button', { name: 'Remove file', exact: true }).click();
+    await expect(dialog.getByText(/still attached to the note/)).toBeVisible();
+    expect(api.getRemovalFailureResponses()).toBe(2);
+    await expect(page.getByRole('button', { name: 'Download agenda.pdf' })).toBeVisible();
+    await expect(remove).toBeVisible();
+
+    api.setUnknownRemoval(false);
+    await dialog.getByRole('button', { name: 'Remove file', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
+    await expect(
+      page.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
+    ).toHaveCount(0);
+    expect(
+      api.uploads.filter(({ method, path }) => method === 'DELETE' && path.endsWith(`/${fileId}`))
+    ).toHaveLength(3);
+    expect(api.createBodies).toHaveLength(1);
+    const geometry = await page.evaluate(() => ({
+      documentScrollWidth: document.documentElement.scrollWidth,
+      mainClientWidth: document.querySelector('main')?.clientWidth ?? 0,
+      mainScrollWidth: document.querySelector('main')?.scrollWidth ?? 0,
+    }));
+    expect(geometry.documentScrollWidth).toBeLessThanOrEqual(390);
+    expect(geometry.mainScrollWidth).toBeLessThanOrEqual(geometry.mainClientWidth);
+  }
+);
 
 test('keeps staged tags and replaces the file-first route history entry', async ({ page }) => {
   const api = await installAttachmentApi(page);
