@@ -686,18 +686,15 @@ Confidence
 ## Object Navigation Pattern
 
 ```text
-List
-↓
-Side Panel
-↓
-Full Page
+Tasks: List ↓ Side Panel ↓ Full Page
+Notes: List ↓ Full Page (direct editor; no Notes side panel)
 ```
 
 Applies to:
 
 ```text
 Tasks
-Notes
+Notes (direct full-page editor; no side panel)
 ```
 
 ---

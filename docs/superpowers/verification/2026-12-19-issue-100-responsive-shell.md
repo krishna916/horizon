@@ -72,6 +72,17 @@ The real regression attaches the viewport, document, main scroll host, sidebar, 
 
 Do not report a physical-device or screen-reader test from these touch-emulated Chromium runs. Do not report native PDF rendering unless the run exercises the native renderer; record an explicit fallback if that is what the browser shows.
 
+## Task 11 — Responsive shell and guard evidence
+
+Claude reported the following browser and unit results for the Task 11a implementation:
+
+- `client/e2e/real/responsive-shell.spec.ts`: **8/8 passed in three consecutive runs**. It proves `measures every shell band and preserves independent desktop and tablet preferences`, `supports touch and keyboard navigation, short-height scrolling, focus and transient dismissal`, `browses every destination from the rail and drawer and preserves canonical Notes and Task routes`, `preserves Task draft, focus, caret and scroll through 844/845 workspace transitions`, `keeps the real Task guard focused during resize, cancels then confirms drawer navigation, and cancels sign out without mutation`, `keeps the native Note guard in the top layer while an in-flight save blocks drawer navigation and resize`, `retains the same-owner Note draft through session reverify`, and `isolates layout preferences by real owner and removes the open drawer on expiry or owner change`.
+- `client/e2e/real/tasks-detail.spec.ts` and `client/e2e/real/tasks-edit.spec.ts`: **4/4 passed**.
+- Full mocked Playwright suite: **159 passed, 1 pre-existing conditional skip**. The responsive-shell logout test, `announces one effective logout failure and keeps retry available across layout and drawer changes`, passed.
+- Full Vitest suite: **1425/1425 passed**.
+
+Two Task guard defects were found and fixed during this work. First, making the Task overlay non-modal for every active guard caused the existing Task edit guard's **Keep editing** action to be blocked; non-modal behavior is now limited to the measured layout-transition handoff. Second, during that handoff, a pointer interaction with the guard's **Keep editing** action could be treated as an outside interaction by the Task overlay, request overlay-close navigation, and block again. The overlay now ignores outside interactions originating in an alertdialog. The regressions are `TaskSplitView.test.tsx` — `restores the Task detail and edit focus when keeping a draft after resizing into overlay` — and `TaskOverlay.test.tsx` — `does not dismiss through a Task draft guard during the modal handoff`.
+
 ## Prepared documentation text (A100-03)
 
 Publication remains separate and requires owner authorization.
