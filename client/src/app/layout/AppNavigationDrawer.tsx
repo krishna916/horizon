@@ -45,7 +45,12 @@ export function AppNavigationDrawer({
                 return;
               }
               const trigger = triggerRef.current;
-              if (isValidFocusTarget(trigger)) focusTargetSafely(trigger);
+              const modeSelection = navigationProps.modeSelectionFocusRef?.current ?? null;
+              if (isValidFocusTarget(trigger)) {
+                focusTargetSafely(trigger);
+              } else if (isValidFocusTarget(modeSelection)) {
+                focusTargetSafely(modeSelection);
+              }
             }}
             className="fixed inset-y-0 left-0 z-50 flex max-h-[100dvh] max-w-full flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar text-sidebar-foreground outline-none"
             style={{ width: 'min(280px, 100vw)' }}

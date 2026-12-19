@@ -1,4 +1,12 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import {
   createMemoryHistory,
   createRootRoute,
@@ -214,15 +222,17 @@ function GuardedTaskDetail() {
   }, [draft, guard]);
 
   return (
-    <label>
-      Guarded task title
+    <div>
+      <button type="button">Earlier task action</button>
+      <label htmlFor="guarded-task-title">Guarded task title</label>
       <textarea
+        id="guarded-task-title"
         aria-label="Guarded task title"
         value={draft}
         onChange={(event) => setDraft(event.currentTarget.value)}
       />
       <Link to={'/away' as never}>Leave from task details</Link>
-    </label>
+    </div>
   );
 }
 
@@ -645,14 +655,80 @@ describe('TaskSplitView', () => {
   });
 
   // @covers AC-100.6
+  it('keeps a resized Task overlay open when dismissing the guard backdrop and Escape keeps editing', async () => {
+    const router = createGuardedDrawerTaskRouter();
+    const rendered = render(<RouterProvider router={router} />);
+    const previousBodyTabIndex = document.body.getAttribute('tabindex');
+    try {
+      const title = (await screen.findByRole('textbox', {
+        name: 'Guarded task title',
+      })) as HTMLTextAreaElement;
+      resizeTaskWorkspace(900);
+      fireEvent.change(title, { target: { value: 'Unsaved guarded title' } });
+      title.focus();
+      title.setSelectionRange(8, 15);
+      pointerClick(screen.getByRole('button', { name: 'Open navigation' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
+      pointerClick(within(drawer).getByRole('link', { name: 'Notes' }));
+
+      const guard = await screen.findByRole('alertdialog', { name: 'Discard draft?' });
+      expect(guard).toHaveAttribute('data-state', 'open');
+      resizeTaskWorkspace(844);
+      await waitFor(() =>
+        expect(screen.getByTestId('task-split-view')).toHaveAttribute('data-layout', 'overlay')
+      );
+
+      const backdrop = screen.getByTestId('task-draft-navigation-backdrop');
+      const pointerDownEvent = createEvent.pointerDown(backdrop, {
+        button: 0,
+        pointerId: 1,
+        pointerType: 'mouse',
+      });
+      fireEvent(backdrop, pointerDownEvent);
+      fireEvent.pointerUp(backdrop, { button: 0, pointerId: 1, pointerType: 'mouse' });
+      fireEvent.click(backdrop);
+
+      expect(screen.getByRole('alertdialog', { name: 'Discard draft?' })).toBe(guard);
+      expect(router.state.location.pathname).toBe('/tasks');
+      expect(screen.getByTestId('overlay-close-requests')).toHaveTextContent('0');
+      if (!pointerDownEvent.defaultPrevented) {
+        document.body.tabIndex = -1;
+        document.body.focus();
+      }
+      expect(guard.contains(document.activeElement)).toBe(true);
+
+      document.body.tabIndex = -1;
+      document.body.focus();
+      expect(document.body).toHaveFocus();
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      const taskDialog = screen.getByRole('dialog', { name: 'Task details' });
+      expect(taskDialog).toContainElement(title);
+      expect(title).toHaveValue('Unsaved guarded title');
+      expect(title).toHaveFocus();
+      expect(title.selectionStart).toBe(8);
+      expect(title.selectionEnd).toBe(15);
+      expect(router.state.location.pathname).toBe('/tasks');
+      expect(screen.getByTestId('overlay-close-requests')).toHaveTextContent('0');
+    } finally {
+      if (previousBodyTabIndex === null) document.body.removeAttribute('tabindex');
+      else document.body.setAttribute('tabindex', previousBodyTabIndex);
+      rendered.unmount();
+    }
+  });
+
+  // @covers AC-100.6
   it('restores the Task detail and edit focus when keeping a draft after resizing into overlay', async () => {
     const router = createGuardedDrawerTaskRouter();
     const rendered = render(<RouterProvider router={router} />);
     try {
-      const title = await screen.findByRole('textbox', { name: 'Guarded task title' });
+      const title = (await screen.findByRole('textbox', {
+        name: 'Guarded task title',
+      })) as HTMLTextAreaElement;
       resizeTaskWorkspace(900);
       fireEvent.change(title, { target: { value: 'Unsaved guarded title' } });
       title.focus();
+      title.setSelectionRange(8, 15);
       pointerClick(screen.getByRole('button', { name: 'Open navigation' }));
       const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
       pointerClick(within(drawer).getByRole('link', { name: 'Notes' }));
@@ -683,6 +759,8 @@ describe('TaskSplitView', () => {
       expect(taskDialog.closest('[aria-hidden="true"]')).toBeNull();
       expect(title).toHaveValue('Unsaved guarded title');
       expect(title).toHaveFocus();
+      expect(title.selectionStart).toBe(8);
+      expect(title.selectionEnd).toBe(15);
       expect(router.state.location.pathname).toBe('/tasks');
     } finally {
       rendered.unmount();

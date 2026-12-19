@@ -62,12 +62,15 @@ function isScrollContainer(element: HTMLElement): boolean {
 function captureLayoutTransition(
   id: number,
   host: HTMLElement,
-  workspace: HTMLElement
+  workspace: HTMLElement,
+  preferredActiveElement?: HTMLElement | null
 ): LayoutTransitionSnapshot {
   const activeElement =
-    document.activeElement instanceof HTMLElement && document.activeElement !== document.body
-      ? document.activeElement
-      : null;
+    preferredActiveElement && host.contains(preferredActiveElement)
+      ? preferredActiveElement
+      : document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null;
   let selectionStart: number | null = null;
   let selectionEnd: number | null = null;
   let selectionDirection: 'forward' | 'backward' | 'none' | null = null;
@@ -159,7 +162,8 @@ export function TaskSplitView({
   onCloseOverlay = () => {},
   overlayLabel = 'Task details',
 }: TaskSplitViewProps): React.JSX.Element {
-  const taskDraftGuardToken = useTaskDraftGuard()?.dialogToken ?? null;
+  const taskDraftGuard = useTaskDraftGuard();
+  const taskDraftGuardToken = taskDraftGuard?.dialogToken ?? null;
   const taskDraftGuardTokenRef = useRef(taskDraftGuardToken);
   const [taskGuardTransitionToken, setTaskGuardTransitionToken] = useState<object | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -172,6 +176,7 @@ export function TaskSplitView({
   const transitionIdRef = useRef(0);
   const restoredTransitionIdRef = useRef(0);
   const layoutTransitionRef = useRef<LayoutTransitionSnapshot | null>(null);
+  const lastDetailFocusRef = useRef<HTMLElement | null>(null);
   const [workspaceHost, setWorkspaceHost] = useState<HTMLDivElement | null>(null);
   const [detailHost] = useState(() => {
     const host = document.createElement('div');
@@ -189,6 +194,18 @@ export function TaskSplitView({
   useLayoutEffect(() => {
     taskDraftGuardTokenRef.current = taskDraftGuardToken;
   }, [taskDraftGuardToken]);
+
+  useEffect(() => {
+    const rememberDetailFocus = (event: FocusEvent) => {
+      const target = event.target;
+      const host = detailHostRef.current;
+      if (target instanceof HTMLElement && host?.contains(target)) {
+        lastDetailFocusRef.current = target;
+      }
+    };
+    document.addEventListener('focusin', rememberDetailFocus);
+    return () => document.removeEventListener('focusin', rememberDetailFocus);
+  }, []);
 
   useLayoutEffect(() => {
     isOpenRef.current = isOpen;
@@ -237,10 +254,14 @@ export function TaskSplitView({
       }
       const detailHost = detailHostRef.current;
       if (crossedOverlayBoundary && isOpenRef.current && detailHost && workspaceRef.current) {
+        const activeGuard =
+          document.activeElement instanceof HTMLElement &&
+          document.activeElement.closest('[role="alertdialog"][data-state="open"]') !== null;
         const snapshot = captureLayoutTransition(
           ++transitionIdRef.current,
           detailHost,
-          workspaceRef.current
+          workspaceRef.current,
+          activeGuard ? lastDetailFocusRef.current : undefined
         );
         layoutTransitionRef.current = snapshot;
         setLayoutTransition(snapshot);
@@ -276,20 +297,23 @@ export function TaskSplitView({
     if (
       !snapshot ||
       !host ||
-      snapshot.id <= restoredTransitionIdRef.current ||
       !isOpenRef.current ||
       !destination ||
       host.parentElement !== destination
     ) {
       return;
     }
-    restoredTransitionIdRef.current = snapshot.id;
-    restoreScrollPositions(snapshot, host);
-
     const activeModal = findOpenModal(overlayContentRef.current);
     if (activeModal) {
       if (!activeModal.contains(document.activeElement)) focusFirstInScope(activeModal);
-    } else if (atOverlayWidth) {
+      return;
+    }
+    if (snapshot.id <= restoredTransitionIdRef.current) return;
+
+    restoredTransitionIdRef.current = snapshot.id;
+    restoreScrollPositions(snapshot, host);
+
+    if (atOverlayWidth) {
       const target = snapshot.activeElement;
       if (target && host.contains(target)) {
         focusTargetSafely(target, overlayContentRef.current);
@@ -500,6 +524,7 @@ export function TaskSplitView({
         <TaskOverlay
           open={atOverlayWidth && isOpen}
           modal={taskDraftGuardToken === null || taskGuardTransitionToken !== taskDraftGuardToken}
+          onGuardEscape={taskDraftGuardToken === null ? undefined : taskDraftGuard?.handleEscape}
           onClose={onCloseOverlay}
           ariaLabel={overlayLabel}
           workspaceHost={workspaceHost}

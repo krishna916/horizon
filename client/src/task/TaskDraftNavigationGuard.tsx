@@ -37,6 +37,7 @@ interface DraftGuardApi {
     context?: { ownerId: number; taskId: number }
   ) => void;
   bypass: (action: () => void | Promise<unknown>) => Promise<void>;
+  handleEscape: (event: Event) => void;
   reset: () => void;
   isBlocked: boolean;
   dialogToken: object | null;
@@ -62,6 +63,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
   const ownerRevisionRef = useRef(ownerRevision);
   const registrationOwnerRevisionRef = useRef(ownerRevision);
   const registrationGenerationRef = useRef(0);
+  const handledEscapeEventsRef = useRef(new WeakSet<Event>());
   const queuedActionRef = useRef<QueuedAction | null>(null);
   const saveInProgressRef = useRef(false);
   const skipBlocker = useRef(false);
@@ -211,12 +213,29 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     blocker.current !== undefined &&
     'create' in blocker.current.search &&
     blocker.current.search.create === true;
+  const keepEditing = useCallback(() => {
+    cancelPendingLogoutNavigations();
+    setSaveFailed(false);
+    queuedActionRef.current = null;
+    setQueuedAction(null);
+    if (blocker.status === 'blocked') blocker.reset();
+  }, [blocker]);
+  const keepEditingFromEscape = useCallback(
+    (event: Event) => {
+      if (handledEscapeEventsRef.current.has(event)) return;
+      handledEscapeEventsRef.current.add(event);
+      event.preventDefault();
+      keepEditing();
+    },
+    [keepEditing]
+  );
   const api = useMemo<DraftGuardApi>(
     () => ({
       register,
       clear,
       requestAction,
       bypass,
+      handleEscape: keepEditingFromEscape,
       reset: () => {
         if (blocker.status === 'blocked') blocker.reset();
       },
@@ -230,6 +249,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
       clear,
       requestAction,
       bypass,
+      keepEditingFromEscape,
       blocker,
       queuedAction,
       isPending,
@@ -253,16 +273,6 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     setRegistrationState(null);
     if (blocker.status === 'blocked') blocker.proceed();
     if (queuedAction && queuedActionIsCurrent) void queuedAction.action();
-  }
-
-  function keepEditing() {
-    cancelPendingLogoutNavigations();
-    setSaveFailed(false);
-    queuedActionRef.current = null;
-    setQueuedAction(null);
-    if (blocker.status === 'blocked') {
-      blocker.reset();
-    }
   }
 
   async function saveAndProceed() {
@@ -310,10 +320,16 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
       {children}
       <Dialog.Root open={blocker.status === 'blocked' || queuedAction !== null}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/45" />
+          <Dialog.Overlay
+            data-testid="task-draft-navigation-backdrop"
+            className="fixed inset-0 z-[100] bg-black/45"
+          />
           <Dialog.Content
             role="alertdialog"
             aria-describedby="task-draft-description"
+            onKeyDownCapture={(event) => {
+              if (event.key === 'Escape') keepEditingFromEscape(event.nativeEvent);
+            }}
             onCloseAutoFocus={(event) => {
               const dialogContent = event.currentTarget as HTMLElement;
               const activeModal = findOpenModal(dialogContent);
@@ -342,8 +358,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
               }
             }}
             onEscapeKeyDown={(event) => {
-              event.preventDefault();
-              keepEditing();
+              keepEditingFromEscape(event);
             }}
             className="fixed left-1/2 top-1/2 z-[101] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
           >

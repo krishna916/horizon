@@ -1,5 +1,6 @@
 import { PanelLeft, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { Tooltip } from 'radix-ui';
+import type { RefObject } from 'react';
 import { getAvailableSidebarModes } from './shellLayout';
 import type { SidebarMode, ViewportBand } from './shellLayout';
 import type { NavigationSurface } from './AppNavigationContent';
@@ -9,6 +10,7 @@ export interface SidebarLayoutSelectorProps {
   readonly mode: SidebarMode;
   readonly surface: NavigationSurface;
   readonly onModeChange: (mode: SidebarMode) => void;
+  readonly focusRef?: RefObject<HTMLButtonElement | null>;
 }
 
 const modeLabels: Record<SidebarMode, string> = {
@@ -34,6 +36,7 @@ export function SidebarLayoutSelector({
   mode,
   surface,
   onModeChange,
+  focusRef,
 }: SidebarLayoutSelectorProps): React.JSX.Element | null {
   if (band === 'mobile') return null;
 
@@ -60,6 +63,7 @@ export function SidebarLayoutSelector({
                 <Tooltip.Trigger asChild>
                   <button
                     type="button"
+                    ref={mode === choice ? focusRef : undefined}
                     aria-label={modeAccessibleLabels[choice]}
                     aria-pressed={mode === choice}
                     onClick={() => onModeChange(choice)}
@@ -92,6 +96,7 @@ export function SidebarLayoutSelector({
             <button
               key={choice}
               type="button"
+              ref={mode === choice ? focusRef : undefined}
               aria-pressed={mode === choice}
               onClick={() => onModeChange(choice)}
               className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border border-sidebar-border px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${

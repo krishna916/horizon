@@ -1,10 +1,12 @@
 import { Dialog } from 'radix-ui';
 import type { ReactNode } from 'react';
 import { useCallback, useLayoutEffect, useRef } from 'react';
+import { focusFirstInScope, isValidFocusTarget } from '@/lib/focus';
 
 interface TaskOverlayProps {
   readonly open: boolean;
   readonly modal?: boolean;
+  readonly onGuardEscape?: (event: Event) => void;
   readonly onClose: () => void;
   readonly ariaLabel?: string;
   readonly children?: ReactNode;
@@ -18,6 +20,7 @@ interface TaskOverlayProps {
 export function TaskOverlay({
   open,
   modal = true,
+  onGuardEscape,
   onClose,
   ariaLabel = 'Task details',
   children,
@@ -29,6 +32,7 @@ export function TaskOverlay({
 }: TaskOverlayProps): React.JSX.Element {
   const openerRef = useRef<HTMLElement | null>(null);
   const hasOpenedRef = useRef(false);
+  const previousModalRef = useRef(modal);
   const setContentRef = useCallback(
     (element: HTMLDivElement | null) => {
       onContentChange?.(element);
@@ -39,6 +43,10 @@ export function TaskOverlay({
   useLayoutEffect(() => {
     if (!open) hasOpenedRef.current = false;
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) previousModalRef.current = modal;
+  }, [modal, open]);
 
   return (
     <Dialog.Root open={open} modal={modal} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
@@ -52,13 +60,48 @@ export function TaskOverlay({
           aria-label={ariaLabel}
           aria-describedby={undefined}
           onInteractOutside={(event) => {
-            if (event.target instanceof Element && event.target.closest('[role="alertdialog"]')) {
+            const targetIsOpenAlertDialog =
+              event.target instanceof Element &&
+              event.target.closest('[role="alertdialog"][data-state="open"]') !== null;
+            if (!modal && targetIsOpenAlertDialog) {
               event.preventDefault();
+            }
+            if (!modal) event.preventDefault();
+          }}
+          onPointerDownOutside={(event) => {
+            if (!modal) {
+              event.preventDefault();
+              const guard = document.querySelector<HTMLElement>(
+                '[role="alertdialog"][data-state="open"]'
+              );
+              if (guard) {
+                event.detail.originalEvent.preventDefault();
+                const activeElement =
+                  document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                if (!isValidFocusTarget(activeElement, guard)) focusFirstInScope(guard);
+              }
+            }
+          }}
+          onFocusOutside={(event) => {
+            if (!modal) event.preventDefault();
+          }}
+          onEscapeKeyDown={(event) => {
+            if (!modal) {
+              event.preventDefault();
+              // This layer is highest during the guard handoff, so send Escape back to the guard.
+              onGuardEscape?.(event);
             }
           }}
           onOpenAutoFocus={(event) => {
             const contentAlreadyOpened = hasOpenedRef.current;
             hasOpenedRef.current = true;
+            const modalityChangedWhileOpen = previousModalRef.current !== modal;
+            previousModalRef.current = modal;
+            if (modalityChangedWhileOpen) {
+              event.preventDefault();
+              onLayoutTransitionFocus?.();
+              return;
+            }
             if (layoutTransition && !contentAlreadyOpened) {
               event.preventDefault();
               onLayoutTransitionFocus?.();
@@ -69,6 +112,7 @@ export function TaskOverlay({
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            if (open && previousModalRef.current !== modal) return;
             if (layoutTransition) {
               onLayoutTransitionFocus?.();
               return;

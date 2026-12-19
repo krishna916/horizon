@@ -136,6 +136,33 @@ describe('useShellLayout viewport state', () => {
 
     expect(result.current.mode).toBe('hidden');
   });
+
+  // @covers AC-100.6
+  it('keeps the last verified tablet mode during same-owner verification and hides on owner change or expiry', () => {
+    media.setWidth(768);
+    setVerifiedOwner(1, 4, 7);
+    const { result, rerender } = renderHook(() => useShellLayout());
+
+    expect(result.current.mode).toBe('compact');
+
+    authState.phase = 'verifying';
+    authState.verifiedUserId = null;
+    rerender();
+    expect(result.current.mode).toBe('compact');
+
+    authState.ownerRevision = 5;
+    rerender();
+    expect(result.current.mode).toBe('hidden');
+
+    setVerifiedOwner(2, 5, 8);
+    rerender();
+    expect(result.current.mode).toBe('compact');
+
+    authState.phase = 'unauthenticated';
+    authState.verifiedUserId = null;
+    rerender();
+    expect(result.current.mode).toBe('hidden');
+  });
 });
 
 describe('useShellLayout drawer state and mode restrictions', () => {

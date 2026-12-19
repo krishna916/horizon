@@ -65,7 +65,13 @@ export function useShellLayout(): ShellLayoutState {
     if (ownerPreferences.ownerKey === ownerKey) return ownerPreferences.preferences;
     return readSidebarPreferences(verifiedUserId);
   }, [ownerKey, ownerPreferences, sessionVerified, verifiedUserId]);
-  const mode = sessionVerified ? resolveSidebarMode(band, preferences) : 'hidden';
+  const sameOwnerVerification =
+    phase === 'verifying' && ownerPreferences.ownerKey?.startsWith(`${ownerRevision}:`) === true;
+  const mode = sessionVerified
+    ? resolveSidebarMode(band, preferences)
+    : sameOwnerVerification
+      ? resolveSidebarMode(band, ownerPreferences.preferences)
+      : 'hidden';
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -82,6 +88,7 @@ export function useShellLayout(): ShellLayoutState {
 
     desktopQuery.addEventListener('change', updateBand);
     tabletQuery.addEventListener('change', updateBand);
+    updateBand();
     return () => {
       desktopQuery.removeEventListener('change', updateBand);
       tabletQuery.removeEventListener('change', updateBand);

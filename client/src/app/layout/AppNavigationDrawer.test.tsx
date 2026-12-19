@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { MouseEventHandler, ReactNode } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { AppSidebar } from './AppSidebar';
 import { AppNavigationDrawer } from './AppNavigationDrawer';
 
 let mockLinkDefaultPrevented: boolean | null = null;
@@ -59,6 +60,36 @@ function DrawerHarness() {
   );
 }
 
+function ModeChangeDrawerHarness() {
+  const [mode, setMode] = useState<'hidden' | 'compact'>('hidden');
+  const [open, setOpen] = useState(true);
+  const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  return (
+    <>
+      {mode === 'hidden' && <button ref={triggerRef}>Open navigation</button>}
+      <AppSidebar
+        band="desktop"
+        mode={mode}
+        drawerOpen={open}
+        navigationTriggerRef={triggerRef}
+        navigationPortalContainer={portalContainer}
+        logoutError={null}
+        logoutPending={false}
+        onClearLogoutError={vi.fn()}
+        onLogout={vi.fn()}
+        onModeChange={(nextMode) => {
+          setMode(nextMode as 'hidden' | 'compact');
+          setOpen(false);
+        }}
+        onDrawerOpenChange={setOpen}
+      />
+      <div ref={setPortalContainer} />
+    </>
+  );
+}
+
 describe('AppNavigationDrawer', () => {
   // @covers AC-100.6
   it('presents a titled drawer with a close control and restores focus to its trigger', async () => {
@@ -89,5 +120,18 @@ describe('AppNavigationDrawer', () => {
 
     expect(screen.getByRole('dialog', { name: 'Navigation' })).toBeInTheDocument();
     expect(mockLinkDefaultPrevented).toBe(false);
+  });
+
+  // @covers AC-100.6
+  it('restores focus to the selected in-flow mode control when drawer mode selection removes its trigger', async () => {
+    render(<ModeChangeDrawerHarness />);
+    const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
+
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Compact' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Navigation' })).toBeNull());
+    const compactMode = screen.getByRole('button', { name: 'Compact sidebar' });
+    expect(compactMode).toHaveAttribute('aria-pressed', 'true');
+    expect(compactMode).toHaveFocus();
   });
 });

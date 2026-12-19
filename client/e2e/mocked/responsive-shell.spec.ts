@@ -54,7 +54,7 @@ test.describe('AC-100 responsive shell logout recovery', () => {
       await expect(page.getByRole('alert')).toHaveText(failureMessage);
 
       await page.setViewportSize({ width: 1440, height: 844 });
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '256px'
       );
@@ -62,12 +62,12 @@ test.describe('AC-100 responsive shell logout recovery', () => {
       await expect(page.getByRole('banner').getByRole('alert')).toHaveText(failureMessage);
 
       await page.setViewportSize({ width: 1024, height: 844 });
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '64px'
       );
       await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
       await page.getByRole('button', { name: 'Open navigation', exact: true }).click();
       await expect(drawer).toBeVisible();
       await expect(page.getByRole('alert')).toHaveCount(1);

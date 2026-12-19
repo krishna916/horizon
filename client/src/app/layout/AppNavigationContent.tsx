@@ -1,7 +1,7 @@
 import { Link, useLocation } from '@tanstack/react-router';
 import { LogOut, Plus } from 'lucide-react';
 import { Tooltip } from 'radix-ui';
-import type { MouseEvent } from 'react';
+import type { MouseEvent, RefObject } from 'react';
 import { getNavigationItem, navigationItems } from './navigation';
 import { SidebarLayoutSelector } from './SidebarLayoutSelector';
 import type { SidebarMode, ViewportBand } from './shellLayout';
@@ -19,6 +19,7 @@ export interface AppNavigationContentProps {
   readonly onLogout: () => void;
   readonly onModeChange: (mode: SidebarMode) => void;
   readonly onNavigate?: () => void;
+  readonly modeSelectionFocusRef?: RefObject<HTMLButtonElement | null>;
 }
 
 export function AppNavigationContent({
@@ -32,6 +33,7 @@ export function AppNavigationContent({
   onLogout,
   onModeChange,
   onNavigate,
+  modeSelectionFocusRef,
 }: AppNavigationContentProps): React.JSX.Element {
   const { pathname } = useLocation();
   const activePath = getNavigationItem(pathname)?.path;
@@ -184,6 +186,7 @@ export function AppNavigationContent({
             mode={mode}
             surface={surface}
             onModeChange={onModeChange}
+            focusRef={surface === 'drawer' ? undefined : modeSelectionFocusRef}
           />
         </div>
 

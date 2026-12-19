@@ -40,7 +40,7 @@ async function shellGeometry(page: Page) {
   await expect(page.locator('main')).toBeVisible();
   return page.evaluate(() => {
     const main = document.querySelector('main');
-    const sidebar = document.querySelector('aside[aria-label="Primary navigation"]');
+    const sidebar = document.querySelector('aside[aria-label="Navigation sidebar"]');
     const shell = document.querySelector<HTMLElement>('[data-testid="private-content"] > div');
     if (!main || !shell) throw new Error('The authenticated shell geometry is missing');
     const shellRect = shell.getBoundingClientRect();
@@ -116,7 +116,7 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       for (const expected of matrix) {
         await page.setViewportSize({ width: expected.width, height: 844 });
         if (expected.sidebarWidth === 0) {
-          await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
+          await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
           await expect(
             page.getByRole('button', { name: 'Open navigation', exact: true })
           ).toBeVisible();
@@ -126,7 +126,7 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
           ).toHaveCount(0);
           await expect(page.getByRole('button', { name: 'Help', exact: true })).toHaveCount(0);
         } else {
-          const sidebar = page.locator('aside[aria-label="Primary navigation"]');
+          const sidebar = page.locator('aside[aria-label="Navigation sidebar"]');
           await expect(sidebar).toBeVisible();
           await expect(
             page.getByRole('button', { name: 'Open navigation', exact: true })
@@ -167,12 +167,12 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       await page.setViewportSize({ width: 1280, height: 844 });
       const historyLength = await page.evaluate(() => window.history.length);
       await page.getByRole('button', { name: 'Compact', exact: true }).click();
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '64px'
       );
       await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
       await openDrawer(page);
       const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
       const desktopDrawerBox = await drawer.boundingBox();
@@ -199,27 +199,27 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       await openDrawer(page);
       await page.getByRole('button', { name: 'Expanded', exact: true }).click();
       expect(await page.evaluate(() => window.history.length)).toBe(historyLength);
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '256px'
       );
       await page.reload();
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '256px'
       );
 
       await page.setViewportSize({ width: 1024, height: 844 });
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '64px'
       );
       const tabletHistoryLength = await page.evaluate(() => window.history.length);
       await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
       expect(await page.evaluate(() => window.history.length)).toBe(tabletHistoryLength);
       await page.setViewportSize({ width: 390, height: 844 });
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
       await openDrawer(page);
       const mobileDrawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
       const mobileDrawerBox = await mobileDrawer.boundingBox();
@@ -241,15 +241,15 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       });
       await page.setViewportSize({ width: 1024, height: 844 });
       await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(0);
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(0);
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
       await page.setViewportSize({ width: 1024, height: 844 });
       await page.reload();
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
       await page.setViewportSize({ width: 1280, height: 844 });
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '256px'
       );
@@ -297,7 +297,7 @@ test.describe('AC-100 mobile shell drawer', () => {
       expect((touchDrawerBox?.x ?? 0) + (touchDrawerBox?.width ?? 0)).toBe(280);
       const shellMetrics = await page.evaluate(() => {
         const main = document.querySelector('main');
-        const sidebar = document.querySelector('aside[aria-label="Primary navigation"]');
+        const sidebar = document.querySelector('aside[aria-label="Navigation sidebar"]');
         const rootFontSize = getComputedStyle(document.documentElement).fontSize;
         const rect = (element: Element | null) => {
           if (!element) return null;
@@ -721,6 +721,10 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       await page.goto(`/tasks?task=${task.id}`);
       await page.getByRole('button', { name: `Task title: ${title}`, exact: true }).dblclick();
       const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+      const shellNavigationTrigger = page.getByRole('button', {
+        name: 'Open navigation',
+        exact: true,
+      });
       const draftTitle = `${title} kept in draft`;
       await titleInput.fill(draftTitle);
 
@@ -745,10 +749,83 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       expect(await taskGuard.evaluate((element) => element.contains(document.activeElement))).toBe(
         true
       );
+      await page.getByTestId('task-draft-navigation-backdrop').click({ position: { x: 8, y: 8 } });
+      await expect(taskGuard).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      expect(await taskGuard.evaluate((element) => element.contains(document.activeElement))).toBe(
+        true
+      );
+      const hiddenTaskDialog = page.getByRole('dialog', {
+        name: 'Task details',
+        exact: true,
+        includeHidden: true,
+      });
+      await expect(hiddenTaskDialog).toBeVisible();
+      await expect(
+        hiddenTaskDialog.getByRole('textbox', {
+          name: 'Title',
+          exact: true,
+          includeHidden: true,
+        })
+      ).toHaveValue(draftTitle);
+      await page.keyboard.press('Escape');
+      await expect(taskGuard).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
+      await expect(titleInput).toHaveValue(draftTitle);
+      await expect(titleInput).toBeFocused();
+
+      await page.setViewportSize({ width: 900, height: 844 });
+      await openDrawer(page);
+      await page
+        .getByRole('dialog', { name: 'Navigation', exact: true })
+        .getByRole('link', {
+          name: 'Notes',
+          exact: true,
+        })
+        .click();
+      await expect(taskGuard).toBeVisible();
+
       await taskGuard.getByRole('button', { name: 'Keep editing', exact: true }).click();
       await expect(taskGuard).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(titleInput).toHaveValue(draftTitle);
+      await expect(shellNavigationTrigger).toBeVisible();
+      await expect(shellNavigationTrigger).toBeFocused();
+
+      await openDrawer(page);
+      await page
+        .getByRole('dialog', { name: 'Navigation', exact: true })
+        .getByRole('link', {
+          name: 'Notes',
+          exact: true,
+        })
+        .click();
+      await expect(taskGuard).toBeVisible();
+      await taskGuard.getByRole('button', { name: 'Keep editing', exact: true }).click();
+      await expect(taskGuard).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expect(titleInput).toHaveValue(draftTitle);
+      await expect(shellNavigationTrigger).toBeVisible();
+      await expect(shellNavigationTrigger).toBeFocused();
+
+      await openDrawer(page);
+      await page
+        .getByRole('dialog', { name: 'Navigation', exact: true })
+        .getByRole('link', {
+          name: 'Notes',
+          exact: true,
+        })
+        .click();
+      await expect(taskGuard).toBeVisible();
+      await page.setViewportSize({ width: 800, height: 844 });
+      await expect(page.getByTestId('task-split-view')).toHaveAttribute('data-layout', 'overlay');
+      await expect(taskGuard).toBeVisible();
+      await taskGuard.getByRole('button', { name: 'Keep editing', exact: true }).click();
+      await expect(taskGuard).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expect(titleInput).toHaveValue(draftTitle);
+      await expect(titleInput).toBeFocused();
 
       await page.setViewportSize({ width: 900, height: 844 });
       await openDrawer(page);
@@ -938,13 +1015,13 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       await page.setViewportSize({ width: 1280, height: 844 });
       await page.goto('/today');
       await page.getByRole('button', { name: 'Compact', exact: true }).click();
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '64px'
       );
       await page.setViewportSize({ width: 1024, height: 844 });
       await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
       await openDrawer(page);
       const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
       await expect(drawer.getByText(owner.email, { exact: true })).toBeVisible();
@@ -970,7 +1047,7 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       }
       expect((await userResponse).status()).toBe(200);
       await expect(page.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'false');
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '64px'
       );
@@ -979,12 +1056,12 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       ).toBeVisible();
 
       await page.setViewportSize({ width: 1280, height: 844 });
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '256px'
       );
       await page.reload();
-      await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCSS(
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '256px'
       );

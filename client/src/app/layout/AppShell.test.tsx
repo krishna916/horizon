@@ -213,7 +213,7 @@ describe('Layout Components', () => {
   it('renders a fixed 256px expanded sidebar with all three desktop choices', () => {
     render(<AppShell />);
 
-    expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toHaveStyle({
+    expect(screen.getByRole('complementary', { name: 'Navigation sidebar' })).toHaveStyle({
       width: '256px',
     });
     const selector = screen.getByRole('group', { name: 'Sidebar layout' });
@@ -232,7 +232,7 @@ describe('Layout Components', () => {
     );
     render(<AppShell />);
 
-    expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toHaveStyle({
+    expect(screen.getByRole('complementary', { name: 'Navigation sidebar' })).toHaveStyle({
       width: '64px',
     });
     const homeLink = screen.getByRole('link', { name: 'Home' });
@@ -252,7 +252,7 @@ describe('Layout Components', () => {
 
     const trigger = screen.getByRole('button', { name: 'Open navigation' });
     expect(
-      screen.queryByRole('complementary', { name: 'Primary navigation' })
+      screen.queryByRole('complementary', { name: 'Navigation sidebar' })
     ).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Home' })).not.toBeInTheDocument();
     fireEvent.click(trigger);
@@ -267,7 +267,7 @@ describe('Layout Components', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Expanded' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toHaveStyle({
+    expect(screen.getByRole('complementary', { name: 'Navigation sidebar' })).toHaveStyle({
       width: '256px',
     });
     expect(screen.getByRole('heading', { name: 'Tasks' })).toBeInTheDocument();
@@ -278,7 +278,7 @@ describe('Layout Components', () => {
     media.setWidth(1024);
     render(<AppShell />);
 
-    expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toHaveStyle({
+    expect(screen.getByRole('complementary', { name: 'Navigation sidebar' })).toHaveStyle({
       width: '64px',
     });
     const sidebarSelector = screen.getByRole('group', { name: 'Sidebar layout' });
@@ -288,7 +288,7 @@ describe('Layout Components', () => {
     ).not.toBeInTheDocument();
     fireEvent.click(within(sidebarSelector).getByRole('button', { name: 'Hide sidebar' }));
     expect(
-      screen.queryByRole('complementary', { name: 'Primary navigation' })
+      screen.queryByRole('complementary', { name: 'Navigation sidebar' })
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
     const dialog = await screen.findByRole('dialog', { name: 'Navigation' });
@@ -305,7 +305,7 @@ describe('Layout Components', () => {
     render(<AppShell />);
 
     expect(
-      screen.queryByRole('complementary', { name: 'Primary navigation' })
+      screen.queryByRole('complementary', { name: 'Navigation sidebar' })
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
     const dialog = await screen.findByRole('dialog', { name: 'Navigation' });
@@ -358,7 +358,7 @@ describe('Layout Components', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Increment outlet state' }));
     expect(within(main).getByText('1')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
-    expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toHaveStyle({
+    expect(screen.getByRole('complementary', { name: 'Navigation sidebar' })).toHaveStyle({
       width: '64px',
     });
     fireEvent.click(screen.getByRole('button', { name: 'Hide sidebar' }));
@@ -368,7 +368,7 @@ describe('Layout Components', () => {
     expect(container.querySelector('aside')).not.toBeInTheDocument();
     expect(screen.getByRole('main')).toBe(main);
     act(() => media.setWidth(1024));
-    expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toHaveStyle({
+    expect(screen.getByRole('complementary', { name: 'Navigation sidebar' })).toHaveStyle({
       width: '64px',
     });
     act(() => media.setWidth(1440));
@@ -396,7 +396,7 @@ describe('Layout Components', () => {
     act(() => media.setWidth(1440));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.queryByTestId('navigation-drawer-backdrop')).not.toBeInTheDocument();
-    expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toHaveStyle({
+    expect(screen.getByRole('complementary', { name: 'Navigation sidebar' })).toHaveStyle({
       width: '256px',
     });
   });
