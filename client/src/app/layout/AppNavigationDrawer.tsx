@@ -1,6 +1,12 @@
 import { X } from 'lucide-react';
 import { Dialog } from 'radix-ui';
 import type { RefObject } from 'react';
+import {
+  findOpenModal,
+  focusFirstInScope,
+  focusTargetSafely,
+  isValidFocusTarget,
+} from '@/lib/focus';
 import { AppNavigationContent } from './AppNavigationContent';
 import type { AppNavigationContentProps } from './AppNavigationContent';
 
@@ -33,36 +39,13 @@ export function AppNavigationDrawer({
             aria-describedby={undefined}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              const activeModal = Array.from(
-                document.querySelectorAll<HTMLElement>(
-                  'dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'
-                )
-              )
-                .filter((modal) => modal !== event.currentTarget)
-                .find(
-                  (modal) =>
-                    !modal.hidden &&
-                    !modal.closest('[inert]') &&
-                    !modal.closest('[aria-hidden="true"]')
-                );
+              const activeModal = findOpenModal(event.currentTarget as HTMLElement);
               if (activeModal) {
-                if (!activeModal.contains(document.activeElement)) {
-                  const focusTarget = activeModal.querySelector<HTMLElement>(
-                    '[data-note-modal-initial-focus], button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-                  );
-                  (focusTarget ?? activeModal).focus();
-                }
+                if (!activeModal.contains(document.activeElement)) focusFirstInScope(activeModal);
                 return;
               }
               const trigger = triggerRef.current;
-              if (
-                trigger?.isConnected &&
-                !trigger.disabled &&
-                !trigger.closest('[inert]') &&
-                !trigger.closest('[aria-hidden="true"]')
-              ) {
-                trigger.focus();
-              }
+              if (isValidFocusTarget(trigger)) focusTargetSafely(trigger);
             }}
             className="fixed inset-y-0 left-0 z-50 flex max-h-[100dvh] max-w-full flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar text-sidebar-foreground outline-none"
             style={{ width: 'min(280px, 100vw)' }}

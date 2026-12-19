@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { useBlocker } from '@tanstack/react-router';
-import * as Dialog from '@radix-ui/react-dialog';
+import { Dialog } from 'radix-ui';
 import {
   createContext,
   useCallback,
@@ -11,6 +11,12 @@ import {
   useState,
 } from 'react';
 import { Button } from '@/components/ui/button';
+import {
+  findOpenModal,
+  focusFirstInScope,
+  focusTargetSafely,
+  isValidFocusTarget,
+} from '@/lib/focus';
 import { cancelPendingLogoutNavigations } from '@/user/logoutNavigation';
 import { useOptionalAuthSession } from '@/user/session/AuthSessionProvider';
 
@@ -299,38 +305,19 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
             aria-describedby="task-draft-description"
             onCloseAutoFocus={(event) => {
               const dialogContent = event.currentTarget as HTMLElement;
-              const activeModal = Array.from(
-                document.querySelectorAll<HTMLElement>(
-                  'dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'
-                )
-              )
-                .filter((modal) => modal !== event.currentTarget)
-                .find(
-                  (modal) =>
-                    !modal.hidden &&
-                    !modal.closest('[inert]') &&
-                    !modal.closest('[aria-hidden="true"]')
-                );
+              const activeModal = findOpenModal(dialogContent);
               if (activeModal) {
                 event.preventDefault();
-                if (!activeModal.contains(document.activeElement)) {
-                  const focusTarget = activeModal.querySelector<HTMLElement>(
-                    '[data-note-modal-initial-focus], button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-                  );
-                  (focusTarget ?? activeModal).focus();
-                }
+                if (!activeModal.contains(document.activeElement)) focusFirstInScope(activeModal);
                 return;
               }
 
               const activeElement = document.activeElement;
               if (
                 activeElement instanceof HTMLElement &&
-                activeElement.isConnected &&
                 activeElement !== document.body &&
                 !dialogContent.contains(activeElement) &&
-                !activeElement.closest('[inert]') &&
-                !activeElement.closest('[aria-hidden="true"]') &&
-                !activeElement.hidden
+                isValidFocusTarget(activeElement)
               ) {
                 return;
               }
@@ -338,14 +325,9 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
               const fallback = document.querySelector<HTMLButtonElement>(
                 '[data-shell-navigation-trigger]'
               );
-              if (
-                fallback?.isConnected &&
-                !fallback.disabled &&
-                !fallback.closest('[inert]') &&
-                !fallback.closest('[aria-hidden="true"]')
-              ) {
+              if (isValidFocusTarget(fallback)) {
                 event.preventDefault();
-                fallback.focus();
+                focusTargetSafely(fallback);
               }
             }}
             onEscapeKeyDown={(event) => {

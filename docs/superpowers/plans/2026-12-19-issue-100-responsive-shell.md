@@ -51,6 +51,12 @@ Review of `f4f3f67` against the actual code identified these four refinements. T
 | F100-03 | Shell consumes logout failure after commit, not in render/useState initializer. A StrictMode setup replay must not lose the first non-null failure or clear it on a subsequent empty read. Drawer/layout changes do not consume; one effective accessible announcement, active verified navigation scope. Test under StrictMode and existing failed logout recovery, including mode changes while the message is visible. | 3, 4, 5, 11 / AC-100.5–6 |
 | F100-04 | Document/main must not horizontally overflow; measure both edges and positive usable filename size; prove actual interactions and local toolbar reachability after focus/scroll. Check modal controls within modal bounds and applicable Retry controls in failure state. Keep intentional local toolbar, rich-text, table/code or preview scrolling. Capture actual red metrics and screenshot before; no forced claim that every metric fails. | 1, 7–12 / AC-100.1–2, .4, .9, .11 |
 
+### Execution decisions
+
+| ID | Decision | Applies to |
+| --- | --- | --- |
+| E100-01 | Retarget only the affected mocked Task test viewport widths to preserve their measured workspace conditions under the 64px tablet rail: 1100→900 for overlay checks and 1133→909 for the exact 845px split check. Keep all assertions and other test setup unchanged. | Existing Task create/detail browser tests |
+
 ## Plan map
 
 | Task | Outcome | Depends on | Evidence |

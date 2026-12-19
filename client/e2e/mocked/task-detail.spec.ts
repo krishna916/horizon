@@ -133,7 +133,7 @@ test(
     expect(detailWidth).toBeGreaterThanOrEqual(360);
     const retainedRatio = await separator.getAttribute('aria-valuenow');
 
-    await page.setViewportSize({ width: 1133, height: 720 });
+    await page.setViewportSize({ width: 909, height: 720 });
     await expect
       .poll(async () => (await page.getByTestId('task-split-view').boundingBox())?.width)
       .toBe(845);
@@ -159,7 +159,7 @@ test(
 test('uses the modal drawer below 845px workspace width and closes by Escape, backdrop, and Close', async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1100, height: 720 });
+  await page.setViewportSize({ width: 900, height: 720 });
   await page.goto('/tasks');
   await page.getByRole('button', { name: 'Open TASK-7: First browser task' }).click();
   await expect(page).toHaveURL(/\/tasks\?task=7$/);

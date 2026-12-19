@@ -263,7 +263,7 @@ test('blocks browser Back while the create POST is pending and opens detail afte
 test('blocks X, Escape, and backdrop dismissal while the create POST is pending', async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1100, height: 720 });
+  await page.setViewportSize({ width: 900, height: 720 });
   const fixture = await installStatefulTaskApi(page, { holdFirstPost: true });
   await page.goto('/tasks');
   await page.getByRole('button', { name: 'Add a task to Active…' }).click();
@@ -395,7 +395,7 @@ test(
   'guards Escape and backdrop dismissal in the narrow overlay, while explicit Cancel discards',
   { tag: ['@AC-18.5'] },
   async ({ page }) => {
-    await page.setViewportSize({ width: 1100, height: 720 });
+    await page.setViewportSize({ width: 900, height: 720 });
     await installStatefulTaskApi(page);
     await page.goto('/tasks');
     await page.getByRole('button', { name: 'Add a task to Active…' }).click();
