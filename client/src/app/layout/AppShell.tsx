@@ -1,16 +1,106 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Outlet } from '@tanstack/react-router';
+import { useNavigate, useRouter } from '@tanstack/react-router';
+import { useAuthSession } from '@/user/session/AuthSessionProvider';
+import { useCurrentUser } from '@/user/hooks/useCurrentUser';
+import { useLogoutUser } from '@/user/hooks/useLogoutUser';
+import {
+  beginLogoutNavigation,
+  consumeLogoutFailure,
+  isCurrentLogoutNavigation,
+  saveLogoutFailure,
+} from '@/user/logoutNavigation';
+import { useShellLayout } from './useShellLayout';
 import { AppSidebar } from './AppSidebar';
 import { AppHeader } from './AppHeader';
 import { AppContent } from './AppContent';
 import { AuthenticatedSessionBoundary } from './AuthenticatedSessionBoundary';
 
 export function AppShell() {
+  const { phase, verifiedUserId, ownerRevision } = useAuthSession();
+  const { data: user } = useCurrentUser();
+  const { mutateAsync: logout, isPending: logoutPending } = useLogoutUser();
+  const layout = useShellLayout();
+  const navigate = useNavigate();
+  const router = useRouter();
+  const navigationTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const ownerKey =
+    phase === 'verified' && verifiedUserId !== null ? `${ownerRevision}:${verifiedUserId}` : null;
+  const currentOwnerKeyRef = useRef(ownerKey);
+  const [logoutAnnouncement, setLogoutAnnouncement] = useState<{
+    readonly ownerKey: string;
+    readonly message: string;
+  } | null>(null);
+  const failureConsumedRef = useRef(false);
+
+  useLayoutEffect(() => {
+    currentOwnerKeyRef.current = ownerKey;
+  }, [ownerKey]);
+
+  useEffect(() => {
+    if (ownerKey === null || failureConsumedRef.current) return;
+    failureConsumedRef.current = true;
+
+    const message = consumeLogoutFailure();
+    if (message === null) return;
+
+    queueMicrotask(() => {
+      if (currentOwnerKeyRef.current === ownerKey) {
+        setLogoutAnnouncement({ ownerKey, message });
+      }
+    });
+  }, [ownerKey]);
+
+  const logoutError = ownerKey === logoutAnnouncement?.ownerKey ? logoutAnnouncement.message : null;
+
+  const clearLogoutError = () => setLogoutAnnouncement(null);
+
+  const handleLogout = async () => {
+    const logoutNavigation = beginLogoutNavigation();
+    clearLogoutError();
+    try {
+      await navigate({ to: '/login' });
+      if (!isCurrentLogoutNavigation(logoutNavigation)) return;
+      if (router.state.location.pathname !== '/login') return;
+      try {
+        await logout();
+      } catch (_error) {
+        saveLogoutFailure();
+        router.history.back();
+      }
+    } catch (_error) {
+      // Navigation errors leave the current route in place.
+    }
+  };
+
+  const handleDrawerOpenChange = (open: boolean) => {
+    if (open) layout.openDrawer();
+    else layout.closeDrawer();
+  };
+
   return (
     <AuthenticatedSessionBoundary>
       <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground antialiased font-sans">
-        <AppSidebar />
+        <AppSidebar
+          band={layout.band}
+          mode={layout.mode}
+          user={ownerKey === null ? undefined : user}
+          logoutError={logoutError}
+          logoutPending={logoutPending}
+          onClearLogoutError={clearLogoutError}
+          onLogout={handleLogout}
+          onModeChange={layout.setMode}
+          drawerOpen={layout.drawerOpen}
+          navigationTriggerRef={navigationTriggerRef}
+          onDrawerOpenChange={handleDrawerOpenChange}
+        />
         <div className="flex flex-1 flex-col overflow-hidden">
-          <AppHeader />
+          <AppHeader
+            logoutError={logoutError}
+            navigationTriggerRef={navigationTriggerRef}
+            onOpenNavigation={layout.openDrawer}
+            showNavigationTrigger={layout.mode === 'hidden'}
+          />
           <AppContent>
             <Outlet />
           </AppContent>
