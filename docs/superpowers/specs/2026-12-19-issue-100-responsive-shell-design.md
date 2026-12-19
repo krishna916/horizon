@@ -1,7 +1,7 @@
 # Issue #100 — Responsive application shell and 390px Notes acceptance
 
 **Date:** 2026-12-19 · **Owner:** Krishna · **Intended implementer:** Luna  
-**Status:** D100-01–09 and consolidated design approved by Krishna on 2026-12-19. Implementation plan, feature branch and Luna handoff approved by Krishna on 2026-12-19. Execution follows the issue #100 handoff.  
+**Status:** D100-01–09 and consolidated design approved by Krishna on 2026-12-19. Implementation plan, feature branch and Luna handoff approved by Krishna on 2026-12-19. Execution follows the issue #100 handoff. Review amendments A100-01–04 approved by Krishna on 2026-12-19 (§3.1).  
 **Issue:** [#100](https://github.com/krishna916/horizon/issues/100) · **Roadmap:** [#14](https://github.com/krishna916/horizon/issues/14) · **Related:** [Notes epic #4](https://github.com/krishna916/horizon/issues/4), [#68](https://github.com/krishna916/horizon/issues/68), [#19](https://github.com/krishna916/horizon/issues/19), [#78](https://github.com/krishna916/horizon/issues/78), [#79](https://github.com/krishna916/horizon/issues/79), [#80](https://github.com/krishna916/horizon/issues/80).
 
 ## 1. Intent and scope
@@ -47,6 +47,17 @@ All nine decisions approved by Krishna in this brainstorming session on 2026-12-
 | D100-07 | Necessary feature-local responsiveness/accessibility corrections only, retain Task and Note contracts; preserve selection/drafts on resize. | No global overflow-clipping workaround or unrelated UI redesign. |
 | D100-08 | Approved coverage catalogue AC-100.1–11, mobile 390×844 plus 767/768, 1024, 1151/1152 and 1440 width regressions, real and mocked suites, full CI. | Distinguish mocked failures, real persistence and touch emulation from physical devices/screen-reader testing. |
 | D100-09 | Issue-specific design/plan/verification records in Horizon, narrow UI Foundations ADR amendment in canonical knowledge store, proven ENG-002 layout convention after implementation; correct stale repo AI navigation statements; no other PRD/Constitution edits or ADR renumbering. | Responsive standards extend existing desktop-first ADR without new architecture or product policy. |
+
+### 3.1 Review amendments (approved 2026-12-19)
+
+A plan review against the code at `18c1d26` surfaced four gaps. Krishna approved these decisions on 2026-12-19; the matching plan corrections (PC-1–4) are in the [implementation plan](../plans/2026-12-19-issue-100-responsive-shell.md#review-amendments-2026-12-19).
+
+| ID | Approved decision | Alternatives / rationale |
+| --- | --- | --- |
+| A100-01 | Sign-out failure alert shown at shell (header) level in every mode, and in the navigation surface when visible; logout state hoisted out of `AppSidebar`. | Auto-opening the drawer forces a modal on the user; showing it only in the drawer hides it on mobile/Hidden. |
+| A100-02 | Resize- or mode-driven Task split/overlay transitions keep focus, caret and scroll in place; user-initiated overlay open/close keeps existing focus behaviour. | Treating a layout change as a dialog open pulls focus out of an active draft. |
+| A100-03 | ENG-002 (both copies) and ADR-004 amendment text are prepared in the evidence report only; neither copy is edited in the #100 PR. | Matches the handoff; the repo and knowledge-store ENG-002 copies already differ. |
+| A100-04 | Rail labels use the installed `radix-ui` Tooltip plus `aria-label`. | Native `title` does not show on keyboard focus or touch. |
 
 ## 4. Production experience
 
@@ -110,6 +121,6 @@ Proposed repository paths approved in D100-09:
 - docs/superpowers/plans/2026-12-19-issue-100-responsive-shell.md
 - docs/superpowers/verification/2026-12-19-issue-100-responsive-shell.md (Luna produces actual evidence)
 
-Amend only responsive shell policy in the canonical UI Foundations ADR at its verified existing path; note issue #100 and #68 reference and preserve desktop-first principle. Do not edit the PRD-009 exclusions, product taxonomy or Constitution. Correct the stale two repo AI-context statements about universal side panels (Notes direct editor only). After proven implementation, record reusable responsive conventions in ENG-002; run sync-docs-index for changed docs/ai markdown per AGENTS.md. Coordinate knowledge-repo amendment as separate authorized documentation action, no arbitrary cross-repo commit or renumbering. Do not mix unrelated document updates or close issues solely from planning.
+Amend only responsive shell policy in the canonical UI Foundations ADR at its verified existing path; note issue #100 and #68 reference and preserve desktop-first principle. Do not edit the PRD-009 exclusions, product taxonomy or Constitution. Correct the stale two repo AI-context statements about universal side panels (Notes direct editor only). After proven implementation, prepare reusable responsive convention text for ENG-002 in the evidence report (A100-03: neither ENG-002 copy is edited in the #100 PR); run sync-docs-index for any changed docs/ai markdown per AGENTS.md. Coordinate knowledge-repo amendment as separate authorized documentation action, no arbitrary cross-repo commit or renumbering. Do not mix unrelated document updates or close issues solely from planning.
 
 Implementation planning follows approved design review. Luna executes inline, no worktrees, subagents or delegation, TDD, task-by-task focused verification and commits, complete local/hosted quality gates, one dedicated issue/PR for #100. This document records the approved design; implementation and verification evidence are produced by Luna. No product code has been written as part of planning.
