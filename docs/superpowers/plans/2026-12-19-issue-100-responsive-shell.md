@@ -56,7 +56,7 @@ Review of `f4f3f67` against the actual code identified these four refinements. T
 | ID | Decision | Applies to |
 | --- | --- | --- |
 | E100-01 | Retarget only the affected mocked Task test viewport widths to preserve their measured workspace conditions under the 64px tablet rail: 1100→900 for overlay checks and 1133→909 for the exact 845px split check. Keep all assertions and other test setup unchanged. | Existing Task create/detail browser tests |
-| E100-02 | The rich-text toolbar Bold button keeps `aria-pressed="false"` after Bold is applied. This is pre-existing (reproduced identically at 1440px desktop) and out of #100 scope. Task 7 tests assert the applied `<strong>` mark, not the pressed state; the toolbar active-state bug is a separate follow-up. | Task 7 rich-text toolbar checks |
+| E100-02 | The rich-text toolbar Bold button keeps `aria-pressed="false"` after Bold is applied. This is pre-existing (reproduced identically at 1440px desktop) and out of #100 scope. Task 7 tests assert the applied `<strong>` mark, not the pressed state; the toolbar active-state bug is tracked separately in #131. | Task 7 rich-text toolbar checks |
 
 ## Plan map
 
