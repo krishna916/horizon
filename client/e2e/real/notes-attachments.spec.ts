@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import type { NoteDetail } from '../support/api';
+import type { Locator, Page, TestInfo } from '@playwright/test';
+import type { createApi, NoteDetail } from '../support/api';
 import { CSV_FILE, TEXT_FILE } from '../support/files';
 import { expect, test } from '../support/fixtures';
 import {
@@ -17,6 +18,420 @@ function escapeRegExp(value: string): string {
 function fileInput(fixture: { name: string; mimeType: string; buffer: Buffer }) {
   return { name: fixture.name, mimeType: fixture.mimeType, buffer: fixture.buffer };
 }
+
+const MOBILE_GEOMETRY_FILENAME =
+  'issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt';
+const MOBILE_GEOMETRY_FILE = { ...TEXT_FILE, name: MOBILE_GEOMETRY_FILENAME };
+type NotesApi = ReturnType<typeof createApi>;
+
+interface GeometryNote {
+  readonly noteId: number;
+  readonly filename: string;
+  readonly pickerOpened: boolean;
+}
+
+async function openNoteWithLongAttachment(api: NotesApi, page: Page): Promise<GeometryNote> {
+  const title = uniqueTitle('Issue 100 responsive geometry baseline');
+  const created = await api.createNote({
+    title,
+    content: textDocument('Synthetic content for the Issue 100 responsive geometry baseline.'),
+  });
+  await page.goto(`/notes/${created.id}`);
+  await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
+
+  const chooserPromise = page.waitForEvent('filechooser', { timeout: 1_500 }).catch(() => null);
+  try {
+    await page.getByRole('button', { name: 'Attach files', exact: true }).click({ timeout: 1_500 });
+  } catch {
+    // The measurement below records whether the visible picker was reachable.
+  }
+  const chooser = await chooserPromise;
+  if (chooser) {
+    await chooser.setFiles(fileInput(MOBILE_GEOMETRY_FILE));
+  } else {
+    // Keep the filename row available for measurement even if the visible picker is unreachable.
+    await api.uploadAttachment(created.id, MOBILE_GEOMETRY_FILE, created.version);
+    await page.reload();
+  }
+
+  await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: `Preview ${MOBILE_GEOMETRY_FILENAME}`, exact: true })
+  ).toBeVisible();
+  return { noteId: created.id, filename: MOBILE_GEOMETRY_FILENAME, pickerOpened: chooser !== null };
+}
+
+async function measureControl(label: string, locator: Locator) {
+  const present = (await locator.count()) > 0;
+  if (!present) {
+    return {
+      label,
+      present,
+      visible: false,
+      enabled: false,
+      focused: false,
+      focusError: 'Control was not found.',
+      bounds: null,
+      withinMain: false,
+      withinViewport: false,
+      clippingAncestors: [],
+      accessibleName: '',
+    };
+  }
+
+  const visible = await locator.isVisible();
+  const enabled = await locator.isEnabled().catch(() => false);
+  let focusError: string | null = null;
+  if (visible && enabled) {
+    try {
+      await locator.focus({ timeout: 1_000 });
+      await locator.scrollIntoViewIfNeeded({ timeout: 1_000 });
+    } catch (error) {
+      focusError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  const geometry = await locator
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const mainRect = element.closest('main')?.getBoundingClientRect() ?? null;
+      const clippingAncestors: string[] = [];
+      for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        const overflowX = getComputedStyle(ancestor).overflowX;
+        if (overflowX !== 'hidden' && overflowX !== 'clip') continue;
+        const ancestorRect = ancestor.getBoundingClientRect();
+        if (rect.left < ancestorRect.left - 0.5 || rect.right > ancestorRect.right + 0.5) {
+          clippingAncestors.push(
+            `${ancestor.tagName.toLowerCase()}${ancestor.id ? `#${ancestor.id}` : ''}`
+          );
+        }
+      }
+      const bounds = {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      };
+      return {
+        bounds,
+        withinMain:
+          mainRect !== null &&
+          rect.left >= mainRect.left - 0.5 &&
+          rect.right <= mainRect.right + 0.5,
+        withinViewport: rect.left >= -0.5 && rect.right <= window.innerWidth + 0.5,
+        clippingAncestors,
+        accessibleName:
+          element.getAttribute('aria-label') ??
+          element.getAttribute('title') ??
+          element.textContent?.trim().replace(/\s+/g, ' ') ??
+          '',
+      };
+    })
+    .catch(() => null);
+  const focused = await locator
+    .evaluate((element) => document.activeElement === element)
+    .catch(() => false);
+
+  return {
+    label,
+    present,
+    visible,
+    enabled,
+    focused,
+    focusError,
+    bounds: geometry?.bounds ?? null,
+    withinMain: geometry?.withinMain ?? false,
+    withinViewport: geometry?.withinViewport ?? false,
+    clippingAncestors: geometry?.clippingAncestors ?? [],
+    accessibleName: geometry?.accessibleName ?? '',
+  };
+}
+
+async function measureResponsiveGeometry(
+  page: Page,
+  width: number,
+  filename: string,
+  height = 844
+) {
+  await page.setViewportSize({ width, height });
+  const controls = [
+    ['Note title', page.getByRole('textbox', { name: 'Note title', exact: true })],
+    ['Note editor', page.locator('[contenteditable="true"]').first()],
+    ['Back to Notes', page.getByRole('button', { name: 'Back to Notes', exact: true })],
+    ['Bold toolbar command', page.getByRole('button', { name: 'Bold', exact: true })],
+    ['Attach files picker', page.getByRole('button', { name: 'Attach files', exact: true })],
+    ['Filename action', page.getByRole('button', { name: `Preview ${filename}`, exact: true })],
+    ['Download action', page.getByRole('button', { name: `Download ${filename}`, exact: true })],
+    ['Remove action', page.getByRole('button', { name: `Remove ${filename}`, exact: true })],
+  ] as const;
+  const controlMeasurements = [];
+  for (const [label, locator] of controls) {
+    controlMeasurements.push(await measureControl(label, locator));
+  }
+
+  const shell = await page.evaluate((longFilename) => {
+    const rect = (element: Element | null) => {
+      if (!element) return null;
+      const bounds = element.getBoundingClientRect();
+      return {
+        left: bounds.left,
+        right: bounds.right,
+        top: bounds.top,
+        bottom: bounds.bottom,
+        width: bounds.width,
+        height: bounds.height,
+      };
+    };
+    const main = document.querySelector('main');
+    const sidebar = document.querySelector('aside');
+    const header = document.querySelector('header');
+    const filenameButton = Array.from(main?.querySelectorAll('button') ?? []).find(
+      (button) => button.getAttribute('aria-label') === `Preview ${longFilename}`
+    );
+    const filenameColumn = filenameButton?.parentElement ?? null;
+    const clippedDescendants: Array<{
+      label: string;
+      bounds: ReturnType<typeof rect>;
+      ancestors: string[];
+    }> = [];
+
+    for (const control of Array.from(
+      main?.querySelectorAll(
+        'a, button, input, textarea, [contenteditable="true"], [role="button"]'
+      ) ?? []
+    )) {
+      const style = getComputedStyle(control);
+      const controlRect = control.getBoundingClientRect();
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        controlRect.width === 0 ||
+        controlRect.height === 0
+      )
+        continue;
+      const ancestors: string[] = [];
+      for (let ancestor = control.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        const overflowX = getComputedStyle(ancestor).overflowX;
+        if (overflowX !== 'hidden' && overflowX !== 'clip') continue;
+        const ancestorRect = ancestor.getBoundingClientRect();
+        if (
+          controlRect.left < ancestorRect.left - 0.5 ||
+          controlRect.right > ancestorRect.right + 0.5
+        ) {
+          ancestors.push(
+            `${ancestor.tagName.toLowerCase()}${ancestor.id ? `#${ancestor.id}` : ''}`
+          );
+        }
+      }
+      if (ancestors.length > 0) {
+        clippedDescendants.push({
+          label:
+            control.getAttribute('aria-label') ??
+            control.getAttribute('title') ??
+            control.textContent?.trim().replace(/\s+/g, ' ').slice(0, 100) ??
+            control.tagName.toLowerCase(),
+          bounds: rect(control),
+          ancestors,
+        });
+      }
+    }
+
+    return {
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        visualViewportWidth: window.visualViewport?.width ?? null,
+        visualViewportHeight: window.visualViewport?.height ?? null,
+        devicePixelRatio: window.devicePixelRatio,
+      },
+      rootFontSize: getComputedStyle(document.documentElement).fontSize,
+      document: {
+        clientWidth: document.documentElement.clientWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        bodyScrollWidth: document.body.scrollWidth,
+      },
+      main: main
+        ? {
+            clientWidth: main.clientWidth,
+            scrollWidth: main.scrollWidth,
+            bounds: rect(main),
+          }
+        : null,
+      sidebar: rect(sidebar),
+      header: rect(header),
+      filenameColumn: filenameColumn
+        ? {
+            clientWidth: filenameColumn.clientWidth,
+            scrollWidth: filenameColumn.scrollWidth,
+            bounds: rect(filenameColumn),
+            accessibleName: filenameButton?.getAttribute('aria-label') ?? '',
+          }
+        : null,
+      clippedDescendants,
+    };
+  }, filename);
+
+  return { requestedViewportWidth: width, ...shell, controls: controlMeasurements };
+}
+
+async function attachSanitizedScreenshot(
+  page: Page,
+  testInfo: TestInfo,
+  ownerEmail: string,
+  name: string
+) {
+  await testInfo.attach(name, {
+    body: await page.screenshot({ mask: [page.getByText(ownerEmail, { exact: true })] }),
+    contentType: 'image/png',
+  });
+}
+
+test.describe('Issue 100 responsive geometry', () => {
+  test.describe('390x844 touch-emulated Notes editor', () => {
+    test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+    test(
+      'keeps the 390px Notes editor and attachment actions usable',
+      { tag: ['@AC-100.2'] },
+      async ({ api, owner, page }, testInfo) => {
+        const note = await openNoteWithLongAttachment(api, page);
+        const initialViewport = await page.evaluate(() => ({
+          width: window.innerWidth,
+          height: window.innerHeight,
+        }));
+
+        await page
+          .getByRole('textbox', { name: 'Note title', exact: true })
+          .scrollIntoViewIfNeeded();
+        await attachSanitizedScreenshot(
+          page,
+          testInfo,
+          owner.email,
+          'issue-100-baseline-note-editor-390x844'
+        );
+        await page
+          .getByRole('button', { name: `Preview ${note.filename}`, exact: true })
+          .scrollIntoViewIfNeeded();
+        await attachSanitizedScreenshot(
+          page,
+          testInfo,
+          owner.email,
+          'issue-100-baseline-note-files-390x844'
+        );
+
+        const geometry = await measureResponsiveGeometry(page, 390, note.filename);
+        const evidence = {
+          noteId: note.noteId,
+          filename: note.filename,
+          pickerOpened: note.pickerOpened,
+          retryControlsApplicable: false,
+          initialViewport,
+          sample: geometry,
+        };
+        await testInfo.attach('issue-100-baseline-mobile-geometry.json', {
+          body: JSON.stringify(evidence, null, 2),
+          contentType: 'application/json',
+        });
+
+        expect(initialViewport).toEqual({ width: 390, height: 844 });
+        expect(note.pickerOpened, 'the visible Attach files picker should open').toBe(true);
+        expect(geometry.document.scrollWidth).toBeLessThanOrEqual(390);
+        expect(geometry.main?.scrollWidth).toBeLessThanOrEqual(geometry.main?.clientWidth ?? 0);
+        expect(geometry.filenameColumn?.bounds?.width ?? 0).toBeGreaterThan(0);
+        expect(geometry.filenameColumn?.accessibleName).toBe(`Preview ${note.filename}`);
+        expect(geometry.clippedDescendants).toEqual([]);
+
+        const mainBounds = geometry.main?.bounds;
+        expect(mainBounds).not.toBeNull();
+        for (const control of geometry.controls) {
+          expect(control.present, `${control.label} is present`).toBe(true);
+          expect(control.visible, `${control.label} is visible`).toBe(true);
+          expect(control.enabled, `${control.label} is enabled`).toBe(true);
+          expect(control.focused, `${control.label} is keyboard focusable`).toBe(true);
+          expect(control.withinViewport, `${control.label} fits within the viewport`).toBe(true);
+          expect(control.withinMain, `${control.label} fits within main`).toBe(true);
+          expect(control.clippingAncestors, `${control.label} is not clipped`).toEqual([]);
+          expect(control.bounds?.left).toBeGreaterThanOrEqual(mainBounds?.left ?? 0);
+          expect(control.bounds?.right).toBeLessThanOrEqual(mainBounds?.right ?? 0);
+        }
+      }
+    );
+  });
+
+  test('records desktop and tablet baseline geometry at 768, 1024, and 1440px', async ({
+    api,
+    page,
+  }, testInfo) => {
+    const note = await openNoteWithLongAttachment(api, page);
+    const samples = [];
+    for (const width of [768, 1024, 1440]) {
+      samples.push(await measureResponsiveGeometry(page, width, note.filename, 900));
+    }
+    for (const sample of samples) {
+      expect(
+        sample.document.scrollWidth,
+        `${sample.requestedViewportWidth}px document fits the viewport`
+      ).toBeLessThanOrEqual(sample.viewport.width);
+      expect(
+        sample.main?.scrollWidth,
+        `${sample.requestedViewportWidth}px main content fits its scroll host`
+      ).toBeLessThanOrEqual(sample.main?.clientWidth ?? 0);
+      expect(
+        sample.filenameColumn?.clientWidth ?? 0,
+        `${sample.requestedViewportWidth}px filename column has usable width`
+      ).toBeGreaterThan(0);
+      expect(
+        sample.clippedDescendants,
+        `${sample.requestedViewportWidth}px has no clipped visible controls`
+      ).toEqual([]);
+
+      for (const control of sample.controls) {
+        expect(
+          control.present,
+          `${sample.requestedViewportWidth}px ${control.label} is present`
+        ).toBe(true);
+        expect(
+          control.visible,
+          `${sample.requestedViewportWidth}px ${control.label} is visible`
+        ).toBe(true);
+        expect(
+          control.enabled,
+          `${sample.requestedViewportWidth}px ${control.label} is enabled`
+        ).toBe(true);
+        expect(
+          control.focused,
+          `${sample.requestedViewportWidth}px ${control.label} is focusable`
+        ).toBe(true);
+        expect(
+          control.withinViewport,
+          `${sample.requestedViewportWidth}px ${control.label} fits the viewport`
+        ).toBe(true);
+        expect(
+          control.withinMain,
+          `${sample.requestedViewportWidth}px ${control.label} fits main`
+        ).toBe(true);
+        expect(
+          control.clippingAncestors,
+          `${sample.requestedViewportWidth}px ${control.label} is not clipped`
+        ).toEqual([]);
+      }
+    }
+    await testInfo.attach('issue-100-baseline-desktop-tablet-geometry.json', {
+      body: JSON.stringify(
+        {
+          filename: note.filename,
+          pickerOpened: note.pickerOpened,
+          samples,
+        },
+        null,
+        2
+      ),
+      contentType: 'application/json',
+    });
+  });
+});
 
 test(
   'attaches two selected files and reloads them in attachedAt order',

@@ -1,0 +1,37 @@
+issue: 100
+title: 'Responsive authenticated shell and integrated 390×844 mobile Notes journeys'
+snapshotAt: 2026-12-19
+criteria:
+  - id: AC-100.1
+    text: 'Actual baseline and after responsive measurements and evidence are recorded.'
+    level: any
+  - id: AC-100.2
+    text: 'At 390×844, the Notes editor and Files remain usable with no document overflow, a positive long-filename width, and reachable named actions.'
+    level: any
+  - id: AC-100.3
+    text: 'A first-file Note create, original download, versioned detach, and persisted counts work end to end.'
+    level: e2e
+  - id: AC-100.4
+    text: 'File failures and uncertain outcomes remain actionable with retry, dismissal, keyboard access, and focus recovery.'
+    level: any
+  - id: AC-100.5
+    text: 'Responsive navigation preserves routes, history, deep links, authentication, logout, and Task and Note guards.'
+    level: e2e
+  - id: AC-100.6
+    text: 'Shell modes, owner preferences, responsive boundaries, accessibility, themes, and resize state behave correctly.'
+    level: any
+  - id: AC-100.7
+    text: 'The integrated real regression and complete local and hosted quality verification pass on the final revision.'
+    level: e2e
+  - id: AC-100.8
+    text: 'At 390×844, first inline-image creation, rendering, thumbnails, cancellation, and confirmed removal work end to end.'
+    level: e2e
+  - id: AC-100.9
+    text: 'At 390×844, inline-image progress, failure, retry, uncertainty, and mobile interaction remain usable.'
+    level: any
+  - id: AC-100.10
+    text: 'At 390×844, integrated Notes previews, original downloads, close, and focus return work for previewable, fallback, and download-only formats.'
+    level: e2e
+  - id: AC-100.11
+    text: 'At 390×844, preview loading, failure, retry, focus, and controls remain usable.'
+    level: any
