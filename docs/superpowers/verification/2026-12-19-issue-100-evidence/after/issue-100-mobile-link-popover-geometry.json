@@ -1,0 +1,48 @@
+{
+  "scrolled": {
+    "before": 0,
+    "after": 1465,
+    "clientHeight": 787,
+    "scrollHeight": 2252,
+    "documentScrollTop": 0
+  },
+  "stickyGeometry": {
+    "main": {
+      "left": 0,
+      "right": 390,
+      "top": 57,
+      "bottom": 844
+    },
+    "back": {
+      "left": 20,
+      "right": 133.34375,
+      "top": 65,
+      "bottom": 101
+    },
+    "status": {
+      "left": 171.828125,
+      "right": 370,
+      "top": 67,
+      "bottom": 99
+    }
+  },
+  "popoverGeometry": {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "dialog": {
+      "left": 21,
+      "right": 341,
+      "top": 431.703125,
+      "bottom": 553.703125
+    },
+    "main": {
+      "left": 0,
+      "right": 390,
+      "top": 57,
+      "bottom": 844
+    },
+    "clippingAncestors": []
+  }
+}

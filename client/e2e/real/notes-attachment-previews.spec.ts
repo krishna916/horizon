@@ -92,7 +92,18 @@ async function expectVerifiedFileResponse(
 async function expectMobilePreviewControlsWithinBounds(
   dialog: Locator,
   viewport: { readonly width: number; readonly height: number }
-): Promise<void> {
+): Promise<{
+  viewport: { width: number; height: number };
+  colorScheme: 'dark' | 'light';
+  dialog: { left: number; top: number; right: number; bottom: number };
+  controls: Array<{
+    name: string;
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  }>;
+}> {
   const dialogBounds = await dialog.boundingBox();
   if (!dialogBounds) throw new Error('The attachment preview dialog has no visible bounds.');
   expect(dialogBounds.x).toBeGreaterThanOrEqual(0);
@@ -100,6 +111,13 @@ async function expectMobilePreviewControlsWithinBounds(
   expect(dialogBounds.x + dialogBounds.width).toBeLessThanOrEqual(viewport.width + 1);
   expect(dialogBounds.y + dialogBounds.height).toBeLessThanOrEqual(viewport.height + 1);
 
+  const controls: Array<{
+    name: string;
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  }> = [];
   for (const name of ['Close', 'Download original']) {
     const control = dialog.getByRole('button', { name, exact: true });
     await expect(control).toBeVisible();
@@ -109,7 +127,28 @@ async function expectMobilePreviewControlsWithinBounds(
     expect(bounds.y).toBeGreaterThanOrEqual(dialogBounds.y - 1);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(dialogBounds.x + dialogBounds.width + 1);
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(dialogBounds.y + dialogBounds.height + 1);
+    controls.push({
+      name,
+      left: bounds.x,
+      top: bounds.y,
+      right: bounds.x + bounds.width,
+      bottom: bounds.y + bounds.height,
+    });
   }
+
+  return {
+    viewport,
+    colorScheme: await dialog.evaluate(() =>
+      window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    ),
+    dialog: {
+      left: dialogBounds.x,
+      top: dialogBounds.y,
+      right: dialogBounds.x + dialogBounds.width,
+      bottom: dialogBounds.y + dialogBounds.height,
+    },
+    controls,
+  };
 }
 
 async function expectMobileDocumentFits(page: Page, viewportWidth: number): Promise<void> {
@@ -471,7 +510,10 @@ test(
       const response = await responsePromise;
       const dialog = page.getByRole('dialog', { name: fixture.name, exact: true });
       await expect(dialog).toBeVisible();
-      await expectMobilePreviewControlsWithinBounds(dialog, mobileViewport);
+      const mobileDialogGeometry = await expectMobilePreviewControlsWithinBounds(
+        dialog,
+        mobileViewport
+      );
       await expectMobileDocumentFits(page, mobileViewport.width);
 
       if (item.kind === 'image') {
@@ -535,6 +577,37 @@ test(
       }
 
       const mainScrollAtOpen = await main.evaluate((element) => element.scrollTop);
+      const scrollGeometry = await page.evaluate(() => {
+        const mainElement = document.querySelector('main');
+        return {
+          document: {
+            clientWidth: document.documentElement.clientWidth,
+            scrollWidth: document.documentElement.scrollWidth,
+            scrollTop: document.scrollingElement?.scrollTop ?? 0,
+          },
+          main: mainElement
+            ? {
+                clientWidth: mainElement.clientWidth,
+                scrollWidth: mainElement.scrollWidth,
+                clientHeight: mainElement.clientHeight,
+                scrollHeight: mainElement.scrollHeight,
+                scrollTop: mainElement.scrollTop,
+              }
+            : null,
+        };
+      });
+      await testInfo.attach(`issue-100-after-mobile-preview-${item.kind}.json`, {
+        body: JSON.stringify(
+          { filename: fixture.name, ...mobileDialogGeometry, scrollGeometry },
+          null,
+          2
+        ),
+        contentType: 'application/json',
+      });
+      await testInfo.attach(`issue-100-after-mobile-preview-${item.kind}.png`, {
+        body: await dialog.screenshot(),
+        contentType: 'image/png',
+      });
       await expectUiOriginalDownload(
         page,
         dialog.getByRole('button', { name: 'Download original', exact: true }),
@@ -589,7 +662,7 @@ test(
   {
     tag: ['@AC-80.2', '@AC-80.6', '@AC-80.8', '@AC-80.12', '@AC-80.13', '@AC-100.10'],
   },
-  async ({ api, baseURL, page }) => {
+  async ({ api, baseURL, page }, testInfo) => {
     test.setTimeout(240_000);
     if (!baseURL) throw new Error('The real e2e baseURL is required for attachment download proof');
     const appOrigin = new URL(baseURL).origin;
@@ -735,7 +808,9 @@ test(
       pathFor(created.id, officeEntry.fileId, 'download'),
     ];
     const mobileViewport = { width: 390, height: 844 };
+    await page.emulateMedia({ colorScheme: 'light' });
     await page.setViewportSize(mobileViewport);
+    await expect(page.locator('html')).toHaveClass(/\blight\b/);
     const editor = page.locator('.tiptap[contenteditable="true"]');
     await expect(editor).toBeVisible();
     const editorTextBeforeMobileActions = await editor.innerText();
@@ -763,7 +838,10 @@ test(
       await expect(
         dialog.getByRole('heading', { name: 'Download to open', exact: true })
       ).toBeVisible();
-      await expectMobilePreviewControlsWithinBounds(dialog, mobileViewport);
+      const mobileDialogGeometry = await expectMobilePreviewControlsWithinBounds(
+        dialog,
+        mobileViewport
+      );
       await expectMobileDocumentFits(page, mobileViewport.width);
       expect(
         requests.filter((request) => request.method === 'GET' && request.pathname === previewPath)
@@ -773,6 +851,37 @@ test(
           '[data-markdown-preview], iframe[title="Mermaid diagram preview"], embed, img'
         )
       ).toHaveCount(0);
+      const scrollGeometry = await page.evaluate(() => {
+        const mainElement = document.querySelector('main');
+        return {
+          document: {
+            clientWidth: document.documentElement.clientWidth,
+            scrollWidth: document.documentElement.scrollWidth,
+            scrollTop: document.scrollingElement?.scrollTop ?? 0,
+          },
+          main: mainElement
+            ? {
+                clientWidth: mainElement.clientWidth,
+                scrollWidth: mainElement.scrollWidth,
+                clientHeight: mainElement.clientHeight,
+                scrollHeight: mainElement.scrollHeight,
+                scrollTop: mainElement.scrollTop,
+              }
+            : null,
+        };
+      });
+      await testInfo.attach(`issue-100-after-mobile-download-to-open-${fixture.name}.json`, {
+        body: JSON.stringify(
+          { filename: fixture.name, ...mobileDialogGeometry, scrollGeometry },
+          null,
+          2
+        ),
+        contentType: 'application/json',
+      });
+      await testInfo.attach(`issue-100-after-mobile-download-to-open-${fixture.name}.png`, {
+        body: await dialog.screenshot(),
+        contentType: 'image/png',
+      });
 
       const downloadPath = pathFor(created.id, entry.fileId, 'download');
       await expectUiOriginalDownload(

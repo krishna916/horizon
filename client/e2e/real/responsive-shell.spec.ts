@@ -46,6 +46,7 @@ async function shellGeometry(page: Page) {
     const shellRect = shell.getBoundingClientRect();
     const mainRect = main.getBoundingClientRect();
     const sidebarRect = sidebar?.getBoundingClientRect();
+    const rootFontSize = getComputedStyle(document.documentElement).fontSize;
     const clippedControlCount = Array.from(
       document.querySelectorAll<HTMLElement>('header button, header input, aside button, aside a')
     ).filter((control) => {
@@ -61,6 +62,9 @@ async function shellGeometry(page: Page) {
     }).length;
     return {
       viewportWidth: window.innerWidth,
+      rootFontSize,
+      remPx: Number.parseFloat(rootFontSize),
+      colorScheme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
       documentScrollWidth: document.documentElement.scrollWidth,
       shellLeft: shellRect.left,
       shellRight: shellRect.right,
@@ -90,13 +94,15 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
     'measures every shell band and preserves independent desktop and tablet preferences',
     { tag: ['@AC-100.1', '@AC-100.2', '@AC-100.6'] },
     async ({ owner, page }, testInfo) => {
-      void owner;
+      await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
       await page.goto('/today');
       await expect(
         page.getByRole('banner').getByRole('heading', { name: 'Today', level: 2 })
       ).toBeVisible();
+      await expect(page.locator('html')).toHaveClass(/\blight\b/);
 
-      const samples: Array<Record<string, number | null | boolean>> = [];
+      const samples: Array<Record<string, number | string | null | boolean>> = [];
+      const drawerBounds: Array<Record<string, number | string>> = [];
       const matrix = [
         { width: 390, sidebarWidth: 0 },
         { width: 767, sidebarWidth: 0 },
@@ -169,10 +175,23 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
       await openDrawer(page);
       const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
-      const drawerBounds = await drawer.boundingBox();
-      expect(drawerBounds).not.toBeNull();
-      expect(drawerBounds?.width).toBe(280);
-      expect(drawerBounds?.x).toBe(0);
+      const desktopDrawerBox = await drawer.boundingBox();
+      expect(desktopDrawerBox).not.toBeNull();
+      expect(desktopDrawerBox?.width).toBe(280);
+      expect(desktopDrawerBox?.x).toBe(0);
+      expect((desktopDrawerBox?.x ?? 0) + (desktopDrawerBox?.width ?? 0)).toBe(280);
+      drawerBounds.push({
+        viewportWidth: 1280,
+        left: desktopDrawerBox?.x ?? 0,
+        right: (desktopDrawerBox?.x ?? 0) + (desktopDrawerBox?.width ?? 0),
+        top: desktopDrawerBox?.y ?? 0,
+        bottom: (desktopDrawerBox?.y ?? 0) + (desktopDrawerBox?.height ?? 0),
+        width: desktopDrawerBox?.width ?? 0,
+      });
+      await testInfo.attach('responsive-shell-desktop-drawer.png', {
+        body: await page.screenshot({ mask: [page.getByText(owner.email, { exact: true })] }),
+        contentType: 'image/png',
+      });
       await page.keyboard.press('Escape');
       await expect(drawer).toHaveCount(0);
       expect(await page.evaluate(() => window.history.length)).toBe(historyLength);
@@ -202,6 +221,24 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
       await openDrawer(page);
+      const mobileDrawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
+      const mobileDrawerBox = await mobileDrawer.boundingBox();
+      expect(mobileDrawerBox).not.toBeNull();
+      expect(mobileDrawerBox?.x).toBe(0);
+      expect(mobileDrawerBox?.width).toBe(280);
+      expect((mobileDrawerBox?.x ?? 0) + (mobileDrawerBox?.width ?? 0)).toBe(280);
+      drawerBounds.push({
+        viewportWidth: 390,
+        left: mobileDrawerBox?.x ?? 0,
+        right: (mobileDrawerBox?.x ?? 0) + (mobileDrawerBox?.width ?? 0),
+        top: mobileDrawerBox?.y ?? 0,
+        bottom: (mobileDrawerBox?.y ?? 0) + (mobileDrawerBox?.height ?? 0),
+        width: mobileDrawerBox?.width ?? 0,
+      });
+      await testInfo.attach('responsive-shell-mobile-drawer.png', {
+        body: await page.screenshot({ mask: [page.getByText(owner.email, { exact: true })] }),
+        contentType: 'image/png',
+      });
       await page.setViewportSize({ width: 1024, height: 844 });
       await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(0);
       await expect(page.locator('aside[aria-label="Primary navigation"]')).toHaveCount(0);
@@ -218,17 +255,17 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       );
 
       await testInfo.attach('responsive-shell-geometry.json', {
-        body: Buffer.from(JSON.stringify(samples, null, 2)),
+        body: Buffer.from(JSON.stringify({ samples, drawerBounds }, null, 2)),
         contentType: 'application/json',
       });
       await page.setViewportSize({ width: 390, height: 844 });
       await testInfo.attach('responsive-shell-mobile.png', {
-        body: await page.screenshot(),
+        body: await page.screenshot({ mask: [page.getByText(owner.email, { exact: true })] }),
         contentType: 'image/png',
       });
       await page.setViewportSize({ width: 1440, height: 844 });
       await testInfo.attach('responsive-shell-desktop.png', {
-        body: await page.screenshot(),
+        body: await page.screenshot({ mask: [page.getByText(owner.email, { exact: true })] }),
         contentType: 'image/png',
       });
     }
@@ -241,9 +278,11 @@ test.describe('AC-100 mobile shell drawer', () => {
   test(
     'supports touch and keyboard navigation, short-height scrolling, focus and transient dismissal',
     { tag: ['@AC-100.6'] },
-    async ({ owner, page }) => {
+    async ({ owner, page }, testInfo) => {
       void owner;
+      await page.emulateMedia({ colorScheme: 'light' });
       await page.goto('/today');
+      await expect(page.locator('html')).toHaveClass(/\blight\b/);
       const trigger = page.getByRole('button', { name: 'Open navigation', exact: true });
       await expect(trigger).toBeVisible();
       await trigger.focus();
@@ -251,6 +290,72 @@ test.describe('AC-100 mobile shell drawer', () => {
 
       let drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
       await expect(drawer).toBeVisible();
+      const touchDrawerBox = await drawer.boundingBox();
+      expect(touchDrawerBox).not.toBeNull();
+      expect(touchDrawerBox?.x).toBe(0);
+      expect(touchDrawerBox?.width).toBe(280);
+      expect((touchDrawerBox?.x ?? 0) + (touchDrawerBox?.width ?? 0)).toBe(280);
+      const shellMetrics = await page.evaluate(() => {
+        const main = document.querySelector('main');
+        const sidebar = document.querySelector('aside[aria-label="Primary navigation"]');
+        const rootFontSize = getComputedStyle(document.documentElement).fontSize;
+        const rect = (element: Element | null) => {
+          if (!element) return null;
+          const bounds = element.getBoundingClientRect();
+          return {
+            left: bounds.left,
+            right: bounds.right,
+            top: bounds.top,
+            bottom: bounds.bottom,
+            width: bounds.width,
+            height: bounds.height,
+          };
+        };
+        return {
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          colorScheme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+          rootFontSize,
+          remPx: Number.parseFloat(rootFontSize),
+          document: {
+            clientWidth: document.documentElement.clientWidth,
+            scrollWidth: document.documentElement.scrollWidth,
+            scrollTop: document.scrollingElement?.scrollTop ?? 0,
+          },
+          main: main
+            ? {
+                clientWidth: main.clientWidth,
+                scrollWidth: main.scrollWidth,
+                clientHeight: main.clientHeight,
+                scrollHeight: main.scrollHeight,
+                scrollTop: main.scrollTop,
+                bounds: rect(main),
+              }
+            : null,
+          sidebar: rect(sidebar),
+        };
+      });
+      await testInfo.attach('responsive-shell-mobile-touch-drawer.json', {
+        body: JSON.stringify(
+          {
+            ...shellMetrics,
+            drawer: {
+              left: touchDrawerBox?.x ?? 0,
+              right: (touchDrawerBox?.x ?? 0) + (touchDrawerBox?.width ?? 0),
+              top: touchDrawerBox?.y ?? 0,
+              bottom: (touchDrawerBox?.y ?? 0) + (touchDrawerBox?.height ?? 0),
+              width: touchDrawerBox?.width ?? 0,
+              height: touchDrawerBox?.height ?? 0,
+            },
+          },
+          null,
+          2
+        ),
+        contentType: 'application/json',
+      });
+      await testInfo.attach('responsive-shell-mobile-touch-drawer.png', {
+        body: await page.screenshot({ mask: [page.getByText(owner.email, { exact: true })] }),
+        contentType: 'image/png',
+      });
       const keyboardOpenHistory = await page.evaluate(() => window.history.length);
       await expect(drawer.getByRole('link', { name: 'Today', exact: true })).toHaveAttribute(
         'aria-current',

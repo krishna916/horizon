@@ -1,0 +1,44 @@
+{
+  "filename": "diagram.mmd",
+  "viewport": {
+    "width": 390,
+    "height": 844
+  },
+  "colorScheme": "light",
+  "dialog": {
+    "left": 7.796875,
+    "top": 176.203125,
+    "right": 382.1875,
+    "bottom": 667.796875
+  },
+  "controls": [
+    {
+      "name": "Close",
+      "left": 282.28125,
+      "top": 193.203125,
+      "right": 365.1875,
+      "bottom": 225.203125
+    },
+    {
+      "name": "Download original",
+      "left": 24.796875,
+      "top": 622.796875,
+      "right": 365.1875,
+      "bottom": 654.796875
+    }
+  ],
+  "scrollGeometry": {
+    "document": {
+      "clientWidth": 390,
+      "scrollWidth": 390,
+      "scrollTop": 0
+    },
+    "main": {
+      "clientWidth": 390,
+      "scrollWidth": 390,
+      "clientHeight": 787,
+      "scrollHeight": 8777,
+      "scrollTop": 7810
+    }
+  }
+}

@@ -1,0 +1,684 @@
+{
+  "filename": "issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt",
+  "pickerOpened": true,
+  "samples": [
+    {
+      "requestedViewportWidth": 768,
+      "viewport": {
+        "width": 768,
+        "height": 900,
+        "visualViewportWidth": 768,
+        "visualViewportHeight": 900,
+        "devicePixelRatio": 1
+      },
+      "colorScheme": "light",
+      "rootFontSize": "16px",
+      "remPx": 16,
+      "document": {
+        "clientWidth": 768,
+        "scrollWidth": 768,
+        "bodyScrollWidth": 768,
+        "scrollTop": 0
+      },
+      "main": {
+        "clientWidth": 704,
+        "scrollWidth": 704,
+        "clientHeight": 836,
+        "scrollHeight": 843,
+        "scrollTop": 7,
+        "bounds": {
+          "left": 64,
+          "right": 768,
+          "top": 64,
+          "bottom": 900,
+          "width": 704,
+          "height": 836
+        }
+      },
+      "sidebar": {
+        "left": 0,
+        "right": 64,
+        "top": 0,
+        "bottom": 900,
+        "width": 64,
+        "height": 900
+      },
+      "header": {
+        "left": 64,
+        "right": 768,
+        "top": 0,
+        "bottom": 64,
+        "width": 704,
+        "height": 64
+      },
+      "filenameColumn": {
+        "clientWidth": 512,
+        "scrollWidth": 512,
+        "bounds": {
+          "left": 144,
+          "right": 656,
+          "top": 691.203125,
+          "bottom": 752.203125,
+          "width": 512,
+          "height": 61
+        },
+        "accessibleName": "Preview issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+      },
+      "clippedDescendants": [],
+      "controls": [
+        {
+          "label": "Note title",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 96,
+            "right": 736,
+            "top": 178,
+            "bottom": 223,
+            "width": 640,
+            "height": 45
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Note title"
+        },
+        {
+          "label": "Note editor",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 96,
+            "right": 736,
+            "top": 414.203125,
+            "bottom": 558.203125,
+            "width": 640,
+            "height": 144
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Note content editor"
+        },
+        {
+          "label": "Back to Notes",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 96,
+            "right": 209.34375,
+            "top": 101,
+            "bottom": 137,
+            "width": 113.34375,
+            "height": 36
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Back to Notes"
+        },
+        {
+          "label": "Bold toolbar command",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 101,
+            "right": 129,
+            "top": 373.203125,
+            "bottom": 401.203125,
+            "width": 28,
+            "height": 28
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Bold"
+        },
+        {
+          "label": "Attach files picker",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 611.828125,
+            "right": 736,
+            "top": 615.203125,
+            "bottom": 647.203125,
+            "width": 124.171875,
+            "height": 32
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Attach files"
+        },
+        {
+          "label": "Filename action",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 144,
+            "right": 656,
+            "top": 692.203125,
+            "bottom": 734.203125,
+            "width": 512,
+            "height": 42
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Preview issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+        },
+        {
+          "label": "Download action",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 668,
+            "right": 696,
+            "top": 707.703125,
+            "bottom": 735.703125,
+            "width": 28,
+            "height": 28
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Download issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+        },
+        {
+          "label": "Remove action",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 708,
+            "right": 736,
+            "top": 707.703125,
+            "bottom": 735.703125,
+            "width": 28,
+            "height": 28
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Remove issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+        }
+      ]
+    },
+    {
+      "requestedViewportWidth": 1024,
+      "viewport": {
+        "width": 1024,
+        "height": 900,
+        "visualViewportWidth": 1024,
+        "visualViewportHeight": 900,
+        "devicePixelRatio": 1
+      },
+      "colorScheme": "light",
+      "rootFontSize": "16px",
+      "remPx": 16,
+      "document": {
+        "clientWidth": 1024,
+        "scrollWidth": 1024,
+        "bodyScrollWidth": 1024,
+        "scrollTop": 0
+      },
+      "main": {
+        "clientWidth": 960,
+        "scrollWidth": 960,
+        "clientHeight": 836,
+        "scrollHeight": 836,
+        "scrollTop": 0,
+        "bounds": {
+          "left": 64,
+          "right": 1024,
+          "top": 64,
+          "bottom": 900,
+          "width": 960,
+          "height": 836
+        }
+      },
+      "sidebar": {
+        "left": 0,
+        "right": 64,
+        "top": 0,
+        "bottom": 900,
+        "width": 64,
+        "height": 900
+      },
+      "header": {
+        "left": 64,
+        "right": 1024,
+        "top": 0,
+        "bottom": 64,
+        "width": 960,
+        "height": 64
+      },
+      "filenameColumn": {
+        "clientWidth": 616,
+        "scrollWidth": 616,
+        "bounds": {
+          "left": 220,
+          "right": 836,
+          "top": 698.203125,
+          "bottom": 739.40625,
+          "width": 616,
+          "height": 41.203125
+        },
+        "accessibleName": "Preview issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+      },
+      "clippedDescendants": [],
+      "controls": [
+        {
+          "label": "Note title",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 176,
+            "right": 912,
+            "top": 185,
+            "bottom": 230,
+            "width": 736,
+            "height": 45
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Note title"
+        },
+        {
+          "label": "Note editor",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 176,
+            "right": 912,
+            "top": 421.203125,
+            "bottom": 565.203125,
+            "width": 736,
+            "height": 144
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Note content editor"
+        },
+        {
+          "label": "Back to Notes",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 172,
+            "right": 285.34375,
+            "top": 108,
+            "bottom": 144,
+            "width": 113.34375,
+            "height": 36
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Back to Notes"
+        },
+        {
+          "label": "Bold toolbar command",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 181,
+            "right": 209,
+            "top": 380.203125,
+            "bottom": 408.203125,
+            "width": 28,
+            "height": 28
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Bold"
+        },
+        {
+          "label": "Attach files picker",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 791.828125,
+            "right": 916,
+            "top": 622.203125,
+            "bottom": 654.203125,
+            "width": 124.171875,
+            "height": 32
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Attach files"
+        },
+        {
+          "label": "Filename action",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 220,
+            "right": 749.140625,
+            "top": 699.203125,
+            "bottom": 721.203125,
+            "width": 529.140625,
+            "height": 22
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Preview issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+        },
+        {
+          "label": "Download action",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 848,
+            "right": 876,
+            "top": 704.796875,
+            "bottom": 732.796875,
+            "width": 28,
+            "height": 28
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Download issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+        },
+        {
+          "label": "Remove action",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 888,
+            "right": 916,
+            "top": 704.796875,
+            "bottom": 732.796875,
+            "width": 28,
+            "height": 28
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Remove issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+        }
+      ]
+    },
+    {
+      "requestedViewportWidth": 1440,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "visualViewportWidth": 1440,
+        "visualViewportHeight": 900,
+        "devicePixelRatio": 1
+      },
+      "colorScheme": "light",
+      "rootFontSize": "18px",
+      "remPx": 18,
+      "document": {
+        "clientWidth": 1440,
+        "scrollWidth": 1440,
+        "bodyScrollWidth": 1440,
+        "scrollTop": 0
+      },
+      "main": {
+        "clientWidth": 1184,
+        "scrollWidth": 1184,
+        "clientHeight": 828,
+        "scrollHeight": 926,
+        "scrollTop": 0,
+        "bounds": {
+          "left": 256,
+          "right": 1440,
+          "top": 72,
+          "bottom": 900,
+          "width": 1184,
+          "height": 828
+        }
+      },
+      "sidebar": {
+        "left": 0,
+        "right": 256,
+        "top": 0,
+        "bottom": 900,
+        "width": 256,
+        "height": 900
+      },
+      "header": {
+        "left": 256,
+        "right": 1440,
+        "top": 0,
+        "bottom": 72,
+        "width": 1184,
+        "height": 72
+      },
+      "filenameColumn": {
+        "clientWidth": 592,
+        "scrollWidth": 592,
+        "bounds": {
+          "left": 534,
+          "right": 1126,
+          "top": 785.03125,
+          "bottom": 831.765625,
+          "width": 592,
+          "height": 46.734375
+        },
+        "accessibleName": "Preview issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+      },
+      "clippedDescendants": [],
+      "controls": [
+        {
+          "label": "Note title",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 480,
+            "right": 1216,
+            "top": 208,
+            "bottom": 258.625,
+            "width": 736,
+            "height": 50.625
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Note title"
+        },
+        {
+          "label": "Note editor",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 480,
+            "right": 1216,
+            "top": 473.21875,
+            "bottom": 635.21875,
+            "width": 736,
+            "height": 162
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Note content editor"
+        },
+        {
+          "label": "Back to Notes",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 480,
+            "right": 606.34375,
+            "top": 121.5,
+            "bottom": 162,
+            "width": 126.34375,
+            "height": 40.5
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Back to Notes"
+        },
+        {
+          "label": "Bold toolbar command",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 485.5,
+            "right": 517,
+            "top": 427.21875,
+            "bottom": 458.71875,
+            "width": 31.5,
+            "height": 31.5
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Bold"
+        },
+        {
+          "label": "Attach files picker",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 1082.578125,
+            "right": 1216,
+            "top": 699.375,
+            "bottom": 735.375,
+            "width": 133.421875,
+            "height": 36
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Attach files"
+        },
+        {
+          "label": "Filename action",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 534,
+            "right": 1111.140625,
+            "top": 787.03125,
+            "bottom": 811.53125,
+            "width": 577.140625,
+            "height": 24.5
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Preview issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+        },
+        {
+          "label": "Download action",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 1139.5,
+            "right": 1171,
+            "top": 792.640625,
+            "bottom": 824.140625,
+            "width": 31.5,
+            "height": 31.5
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Download issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+        },
+        {
+          "label": "Remove action",
+          "present": true,
+          "visible": true,
+          "enabled": true,
+          "focused": true,
+          "focusError": null,
+          "bounds": {
+            "left": 1184.5,
+            "right": 1216,
+            "top": 792.640625,
+            "bottom": 824.140625,
+            "width": 31.5,
+            "height": 31.5
+          },
+          "withinMain": true,
+          "withinViewport": true,
+          "clippingAncestors": [],
+          "accessibleName": "Remove issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt"
+        }
+      ]
+    }
+  ]
+}

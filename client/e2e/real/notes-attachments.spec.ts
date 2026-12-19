@@ -199,6 +199,7 @@ async function measureResponsiveGeometry(
     const main = document.querySelector('main');
     const sidebar = document.querySelector('aside');
     const header = document.querySelector('header');
+    const rootFontSize = getComputedStyle(document.documentElement).fontSize;
     const filenameButton = Array.from(main?.querySelectorAll('button') ?? []).find(
       (button) => button.getAttribute('aria-label') === `Preview ${longFilename}`
     );
@@ -258,16 +259,22 @@ async function measureResponsiveGeometry(
         visualViewportHeight: window.visualViewport?.height ?? null,
         devicePixelRatio: window.devicePixelRatio,
       },
-      rootFontSize: getComputedStyle(document.documentElement).fontSize,
+      colorScheme: window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+      rootFontSize,
+      remPx: Number.parseFloat(rootFontSize),
       document: {
         clientWidth: document.documentElement.clientWidth,
         scrollWidth: document.documentElement.scrollWidth,
         bodyScrollWidth: document.body.scrollWidth,
+        scrollTop: document.scrollingElement?.scrollTop ?? 0,
       },
       main: main
         ? {
             clientWidth: main.clientWidth,
             scrollWidth: main.scrollWidth,
+            clientHeight: main.clientHeight,
+            scrollHeight: main.scrollHeight,
+            scrollTop: main.scrollTop,
             bounds: rect(main),
           }
         : null,
@@ -308,7 +315,9 @@ test.describe('Issue 100 responsive geometry', () => {
       'keeps the 390px Notes editor and attachment actions usable',
       { tag: ['@AC-100.2'] },
       async ({ api, owner, page }, testInfo) => {
+        await page.emulateMedia({ colorScheme: 'light' });
         const note = await openNoteWithLongAttachment(api, page);
+        await expect(page.locator('html')).toHaveClass(/\blight\b/);
         const initialViewport = await page.evaluate(() => ({
           width: window.innerWidth,
           height: window.innerHeight,
@@ -321,7 +330,7 @@ test.describe('Issue 100 responsive geometry', () => {
           page,
           testInfo,
           owner.email,
-          'issue-100-baseline-note-editor-390x844'
+          'issue-100-after-note-editor-390x844'
         );
         await page
           .getByRole('button', { name: `Preview ${note.filename}`, exact: true })
@@ -330,7 +339,7 @@ test.describe('Issue 100 responsive geometry', () => {
           page,
           testInfo,
           owner.email,
-          'issue-100-baseline-note-files-390x844'
+          'issue-100-after-note-files-390x844'
         );
 
         const geometry = await measureResponsiveGeometry(page, 390, note.filename);
@@ -343,7 +352,7 @@ test.describe('Issue 100 responsive geometry', () => {
           initialViewport,
           sample: geometry,
         };
-        await testInfo.attach('issue-100-baseline-mobile-geometry.json', {
+        await testInfo.attach('issue-100-after-mobile-geometry.json', {
           body: JSON.stringify(evidence, null, 2),
           contentType: 'application/json',
         });
@@ -472,6 +481,7 @@ test.describe('Issue 100 responsive geometry', () => {
             after: element.scrollTop,
             clientHeight: element.clientHeight,
             scrollHeight: element.scrollHeight,
+            documentScrollTop: document.scrollingElement?.scrollTop ?? 0,
           };
         });
         expect(scrolled.scrollHeight).toBeGreaterThan(scrolled.clientHeight);
@@ -607,7 +617,7 @@ test.describe('Issue 100 responsive geometry', () => {
         );
         expect(popoverGeometry.clippingAncestors).toEqual([]);
         await testInfo.attach('issue-100-mobile-link-popover-geometry.json', {
-          body: JSON.stringify({ stickyGeometry, popoverGeometry }, null, 2),
+          body: JSON.stringify({ scrolled, stickyGeometry, popoverGeometry }, null, 2),
           contentType: 'application/json',
         });
         await attachSanitizedScreenshot(
@@ -698,13 +708,33 @@ test.describe('Issue 100 responsive geometry', () => {
     );
   });
 
-  test('records desktop and tablet baseline geometry at 768, 1024, and 1440px', async ({
+  test('records desktop and tablet Notes geometry at 768, 1024, and 1440px', async ({
     api,
+    owner,
     page,
   }, testInfo) => {
+    await page.emulateMedia({ colorScheme: 'light' });
     const note = await openNoteWithLongAttachment(api, page);
+    await expect(page.locator('html')).toHaveClass(/\blight\b/);
     const samples = [];
     for (const width of [768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.getByRole('textbox', { name: 'Note title', exact: true }).scrollIntoViewIfNeeded();
+      await attachSanitizedScreenshot(
+        page,
+        testInfo,
+        owner.email,
+        `issue-100-after-note-editor-${width}x900`
+      );
+      await page
+        .getByRole('button', { name: `Preview ${note.filename}`, exact: true })
+        .scrollIntoViewIfNeeded();
+      await attachSanitizedScreenshot(
+        page,
+        testInfo,
+        owner.email,
+        `issue-100-after-note-files-${width}x900`
+      );
       samples.push(await measureResponsiveGeometry(page, width, note.filename, 900));
     }
     for (const sample of samples) {
@@ -756,7 +786,7 @@ test.describe('Issue 100 responsive geometry', () => {
         ).toEqual([]);
       }
     }
-    await testInfo.attach('issue-100-baseline-desktop-tablet-geometry.json', {
+    await testInfo.attach('issue-100-after-desktop-tablet-geometry.json', {
       body: JSON.stringify(
         {
           filename: note.filename,
