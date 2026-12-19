@@ -33,7 +33,7 @@ Claude baseline commands:
 
 ```bash
 # From the repository root: compare the pre-approval issue-body draft with the approved plan.
-gh issue view 100 --json number,title,body | node .agents/skills/e2e-coverage/scripts/extract-criteria.mjs > /tmp/claude-1000/s/493969823108/scratchpad/codex/extract-100.yaml
+gh issue view 100 --json number,title,body | node .agents/skills/e2e-coverage/scripts/extract-criteria.mjs > /tmp/horizon-100-catalog.yaml
 
 # From client/: attach 390×844 screenshots and geometry, capture 768/1024/1440 samples,
 # and record the existing real attachment regressions from this spec.
@@ -56,19 +56,19 @@ The real regression attaches the viewport, document, main scroll host, sidebar, 
 
 ## Browser and quality evidence
 
-| Evidence                                    | Command/result                                                                                                                                                                                   |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Baseline 390×844 real geometry regression   | Expected red: failed main scroll-host fit (291px content / 134px client), zero filename width, and two clipped descendants; document width, picker, and named-control reachability checks passed |
+| Evidence                                    | Command/result                                                                                                                                                                                                         |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Baseline 390×844 real geometry regression   | Expected red: failed main scroll-host fit (291px content / 134px client), zero filename width, and two clipped descendants; document width, picker, and named-control reachability checks passed                       |
 | Baseline 768/1024/1440 geometry sample      | Captured JSON satisfies the new invariants: document/main widths fit; filename columns are 320/576/592px; no clipped descendants. The untagged test now asserts these and control reachability; live rerun is pending. |
-| Initial mocked and real Notes suite results | Real 7 passed / 1 expected AC-100.2 failure; mocked 8/8 passed                                                                                                                                   |
-| Real spec discovery                         | `npx playwright test --list -c playwright.real.config.ts e2e/real/notes-attachments.spec.ts` — PASS; 8 tests listed, not executed                                                                |
-| Frontend typecheck                          | `npm run typecheck` — PASS                                                                                                                                                                       |
-| Frontend lint                               | `npm run lint` — PASS, four warnings in untouched files, zero errors                                                                                                                             |
-| Formatting                                  | `npx prettier --check e2e/real/notes-attachments.spec.ts e2e/catalog/stories/100.yaml ../docs/superpowers/verification/2026-12-19-issue-100-responsive-shell.md` — PASS                          |
-| Coverage harness unit test                  | `npm run e2e:coverage:test` — PASS, 1 test                                                                                                                                                       |
-| Current coverage gate                       | `npm run e2e:coverage -- --gate` — expected incomplete: 166 covered, 0 waived, 10 gaps; AC-100.2 recognized, remaining Issue 100 criteria pending                                                |
-| Final local verification and coverage gate  | PENDING                                                                                                                                                                                          |
-| Hosted CI and SonarCloud on final revision  | PENDING                                                                                                                                                                                          |
+| Initial mocked and real Notes suite results | Real 7 passed / 1 expected AC-100.2 failure; mocked 8/8 passed                                                                                                                                                         |
+| Real spec discovery                         | `npx playwright test --list -c playwright.real.config.ts e2e/real/notes-attachments.spec.ts` — PASS; 8 tests listed, not executed                                                                                      |
+| Frontend typecheck                          | `npm run typecheck` — PASS                                                                                                                                                                                             |
+| Frontend lint                               | `npm run lint` — PASS, four warnings in untouched files, zero errors                                                                                                                                                   |
+| Formatting                                  | `npx prettier --check e2e/real/notes-attachments.spec.ts e2e/catalog/stories/100.yaml ../docs/superpowers/verification/2026-12-19-issue-100-responsive-shell.md` — PASS                                                |
+| Coverage harness unit test                  | `npm run e2e:coverage:test` — PASS, 1 test                                                                                                                                                                             |
+| Current coverage gate                       | `npm run e2e:coverage -- --gate` — expected incomplete: 167 covered, 0 waived, 9 gaps; AC-100.2 and AC-100.6 recognized, remaining Issue 100 criteria pending                                                          |
+| Final local verification and coverage gate  | PENDING                                                                                                                                                                                                                |
+| Hosted CI and SonarCloud on final revision  | PENDING                                                                                                                                                                                                                |
 
 Do not report a physical-device or screen-reader test from these touch-emulated Chromium runs. Do not report native PDF rendering unless the run exercises the native renderer; record an explicit fallback if that is what the browser shows.
 

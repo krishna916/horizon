@@ -1,0 +1,148 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuthSession } from '@/user/session/AuthSessionProvider';
+import {
+  DEFAULT_SIDEBAR_PREFERENCES,
+  getAvailableSidebarModes,
+  readSidebarPreferences,
+  resolveSidebarMode,
+  writeSidebarPreferences,
+} from './shellLayout';
+import type { SidebarPreferences, SidebarMode, ViewportBand } from './shellLayout';
+
+const TABLET_MEDIA_QUERY = '(min-width: 768px)';
+const DESKTOP_MEDIA_QUERY = '(min-width: 1152px)';
+
+interface OwnerPreferences {
+  readonly ownerKey: string | null;
+  readonly preferences: SidebarPreferences;
+}
+
+interface DrawerSnapshot {
+  readonly ownerKey: string;
+  readonly epoch: number;
+  readonly band: ViewportBand;
+}
+
+export interface ShellLayoutState {
+  readonly band: ViewportBand;
+  readonly mode: SidebarMode;
+  readonly preferences: SidebarPreferences;
+  readonly drawerOpen: boolean;
+  readonly setMode: (mode: SidebarMode) => void;
+  readonly openDrawer: () => void;
+  readonly closeDrawer: () => void;
+}
+
+function getBandFromMatches(desktopMatches: boolean, tabletMatches: boolean): ViewportBand {
+  if (desktopMatches) return 'desktop';
+  return tabletMatches ? 'tablet' : 'mobile';
+}
+
+function getInitialViewportBand(): ViewportBand {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return 'desktop';
+  const desktopMatches = window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+  const tabletMatches = window.matchMedia(TABLET_MEDIA_QUERY).matches;
+  return getBandFromMatches(desktopMatches, tabletMatches);
+}
+
+export function useShellLayout(): ShellLayoutState {
+  const { phase, verifiedUserId, ownerRevision, epoch } = useAuthSession();
+  const sessionVerified = phase === 'verified' && verifiedUserId !== null;
+  const ownerKey = sessionVerified ? `${ownerRevision}:${verifiedUserId}` : null;
+  const [band, setBand] = useState(getInitialViewportBand);
+  const bandRef = useRef(band);
+  const [ownerPreferences, setOwnerPreferences] = useState<OwnerPreferences>(() => ({
+    ownerKey,
+    preferences:
+      sessionVerified && verifiedUserId !== null
+        ? readSidebarPreferences(verifiedUserId)
+        : { ...DEFAULT_SIDEBAR_PREFERENCES },
+  }));
+  const [drawerSnapshot, setDrawerSnapshot] = useState<DrawerSnapshot | null>(null);
+
+  const preferences = useMemo(() => {
+    if (!sessionVerified || verifiedUserId === null) return DEFAULT_SIDEBAR_PREFERENCES;
+    if (ownerPreferences.ownerKey === ownerKey) return ownerPreferences.preferences;
+    return readSidebarPreferences(verifiedUserId);
+  }, [ownerKey, ownerPreferences, sessionVerified, verifiedUserId]);
+  const mode = sessionVerified ? resolveSidebarMode(band, preferences) : 'hidden';
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+
+    const desktopQuery = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const tabletQuery = window.matchMedia(TABLET_MEDIA_QUERY);
+    const updateBand = () => {
+      const nextBand = getBandFromMatches(desktopQuery.matches, tabletQuery.matches);
+      if (nextBand === bandRef.current) return;
+      bandRef.current = nextBand;
+      setBand(nextBand);
+      setDrawerSnapshot(null);
+    };
+
+    desktopQuery.addEventListener('change', updateBand);
+    tabletQuery.addEventListener('change', updateBand);
+    return () => {
+      desktopQuery.removeEventListener('change', updateBand);
+      tabletQuery.removeEventListener('change', updateBand);
+    };
+  }, []);
+
+  const setMode = useCallback(
+    (nextMode: SidebarMode) => {
+      if (
+        ownerKey === null ||
+        verifiedUserId === null ||
+        band === 'mobile' ||
+        !getAvailableSidebarModes(band).includes(nextMode)
+      ) {
+        return;
+      }
+
+      const nextPreferences: SidebarPreferences =
+        band === 'desktop'
+          ? { ...preferences, desktop: nextMode }
+          : nextMode === 'expanded'
+            ? preferences
+            : { ...preferences, tablet: nextMode };
+      if (
+        nextPreferences.desktop === preferences.desktop &&
+        nextPreferences.tablet === preferences.tablet
+      ) {
+        return;
+      }
+
+      writeSidebarPreferences(verifiedUserId, nextPreferences);
+      setOwnerPreferences({ ownerKey, preferences: nextPreferences });
+      if (nextMode !== 'hidden') {
+        setDrawerSnapshot(null);
+      }
+    },
+    [band, ownerKey, preferences, verifiedUserId]
+  );
+
+  const openDrawer = useCallback(() => {
+    if (ownerKey === null || mode !== 'hidden') return;
+    setDrawerSnapshot({ ownerKey, epoch, band });
+  }, [band, epoch, mode, ownerKey]);
+
+  const closeDrawer = useCallback(() => {
+    setDrawerSnapshot(null);
+  }, []);
+
+  return {
+    band,
+    mode,
+    preferences,
+    drawerOpen:
+      drawerSnapshot !== null &&
+      sessionVerified &&
+      drawerSnapshot.ownerKey === ownerKey &&
+      drawerSnapshot.epoch === epoch &&
+      drawerSnapshot.band === band &&
+      mode === 'hidden',
+    setMode,
+    openDrawer,
+    closeDrawer,
+  };
+}
