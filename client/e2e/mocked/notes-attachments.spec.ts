@@ -473,6 +473,72 @@ test(
 );
 
 test(
+  'keeps attachment retry reachable after a local scroll at 390px',
+  { tag: ['@AC-100.2', '@AC-100.4'] },
+  async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const api = await installAttachmentApi(page);
+    api.failTransferOnce();
+    await page.goto('/notes/new');
+    await page.getByLabel('Choose note files').setInputFiles({
+      name: 'agenda.pdf',
+      mimeType: 'application/pdf',
+      buffer: fileBytes,
+    });
+
+    await expect(page).toHaveURL(/\/notes\/42$/);
+    const retry = page.getByRole('button', { name: 'Retry upload agenda.pdf', exact: true });
+    await expect(retry).toBeVisible();
+    await expect(retry).toBeEnabled();
+    const main = page.locator('main');
+    await main.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await retry.scrollIntoViewIfNeeded();
+    await retry.focus();
+    await expect(retry).toBeFocused();
+
+    const geometry = await retry.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const mainElement = element.closest('main');
+      const mainRect = mainElement?.getBoundingClientRect();
+      return {
+        viewportWidth: window.innerWidth,
+        documentScrollWidth: document.documentElement.scrollWidth,
+        mainClientWidth: mainElement?.clientWidth ?? 0,
+        mainScrollWidth: mainElement?.scrollWidth ?? 0,
+        left: rect.left,
+        right: rect.right,
+        withinMain:
+          mainRect !== undefined && rect.left >= mainRect.left && rect.right <= mainRect.right,
+        accessibleName: element.getAttribute('aria-label') ?? element.textContent?.trim() ?? '',
+      };
+    });
+    expect(geometry.viewportWidth).toBe(390);
+    expect(geometry.documentScrollWidth).toBeLessThanOrEqual(390);
+    expect(geometry.mainScrollWidth).toBeLessThanOrEqual(geometry.mainClientWidth);
+    expect(geometry.left).toBeGreaterThanOrEqual(0);
+    expect(geometry.right).toBeLessThanOrEqual(390);
+    expect(geometry.withinMain).toBe(true);
+    expect(geometry.accessibleName).toBe('Retry upload agenda.pdf');
+    await testInfo.attach('issue-100-mobile-upload-retry-geometry.json', {
+      body: JSON.stringify(geometry, null, 2),
+      contentType: 'application/json',
+    });
+    await testInfo.attach('issue-100-mobile-upload-retry-390x844.png', {
+      body: await page.screenshot({
+        mask: [page.getByText('notes@example.test', { exact: true })],
+      }),
+      contentType: 'image/png',
+    });
+
+    await retry.click();
+    await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+    expect(api.transferredBodies).toEqual([fileBytes]);
+  }
+);
+
+test(
   'keeps unknown finalization visible and offers an explicit status retry',
   { tag: ['@AC-78.6'] },
   async ({ page }) => {

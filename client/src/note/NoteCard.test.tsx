@@ -71,6 +71,16 @@ describe('NoteCard', () => {
     expect(link).not.toContainElement(screen.queryByRole('button'));
   });
 
+  // @covers AC-100.2
+  it('keeps long mobile card titles available through the full note link name', () => {
+    const title = 'Issue 100 mobile itinerary details '.repeat(5).trimEnd();
+    render(<NoteCard note={summary({ title })} />);
+
+    const link = screen.getByRole('link', { name: new RegExp(title) });
+    expect(link).toHaveAttribute('href', '/notes/7');
+    expect(screen.getByText(title)).toBeInTheDocument();
+  });
+
   // @covers AC-70.5
   it.each([null, ' '])(
     'uses a display-only title fallback for %s and renders no invented metadata',

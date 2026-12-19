@@ -70,6 +70,16 @@ describe('NoteListRow', () => {
     expect(screen.getByText(/Updated/)).toHaveAttribute('dateTime', '2026-11-09T10:00:00Z');
   });
 
+  // @covers AC-100.2
+  it('keeps long mobile list titles available through the full note link name', () => {
+    const title = 'Issue 100 mobile itinerary details '.repeat(5).trimEnd();
+    render(<NoteListRow note={summary({ title })} />);
+
+    const link = screen.getByRole('link', { name: new RegExp(title) });
+    expect(link).toHaveAttribute('href', '/notes/7');
+    expect(screen.getByText(title)).toBeInTheDocument();
+  });
+
   // @covers AC-70.5
   it.each([null, ' '])('shows Untitled note for title %s without a preview', (title) => {
     const note = Object.freeze(summary({ title, preview: null }));

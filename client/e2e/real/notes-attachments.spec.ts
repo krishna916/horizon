@@ -28,6 +28,7 @@ interface GeometryNote {
   readonly noteId: number;
   readonly filename: string;
   readonly pickerOpened: boolean;
+  readonly pickerFocused: boolean;
 }
 
 async function openNoteWithLongAttachment(api: NotesApi, page: Page): Promise<GeometryNote> {
@@ -39,9 +40,15 @@ async function openNoteWithLongAttachment(api: NotesApi, page: Page): Promise<Ge
   await page.goto(`/notes/${created.id}`);
   await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
 
+  const attachButton = page.getByRole('button', { name: 'Attach files', exact: true });
+  await attachButton.scrollIntoViewIfNeeded();
+  await attachButton.focus();
+  const pickerFocused = await attachButton.evaluate(
+    (element) => document.activeElement === element
+  );
   const chooserPromise = page.waitForEvent('filechooser', { timeout: 1_500 }).catch(() => null);
   try {
-    await page.getByRole('button', { name: 'Attach files', exact: true }).click({ timeout: 1_500 });
+    await attachButton.click({ timeout: 1_500 });
   } catch {
     // The measurement below records whether the visible picker was reachable.
   }
@@ -58,7 +65,12 @@ async function openNoteWithLongAttachment(api: NotesApi, page: Page): Promise<Ge
   await expect(
     page.getByRole('button', { name: `Preview ${MOBILE_GEOMETRY_FILENAME}`, exact: true })
   ).toBeVisible();
-  return { noteId: created.id, filename: MOBILE_GEOMETRY_FILENAME, pickerOpened: chooser !== null };
+  return {
+    noteId: created.id,
+    filename: MOBILE_GEOMETRY_FILENAME,
+    pickerOpened: chooser !== null,
+    pickerFocused,
+  };
 }
 
 async function measureControl(label: string, locator: Locator) {
@@ -326,6 +338,7 @@ test.describe('Issue 100 responsive geometry', () => {
           noteId: note.noteId,
           filename: note.filename,
           pickerOpened: note.pickerOpened,
+          pickerFocused: note.pickerFocused,
           retryControlsApplicable: false,
           initialViewport,
           sample: geometry,
@@ -337,6 +350,9 @@ test.describe('Issue 100 responsive geometry', () => {
 
         expect(initialViewport).toEqual({ width: 390, height: 844 });
         expect(note.pickerOpened, 'the visible Attach files picker should open').toBe(true);
+        expect(note.pickerFocused, 'the picker action can receive focus after local scroll').toBe(
+          true
+        );
         expect(geometry.document.scrollWidth).toBeLessThanOrEqual(390);
         expect(geometry.main?.scrollWidth).toBeLessThanOrEqual(geometry.main?.clientWidth ?? 0);
         expect(geometry.filenameColumn?.bounds?.width ?? 0).toBeGreaterThan(0);
@@ -356,6 +372,328 @@ test.describe('Issue 100 responsive geometry', () => {
           expect(control.bounds?.left).toBeGreaterThanOrEqual(mainBounds?.left ?? 0);
           expect(control.bounds?.right).toBeLessThanOrEqual(mainBounds?.right ?? 0);
         }
+
+        const removeButton = page.getByRole('button', {
+          name: `Remove ${note.filename}`,
+          exact: true,
+        });
+        await removeButton.click();
+        const dialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
+        await expect(dialog).toBeVisible();
+        const modalGeometry = await dialog.evaluate((element) => {
+          const bounds = (target: Element) => {
+            const rect = target.getBoundingClientRect();
+            return {
+              left: rect.left,
+              right: rect.right,
+              top: rect.top,
+              bottom: rect.bottom,
+            };
+          };
+          return {
+            viewport: { width: window.innerWidth, height: window.innerHeight },
+            dialog: bounds(element),
+            controls: Array.from(element.querySelectorAll('button')).map((button) => ({
+              name: button.textContent?.trim() ?? '',
+              bounds: bounds(button),
+            })),
+          };
+        });
+        expect(modalGeometry.dialog.left).toBeGreaterThanOrEqual(0);
+        expect(modalGeometry.dialog.right).toBeLessThanOrEqual(modalGeometry.viewport.width);
+        expect(modalGeometry.dialog.top).toBeGreaterThanOrEqual(0);
+        expect(modalGeometry.dialog.bottom).toBeLessThanOrEqual(modalGeometry.viewport.height);
+        expect(modalGeometry.controls).toHaveLength(2);
+        for (const control of modalGeometry.controls) {
+          expect(
+            control.bounds.left,
+            `${control.name} stays inside the dialog`
+          ).toBeGreaterThanOrEqual(modalGeometry.dialog.left);
+          expect(
+            control.bounds.right,
+            `${control.name} stays inside the dialog`
+          ).toBeLessThanOrEqual(modalGeometry.dialog.right);
+          expect(
+            control.bounds.top,
+            `${control.name} stays inside the dialog`
+          ).toBeGreaterThanOrEqual(modalGeometry.dialog.top);
+          expect(
+            control.bounds.bottom,
+            `${control.name} stays inside the dialog`
+          ).toBeLessThanOrEqual(modalGeometry.dialog.bottom);
+        }
+        await testInfo.attach('issue-100-mobile-removal-dialog-geometry.json', {
+          body: JSON.stringify(modalGeometry, null, 2),
+          contentType: 'application/json',
+        });
+        await attachSanitizedScreenshot(
+          page,
+          testInfo,
+          owner.email,
+          'issue-100-mobile-removal-dialog-390x844'
+        );
+        await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await expect(dialog).not.toBeVisible();
+        await expect(removeButton).toBeEnabled();
+      }
+    );
+
+    test(
+      'keeps Note header actions sticky and the rich-text link popover usable at 390px',
+      { tag: ['@AC-100.2'] },
+      async ({ api, owner, page }, testInfo) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const title = uniqueTitle('Issue 100 mobile sticky editor controls');
+        const longBody = 'Mobile toolbar and editor content. '.repeat(70);
+        const created = await api.createNote({
+          title,
+          content: textDocument(longBody),
+        });
+        await page.goto(`/notes/${created.id}`);
+
+        const main = page.locator('main');
+        const editor = page.locator('[contenteditable="true"]').first();
+        const back = page.getByRole('button', { name: 'Back to Notes', exact: true });
+        const saved = page.getByText('Saved', { exact: true });
+        await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toHaveValue(
+          title
+        );
+        await expect(editor).toContainText(longBody.slice(0, 60));
+        await expect(saved).toBeVisible();
+        await expect(
+          page.getByRole('button', { name: `More actions for ${title}`, exact: true })
+        ).toBeVisible();
+
+        const scrolled = await main.evaluate((element) => {
+          const before = element.scrollTop;
+          element.scrollTop = element.scrollHeight;
+          return {
+            before,
+            after: element.scrollTop,
+            clientHeight: element.clientHeight,
+            scrollHeight: element.scrollHeight,
+          };
+        });
+        expect(scrolled.scrollHeight).toBeGreaterThan(scrolled.clientHeight);
+        expect(scrolled.after).toBeGreaterThan(scrolled.before);
+        await expect(back).toBeVisible();
+        await expect(saved).toBeVisible();
+
+        const stickyGeometry = await page.evaluate(() => {
+          const mainElement = document.querySelector('main');
+          const backButton = Array.from(mainElement?.querySelectorAll('button') ?? []).find(
+            (button) => button.textContent?.trim() === 'Back to Notes'
+          );
+          const status = mainElement?.querySelector('[aria-live="polite"]') ?? null;
+          if (!mainElement || !backButton || !status) return null;
+          const rect = (element: Element) => {
+            const bounds = element.getBoundingClientRect();
+            return {
+              left: bounds.left,
+              right: bounds.right,
+              top: bounds.top,
+              bottom: bounds.bottom,
+            };
+          };
+          return {
+            main: rect(mainElement),
+            back: rect(backButton),
+            status: rect(status),
+          };
+        });
+        expect(stickyGeometry).not.toBeNull();
+        expect(stickyGeometry?.back.top).toBeGreaterThanOrEqual(
+          (stickyGeometry?.main.top ?? 0) - 0.5
+        );
+        expect(stickyGeometry?.back.bottom).toBeLessThanOrEqual(
+          (stickyGeometry?.main.top ?? 0) + 80
+        );
+        expect(stickyGeometry?.status.top).toBeGreaterThanOrEqual(
+          (stickyGeometry?.main.top ?? 0) - 0.5
+        );
+        expect(stickyGeometry?.status.bottom).toBeLessThanOrEqual(
+          (stickyGeometry?.main.top ?? 0) + 80
+        );
+        expect(stickyGeometry?.back.right).toBeLessThanOrEqual(stickyGeometry?.status.left ?? 0);
+
+        await editor.scrollIntoViewIfNeeded();
+        await editor.click();
+        await page.keyboard.press('Control+A');
+        const bold = page.getByRole('button', { name: 'Bold', exact: true });
+        await bold.click();
+        await expect(bold).toBeEnabled();
+        const formattingState = await editor.evaluate((element) => {
+          const selection = document.getSelection();
+          const strongText = Array.from(element.querySelectorAll('strong'))
+            .map((node) => node.textContent ?? '')
+            .join('');
+          const boldButton = element.ownerDocument.querySelector<HTMLButtonElement>(
+            'button[aria-label="Bold"]'
+          );
+          return {
+            boldAriaPressed: boldButton?.getAttribute('aria-pressed') ?? null,
+            activeElementInsideEditor: element.contains(document.activeElement),
+            selectionTextLength: selection?.toString().length ?? 0,
+            selectionStartsWith: selection?.toString().slice(0, 60) ?? '',
+            selectionAnchorInsideEditor:
+              selection?.anchorNode !== null &&
+              selection?.anchorNode !== undefined &&
+              element.contains(selection.anchorNode),
+            selectionFocusInsideEditor:
+              selection?.focusNode !== null &&
+              selection?.focusNode !== undefined &&
+              element.contains(selection.focusNode),
+            strongTextStartsWith: strongText.slice(0, 60),
+          };
+        });
+        await testInfo.attach('issue-100-mobile-toolbar-state-after-bold.json', {
+          body: JSON.stringify(formattingState, null, 2),
+          contentType: 'application/json',
+        });
+        expect(formattingState.strongTextStartsWith).toBe(longBody.slice(0, 60));
+        await expect(editor.locator('strong')).toContainText(longBody.slice(0, 60));
+        await page.getByRole('button', { name: 'Link', exact: true }).click();
+
+        const linkDialog = page.getByRole('dialog', { name: 'Edit link' });
+        const linkInput = linkDialog.getByRole('textbox', { name: 'Link URL' });
+        await expect(linkDialog).toBeVisible();
+        await expect(linkInput).toBeFocused();
+        const popoverGeometry = await linkDialog.evaluate((element) => {
+          const bounds = (target: Element) => {
+            const rect = target.getBoundingClientRect();
+            return {
+              left: rect.left,
+              right: rect.right,
+              top: rect.top,
+              bottom: rect.bottom,
+            };
+          };
+          const mainElement = element.closest('main');
+          const clippingAncestors: string[] = [];
+          for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+            const style = getComputedStyle(ancestor);
+            const ancestorBounds = ancestor.getBoundingClientRect();
+            const dialogBounds = element.getBoundingClientRect();
+            const clipsX = ['auto', 'clip', 'hidden', 'scroll'].includes(style.overflowX);
+            const clipsY = ['auto', 'clip', 'hidden', 'scroll'].includes(style.overflowY);
+            if (
+              (clipsX &&
+                (dialogBounds.left < ancestorBounds.left - 0.5 ||
+                  dialogBounds.right > ancestorBounds.right + 0.5)) ||
+              (clipsY &&
+                (dialogBounds.top < ancestorBounds.top - 0.5 ||
+                  dialogBounds.bottom > ancestorBounds.bottom + 0.5))
+            ) {
+              clippingAncestors.push(ancestor.tagName.toLowerCase());
+            }
+          }
+          return {
+            viewport: { width: window.innerWidth, height: window.innerHeight },
+            dialog: bounds(element),
+            main: mainElement ? bounds(mainElement) : null,
+            clippingAncestors,
+          };
+        });
+        expect(popoverGeometry.dialog.left).toBeGreaterThanOrEqual(0);
+        expect(popoverGeometry.dialog.right).toBeLessThanOrEqual(popoverGeometry.viewport.width);
+        expect(popoverGeometry.dialog.top).toBeGreaterThanOrEqual(0);
+        expect(popoverGeometry.dialog.bottom).toBeLessThanOrEqual(popoverGeometry.viewport.height);
+        expect(popoverGeometry.main).not.toBeNull();
+        expect(popoverGeometry.dialog.left).toBeGreaterThanOrEqual(popoverGeometry.main?.left ?? 0);
+        expect(popoverGeometry.dialog.right).toBeLessThanOrEqual(popoverGeometry.main?.right ?? 0);
+        expect(popoverGeometry.dialog.top).toBeGreaterThanOrEqual(popoverGeometry.main?.top ?? 0);
+        expect(popoverGeometry.dialog.bottom).toBeLessThanOrEqual(
+          popoverGeometry.main?.bottom ?? 0
+        );
+        expect(popoverGeometry.clippingAncestors).toEqual([]);
+        await testInfo.attach('issue-100-mobile-link-popover-geometry.json', {
+          body: JSON.stringify({ stickyGeometry, popoverGeometry }, null, 2),
+          contentType: 'application/json',
+        });
+        await attachSanitizedScreenshot(
+          page,
+          testInfo,
+          owner.email,
+          'issue-100-mobile-link-popover-390x844'
+        );
+
+        await linkInput.fill('https://example.test/mobile');
+        await linkDialog.getByRole('button', { name: 'Apply link', exact: true }).click();
+        await expect(linkDialog).not.toBeVisible();
+        await expect(editor.locator('a[href="https://example.test/mobile"]')).toBeVisible();
+      }
+    );
+
+    test(
+      'keeps long Note card and list content within the 390px workspace',
+      { tag: ['@AC-100.2'] },
+      async ({ api, owner, page }, testInfo) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const title = `${uniqueTitle('Issue 100 mobile note')} ${'itinerary-detail-'.repeat(8)}`;
+        const created = await api.createNote({
+          title,
+          content: textDocument('Long mobile note preview content. '.repeat(40)),
+        });
+        await page.goto('/notes');
+        await expect(
+          page.getByRole('heading', { name: 'Notes', exact: true, level: 1 })
+        ).toBeVisible();
+
+        const samples = [];
+        for (const view of ['Cards', 'List'] as const) {
+          await page.getByRole('button', { name: view, exact: true }).click();
+          const collectionName = view === 'Cards' ? 'Notes cards' : 'Notes list';
+          const collection = page.getByRole('list', { name: collectionName });
+          const noteLink = collection.getByRole('link', { name: new RegExp(title) });
+          await expect(noteLink).toBeVisible();
+          await expect(noteLink).toHaveAttribute('href', `/notes/${created.id}`);
+          const geometry = await noteLink.evaluate((element) => {
+            const rect = (target: Element) => {
+              const bounds = target.getBoundingClientRect();
+              return {
+                left: bounds.left,
+                right: bounds.right,
+                top: bounds.top,
+                bottom: bounds.bottom,
+              };
+            };
+            const mainElement = element.closest('main');
+            const row = element.closest('[data-note-row]');
+            return {
+              viewportWidth: window.innerWidth,
+              documentScrollWidth: document.documentElement.scrollWidth,
+              mainClientWidth: mainElement?.clientWidth ?? 0,
+              mainScrollWidth: mainElement?.scrollWidth ?? 0,
+              main: mainElement ? rect(mainElement) : null,
+              row: row ? rect(row) : null,
+              link: rect(element),
+              accessibleName:
+                element.getAttribute('aria-label') ?? element.textContent?.trim() ?? '',
+            };
+          });
+          expect(geometry.viewportWidth).toBe(390);
+          expect(geometry.documentScrollWidth).toBeLessThanOrEqual(390);
+          expect(geometry.mainScrollWidth).toBeLessThanOrEqual(geometry.mainClientWidth);
+          expect(geometry.main).not.toBeNull();
+          expect(geometry.row).not.toBeNull();
+          expect(geometry.row?.left).toBeGreaterThanOrEqual(geometry.main?.left ?? 0);
+          expect(geometry.row?.right).toBeLessThanOrEqual(geometry.main?.right ?? 0);
+          expect(geometry.link.left).toBeGreaterThanOrEqual(geometry.main?.left ?? 0);
+          expect(geometry.link.right).toBeLessThanOrEqual(geometry.main?.right ?? 0);
+          expect(geometry.accessibleName).toContain(title);
+          samples.push({ view, ...geometry });
+        }
+
+        await testInfo.attach('issue-100-mobile-notes-card-list-geometry.json', {
+          body: JSON.stringify({ title, samples }, null, 2),
+          contentType: 'application/json',
+        });
+        await attachSanitizedScreenshot(
+          page,
+          testInfo,
+          owner.email,
+          'issue-100-mobile-notes-list-390x844'
+        );
       }
     );
   });
