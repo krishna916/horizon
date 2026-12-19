@@ -5,5 +5,5 @@ interface AppContentProps {
 }
 
 export function AppContent({ children }: AppContentProps) {
-  return <main className="flex-1 overflow-y-auto bg-background">{children}</main>;
+  return <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">{children}</main>;
 }

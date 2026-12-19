@@ -1,4 +1,4 @@
-import { StrictMode } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, vi, describe, it, expect } from 'vitest';
@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   back: vi.fn(),
   logout: vi.fn(),
+  showOutlet: false,
+  trackOutletMounts: false,
+  outletMounts: 0,
+  outletUnmounts: 0,
 }));
 
 // Mock the hooks
@@ -42,7 +46,25 @@ vi.mock('@/user/session/AuthSessionProvider', () => ({
 
 // Mock `@tanstack/react-router` Link, useLocation, useNavigate
 vi.mock('@tanstack/react-router', () => ({
-  Outlet: () => null,
+  Outlet: () => {
+    const [count, setCount] = useState(0);
+    useEffect(() => {
+      if (!mocks.trackOutletMounts) return;
+      mocks.outletMounts += 1;
+      return () => {
+        mocks.outletUnmounts += 1;
+      };
+    }, []);
+    if (!mocks.showOutlet) return null;
+    return (
+      <div data-testid="stateful-outlet">
+        <span>{count}</span>
+        <button type="button" onClick={() => setCount((current) => current + 1)}>
+          Increment outlet state
+        </button>
+      </div>
+    );
+  },
   Link: ({
     children,
     to,
@@ -85,6 +107,10 @@ beforeEach(() => {
   mocks.navigate.mockReset().mockResolvedValue(undefined);
   mocks.back.mockReset();
   mocks.logout.mockReset();
+  mocks.showOutlet = false;
+  mocks.trackOutletMounts = false;
+  mocks.outletMounts = 0;
+  mocks.outletUnmounts = 0;
   window.localStorage.clear();
   consumeLogoutFailure();
   media = installMatchMediaHarness(1440);
@@ -183,6 +209,9 @@ describe('Layout Components', () => {
     render(<AppShell />);
 
     const trigger = screen.getByRole('button', { name: 'Open navigation' });
+    expect(
+      screen.queryByRole('complementary', { name: 'Primary navigation' })
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Home' })).not.toBeInTheDocument();
     fireEvent.click(trigger);
 
@@ -216,6 +245,9 @@ describe('Layout Components', () => {
       within(sidebarSelector).queryByRole('button', { name: 'Expanded' })
     ).not.toBeInTheDocument();
     fireEvent.click(within(sidebarSelector).getByRole('button', { name: 'Hide sidebar' }));
+    expect(
+      screen.queryByRole('complementary', { name: 'Primary navigation' })
+    ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
     const dialog = await screen.findByRole('dialog', { name: 'Navigation' });
     const selector = within(dialog).getByRole('group', { name: 'Sidebar layout' });
@@ -237,6 +269,121 @@ describe('Layout Components', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Navigation' });
     expect(within(dialog).queryByRole('group', { name: 'Sidebar layout' })).not.toBeInTheDocument();
   });
+
+  // @covers AC-100.6
+  it('renders the mobile shell on its first commit with only the title and navigation control', async () => {
+    media.setWidth(390);
+    const { container } = render(<AppShell />);
+
+    expect(container.querySelector('aside')).not.toBeInTheDocument();
+    const header = screen.getByRole('banner');
+    expect(within(header).getByRole('heading', { name: 'Tasks' })).toBeInTheDocument();
+    expect(within(header).getByRole('button', { name: 'Open navigation' })).toBeInTheDocument();
+    expect(within(header).queryByRole('searchbox')).not.toBeInTheDocument();
+    expect(within(header).queryByRole('button', { name: 'Notifications' })).not.toBeInTheDocument();
+    expect(within(header).queryByRole('button', { name: 'Help' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(header).getByRole('button', { name: 'Open navigation' }));
+    expect(await screen.findByRole('dialog', { name: 'Navigation' })).toBeInTheDocument();
+  });
+
+  // @covers AC-100.6
+  it('keeps the tablet header title and navigation visible beside a shrinkable search field', () => {
+    window.localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'expanded', tablet: 'hidden' })
+    );
+    media.setWidth(768);
+    render(<AppShell />);
+
+    const header = screen.getByRole('banner');
+    expect(within(header).getByRole('heading', { name: 'Tasks' })).toBeInTheDocument();
+    expect(within(header).getByRole('button', { name: 'Open navigation' })).toBeInTheDocument();
+    const search = within(header).getByRole('searchbox');
+    expect(search.parentElement).toHaveClass('min-w-0', 'flex-1');
+    expect(within(header).getByRole('button', { name: 'Notifications' })).toBeInTheDocument();
+    expect(within(header).getByRole('button', { name: 'Help' })).toBeInTheDocument();
+  });
+
+  // @covers AC-100.6
+  it('keeps the main scroll host and stateful Outlet mounted through mode and viewport changes', () => {
+    mocks.showOutlet = true;
+    mocks.trackOutletMounts = true;
+    const { container } = render(<AppShell />);
+    const main = screen.getByRole('main');
+
+    expect(container.querySelectorAll('main')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Increment outlet state' }));
+    expect(within(main).getByText('1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
+    expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toHaveStyle({
+      width: '64px',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Hide sidebar' }));
+    expect(screen.getByRole('button', { name: 'Open navigation' })).toBeInTheDocument();
+
+    act(() => media.setWidth(390));
+    expect(container.querySelector('aside')).not.toBeInTheDocument();
+    expect(screen.getByRole('main')).toBe(main);
+    act(() => media.setWidth(1024));
+    expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toHaveStyle({
+      width: '64px',
+    });
+    act(() => media.setWidth(1440));
+    expect(screen.getByRole('button', { name: 'Open navigation' })).toBeInTheDocument();
+    expect(screen.getByRole('main')).toBe(main);
+    expect(within(main).getByText('1')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Tasks' })).toBeInTheDocument();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.back).not.toHaveBeenCalled();
+    expect(mocks.outletMounts).toBe(1);
+    expect(mocks.outletUnmounts).toBe(0);
+  });
+
+  // @covers AC-100.6
+  it('closes the tablet drawer and removes its backdrop when resizing to expanded desktop', async () => {
+    window.localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'expanded', tablet: 'hidden' })
+    );
+    media.setWidth(1024);
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+    expect(await screen.findByRole('dialog', { name: 'Navigation' })).toBeInTheDocument();
+
+    act(() => media.setWidth(1440));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByTestId('navigation-drawer-backdrop')).not.toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: 'Primary navigation' })).toHaveStyle({
+      width: '256px',
+    });
+  });
+
+  // @covers AC-100.6
+  it.each([
+    ['hidden desktop', 1440, { desktop: 'hidden', tablet: 'compact' }],
+    ['mobile', 390, { desktop: 'expanded', tablet: 'compact' }],
+  ] as const)(
+    'announces recovered sign-out failure once in the header for %s under StrictMode',
+    async (_label, width, preferences) => {
+      window.localStorage.setItem('horizon:shell:layout:1', JSON.stringify(preferences));
+      media.setWidth(width);
+      saveLogoutFailure();
+      render(
+        <StrictMode>
+          <AppShell />
+        </StrictMode>
+      );
+
+      const header = screen.getByRole('banner');
+      expect(await within(header).findByRole('alert')).toHaveTextContent(
+        'Sign out failed. Please try again.'
+      );
+      expect(within(header).getAllByRole('alert')).toHaveLength(1);
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    }
+  );
 
   // @covers AC-100.6
   it('closes with Escape, outside click, and Close while returning focus to the trigger', async () => {

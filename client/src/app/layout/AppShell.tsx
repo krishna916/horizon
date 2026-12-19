@@ -80,7 +80,7 @@ export function AppShell() {
 
   return (
     <AuthenticatedSessionBoundary>
-      <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground antialiased font-sans">
+      <div className="flex h-dvh w-full min-w-0 overflow-hidden bg-background text-foreground antialiased font-sans">
         <AppSidebar
           band={layout.band}
           mode={layout.mode}
@@ -94,8 +94,9 @@ export function AppShell() {
           navigationTriggerRef={navigationTriggerRef}
           onDrawerOpenChange={handleDrawerOpenChange}
         />
-        <div className="flex flex-1 flex-col overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <AppHeader
+            band={layout.band}
             logoutError={logoutError}
             navigationTriggerRef={navigationTriggerRef}
             onOpenNavigation={layout.openDrawer}
