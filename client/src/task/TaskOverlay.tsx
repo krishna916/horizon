@@ -1,9 +1,10 @@
 import { Dialog } from 'radix-ui';
 import type { ReactNode } from 'react';
-import { useCallback, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 
 interface TaskOverlayProps {
   readonly open: boolean;
+  readonly modal?: boolean;
   readonly onClose: () => void;
   readonly ariaLabel?: string;
   readonly children?: ReactNode;
@@ -16,6 +17,7 @@ interface TaskOverlayProps {
 
 export function TaskOverlay({
   open,
+  modal = true,
   onClose,
   ariaLabel = 'Task details',
   children,
@@ -26,6 +28,7 @@ export function TaskOverlay({
   onDetailSlotChange,
 }: TaskOverlayProps): React.JSX.Element {
   const openerRef = useRef<HTMLElement | null>(null);
+  const hasOpenedRef = useRef(false);
   const setContentRef = useCallback(
     (element: HTMLDivElement | null) => {
       onContentChange?.(element);
@@ -33,8 +36,12 @@ export function TaskOverlay({
     [onContentChange]
   );
 
+  useLayoutEffect(() => {
+    if (!open) hasOpenedRef.current = false;
+  }, [open]);
+
   return (
-    <Dialog.Root open={open} modal onOpenChange={(nextOpen) => !nextOpen && onClose()}>
+    <Dialog.Root open={open} modal={modal} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
       <Dialog.Portal container={workspaceHost}>
         <Dialog.Overlay
           data-testid="task-overlay-backdrop"
@@ -44,8 +51,15 @@ export function TaskOverlay({
           ref={setContentRef}
           aria-label={ariaLabel}
           aria-describedby={undefined}
+          onInteractOutside={(event) => {
+            if (event.target instanceof Element && event.target.closest('[role="alertdialog"]')) {
+              event.preventDefault();
+            }
+          }}
           onOpenAutoFocus={(event) => {
-            if (layoutTransition) {
+            const contentAlreadyOpened = hasOpenedRef.current;
+            hasOpenedRef.current = true;
+            if (layoutTransition && !contentAlreadyOpened) {
               event.preventDefault();
               onLayoutTransitionFocus?.();
               return;

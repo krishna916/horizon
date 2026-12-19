@@ -7,6 +7,7 @@ import {
   Link,
   Outlet,
   RouterProvider,
+  useNavigate,
 } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -64,6 +65,13 @@ function resizeTaskWorkspace(width: number) {
   );
   if (!observer) throw new Error('TaskSplitView has not registered its workspace observer.');
   act(() => observer.resize(width));
+}
+
+function pointerClick(element: HTMLElement): void {
+  element.focus();
+  fireEvent.pointerDown(element, { button: 0, pointerId: 1, pointerType: 'mouse' });
+  fireEvent.pointerUp(element, { button: 0, pointerId: 1, pointerType: 'mouse' });
+  fireEvent.click(element);
 }
 
 interface DetailMountEvents {
@@ -255,6 +263,90 @@ function createGuardedTaskRouter() {
   });
 }
 
+function GuardedNavigationShell() {
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
+  const navigationTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  return (
+    <>
+      <button
+        ref={navigationTriggerRef}
+        type="button"
+        aria-label="Open navigation"
+        onClick={() => setDrawerOpen(true)}
+      >
+        Menu
+      </button>
+      {portalContainer && (
+        <AppNavigationDrawer
+          open={drawerOpen}
+          band="desktop"
+          mode="hidden"
+          user={{ email: 'owner@example.com' }}
+          logoutError={null}
+          logoutPending={false}
+          triggerRef={navigationTriggerRef}
+          portalContainer={portalContainer}
+          onClearLogoutError={vi.fn()}
+          onLogout={vi.fn()}
+          onModeChange={vi.fn()}
+          onOpenChange={setDrawerOpen}
+        />
+      )}
+      <div ref={setPortalContainer} className="contents" />
+      <Outlet />
+    </>
+  );
+}
+
+function GuardedDrawerTaskRoute() {
+  const [ratio, setRatio] = useState(60);
+  const [closeRequests, setCloseRequests] = useState(0);
+  const navigate = useNavigate();
+
+  return (
+    <>
+      <output data-testid="overlay-close-requests">{closeRequests}</output>
+      <TaskSplitView
+        list={<p>Task list</p>}
+        detail={<GuardedTaskDetail />}
+        isOpen
+        listRatio={ratio}
+        onListRatioChange={setRatio}
+        onCloseOverlay={() => {
+          setCloseRequests((current) => current + 1);
+          void navigate({ to: '/notes' });
+        }}
+      />
+    </>
+  );
+}
+
+function createGuardedDrawerTaskRouter() {
+  const rootRoute = createRootRoute({
+    component: () => (
+      <TaskDraftNavigationGuard>
+        <GuardedNavigationShell />
+      </TaskDraftNavigationGuard>
+    ),
+  });
+  const taskRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/tasks',
+    component: GuardedDrawerTaskRoute,
+  });
+  const notesRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/notes',
+    component: () => <p>Notes destination</p>,
+  });
+  return createRouter({
+    routeTree: rootRoute.addChildren([taskRoute, notesRoute]),
+    history: createMemoryHistory({ initialEntries: ['/tasks'] }),
+  });
+}
+
 describe('TaskSplitView', () => {
   beforeEach(() => {
     TestResizeObserver.instances = [];
@@ -401,24 +493,29 @@ describe('TaskSplitView', () => {
   });
 
   // @covers AC-100.6
-  it('keeps the Task overlay modal while the real Task draft guard owns focus', async () => {
+  it('keeps the Task overlay draft mounted while the real Task draft guard owns focus', async () => {
     const router = createGuardedTaskRouter();
     render(<RouterProvider router={router} />);
     const title = await screen.findByRole('textbox', { name: 'Guarded task title' });
     resizeTaskWorkspace(844);
     fireEvent.change(title, { target: { value: 'Unsaved guarded title' } });
     const taskDialog = await screen.findByRole('dialog', { name: 'Task details' });
+    expect(taskDialog).toBeVisible();
     fireEvent.click(within(taskDialog).getByRole('link', { name: 'Leave from task details' }));
 
-    const guard = await screen.findByRole('alertdialog');
+    const guard = await screen.findByRole('alertdialog', { name: 'Discard draft?' });
     const keepEditing = within(guard).getByRole('button', { name: 'Keep editing' });
-    expect(document.querySelector('[role="dialog"][aria-label="Task details"]')).toBe(taskDialog);
     expect(keepEditing).toHaveFocus();
+    expect(document.querySelector('[role="dialog"][aria-label="Task details"]')).toBe(taskDialog);
 
     fireEvent.click(keepEditing);
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
-    expect(document.querySelector('[role="dialog"][aria-label="Task details"]')).toBe(taskDialog);
-    expect(taskDialog).toBeVisible();
+    const reopenedTaskDialog = screen.getByRole('dialog', { name: 'Task details' });
+    expect(reopenedTaskDialog).toBe(taskDialog);
+    expect(reopenedTaskDialog).toBeVisible();
+    expect(within(reopenedTaskDialog).getByRole('textbox', { name: 'Guarded task title' })).toBe(
+      title
+    );
     expect(title).toHaveValue('Unsaved guarded title');
     expect(router.state.location.pathname).toBe('/tasks');
   });
@@ -536,6 +633,7 @@ describe('TaskSplitView', () => {
     await waitFor(() =>
       expect(screen.getByTestId('task-split-view')).toHaveAttribute('data-layout', 'overlay')
     );
+    expect(screen.getByRole('alertdialog', { name: 'Discard draft?' })).toBe(guard);
     expect(keepEditing).toHaveFocus();
 
     resizeTaskWorkspace(845);
@@ -544,6 +642,51 @@ describe('TaskSplitView', () => {
     );
     expect(screen.getByRole('alertdialog')).toContainElement(keepEditing);
     expect(keepEditing).toHaveFocus();
+  });
+
+  // @covers AC-100.6
+  it('restores the Task detail and edit focus when keeping a draft after resizing into overlay', async () => {
+    const router = createGuardedDrawerTaskRouter();
+    const rendered = render(<RouterProvider router={router} />);
+    try {
+      const title = await screen.findByRole('textbox', { name: 'Guarded task title' });
+      resizeTaskWorkspace(900);
+      fireEvent.change(title, { target: { value: 'Unsaved guarded title' } });
+      title.focus();
+      pointerClick(screen.getByRole('button', { name: 'Open navigation' }));
+      const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
+      pointerClick(within(drawer).getByRole('link', { name: 'Notes' }));
+
+      const guard = await screen.findByRole('alertdialog', { name: 'Discard draft?' });
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Navigation' })).not.toBeInTheDocument()
+      );
+      expect(within(guard).getByRole('button', { name: 'Keep editing' })).toHaveFocus();
+
+      resizeTaskWorkspace(844);
+      expect(screen.getByTestId('task-split-view')).toHaveAttribute('data-layout', 'overlay');
+      expect(within(guard).getByRole('button', { name: 'Keep editing' })).toHaveFocus();
+      await act(async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+      });
+
+      pointerClick(within(guard).getByRole('button', { name: 'Keep editing' }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      expect(screen.getByTestId('overlay-close-requests')).toHaveTextContent('0');
+      const taskDialog = screen.getByRole('dialog', { name: 'Task details' });
+      expect(taskDialog).toContainElement(title);
+      expect(taskDialog.closest('[aria-hidden="true"]')).toBeNull();
+      expect(title).toHaveValue('Unsaved guarded title');
+      expect(title).toHaveFocus();
+      expect(router.state.location.pathname).toBe('/tasks');
+    } finally {
+      rendered.unmount();
+    }
   });
 
   // @covers AC-100.6

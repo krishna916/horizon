@@ -39,6 +39,7 @@ interface DraftGuardApi {
   bypass: (action: () => void | Promise<unknown>) => Promise<void>;
   reset: () => void;
   isBlocked: boolean;
+  dialogToken: object | null;
   isPending: boolean;
   blockedCreateTraversal: boolean;
 }
@@ -220,10 +221,20 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
         if (blocker.status === 'blocked') blocker.reset();
       },
       isBlocked: blocker.status === 'blocked',
+      dialogToken: blocker.status === 'blocked' ? blocker.current : queuedAction,
       isPending,
       blockedCreateTraversal,
     }),
-    [register, clear, requestAction, bypass, blocker, isPending, blockedCreateTraversal]
+    [
+      register,
+      clear,
+      requestAction,
+      bypass,
+      blocker,
+      queuedAction,
+      isPending,
+      blockedCreateTraversal,
+    ]
   );
 
   async function discardAndProceed() {

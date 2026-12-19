@@ -2,6 +2,7 @@ import type { PointerEvent as ReactPointerEvent, ReactNode, KeyboardEvent } from
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { findOpenModal, focusFirstInScope, focusTargetSafely } from '@/lib/focus';
+import { useTaskDraftGuard } from './TaskDraftNavigationGuard';
 import { TaskOverlay } from './TaskOverlay';
 
 export const SPLITTER_PX = 5;
@@ -158,6 +159,9 @@ export function TaskSplitView({
   onCloseOverlay = () => {},
   overlayLabel = 'Task details',
 }: TaskSplitViewProps): React.JSX.Element {
+  const taskDraftGuardToken = useTaskDraftGuard()?.dialogToken ?? null;
+  const taskDraftGuardTokenRef = useRef(taskDraftGuardToken);
+  const [taskGuardTransitionToken, setTaskGuardTransitionToken] = useState<object | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const separatorRef = useRef<HTMLDivElement>(null);
   const dragPointerRef = useRef<number | null>(null);
@@ -181,6 +185,10 @@ export function TaskSplitView({
   const [layoutTransition, setLayoutTransition] = useState<LayoutTransitionSnapshot | null>(null);
   const detailHostRef = useRef(detailHost);
   const isOpenRef = useRef(isOpen);
+
+  useLayoutEffect(() => {
+    taskDraftGuardTokenRef.current = taskDraftGuardToken;
+  }, [taskDraftGuardToken]);
 
   useLayoutEffect(() => {
     isOpenRef.current = isOpen;
@@ -222,6 +230,11 @@ export function TaskSplitView({
         previousWidth !== null &&
         (previousWidth > 0 && previousWidth < OVERLAY_BELOW_PX) !==
           (width > 0 && width < OVERLAY_BELOW_PX);
+      if (crossedOverlayBoundary) {
+        const guardToken =
+          width > 0 && width < OVERLAY_BELOW_PX ? taskDraftGuardTokenRef.current : null;
+        setTaskGuardTransitionToken(guardToken);
+      }
       const detailHost = detailHostRef.current;
       if (crossedOverlayBoundary && isOpenRef.current && detailHost && workspaceRef.current) {
         const snapshot = captureLayoutTransition(
@@ -482,9 +495,11 @@ export function TaskSplitView({
         hidden={atOverlayWidth || !isOpen}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto"
       />
+      {/* The draft guard owns focus and modality until its action is resolved. */}
       {workspaceHost && (
         <TaskOverlay
           open={atOverlayWidth && isOpen}
+          modal={taskDraftGuardToken === null || taskGuardTransitionToken !== taskDraftGuardToken}
           onClose={onCloseOverlay}
           ariaLabel={overlayLabel}
           workspaceHost={workspaceHost}
