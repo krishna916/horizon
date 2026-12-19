@@ -68,6 +68,56 @@ async function flushRemovalRequest() {
 }
 
 describe('note image editor mechanics', () => {
+  it('keeps keyboard activation for upload actions from reaching ProseMirror keymaps', () => {
+    const { editor, mechanics } = makeEditor({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'before image' }] }],
+    });
+    let retryCount = 0;
+    let cancelCount = 0;
+    const onRetry = () => retryCount++;
+    const onCancel = () => cancelCount++;
+    const bubbledKeys: string[] = [];
+    try {
+      const adapter = createNoteImageEditorAdapter(editor, mechanics);
+      adapter.insertPlaceholder('keyboard-upload', editor.state.doc.content.size);
+      adapter.updatePlaceholder('keyboard-upload', {
+        filename: 'mobile.webp',
+        phase: 'Uploading',
+        progress: 10,
+        error: null,
+        retryable: true,
+        cancelable: true,
+        onRetry,
+        onCancel,
+      });
+      editor.view.dom.addEventListener('keydown', (event) => {
+        bubbledKeys.push((event as KeyboardEvent).key);
+      });
+
+      const retry = editor.view.dom.querySelector<HTMLButtonElement>(
+        '[data-placeholder-action="retry"]'
+      );
+      const cancel = editor.view.dom.querySelector<HTMLButtonElement>(
+        '[data-placeholder-action="cancel"]'
+      );
+      expect(retry).not.toBeNull();
+      expect(cancel).not.toBeNull();
+      for (const button of [retry, cancel]) {
+        for (const key of ['Enter', ' ']) {
+          button!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        }
+      }
+
+      expect(bubbledKeys).toEqual([]);
+      retry!.click();
+      cancel!.click();
+      expect({ retryCount, cancelCount }).toEqual({ retryCount: 1, cancelCount: 1 });
+    } finally {
+      editor.destroy();
+    }
+  });
+
   it('maps ordered pending anchors through actual text transactions', () => {
     const { editor, mechanics } = makeEditor({
       type: 'doc',

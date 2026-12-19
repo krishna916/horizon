@@ -1273,6 +1273,196 @@ for (const width of [1440, 768]) {
   });
 }
 
+async function openMobileNewImageNote(page: Page): Promise<void> {
+  const host = nonLoopbackIPv4();
+  const e2ePort = process.env.PLAYWRIGHT_PORT ?? '5174';
+  await page.goto(`http://${host}:${e2ePort}/notes/new`);
+  await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Note content editor', { exact: true })).toHaveText('');
+  const viewport = await page.evaluate(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }));
+  expect(viewport).toEqual({ width: 390, height: 844 });
+}
+
+async function chooseMobileInlineImage(
+  page: Page,
+  filename: string,
+  imageBytes: Buffer,
+  interaction: 'keyboard' | 'touch'
+): Promise<void> {
+  const insertImage = page.getByRole('button', { name: 'Insert image', exact: true });
+  await expect(insertImage).toBeVisible();
+  const chooserPromise = page.waitForEvent('filechooser');
+  if (interaction === 'touch') {
+    await insertImage.tap();
+  } else {
+    await insertImage.focus();
+    await expect(insertImage).toBeFocused();
+    await page.keyboard.press('Enter');
+  }
+  const chooser = await chooserPromise;
+  expect(await chooser.element().getAttribute('aria-label')).toBe('Choose inline images');
+  await chooser.setFiles({ name: filename, mimeType: 'image/webp', buffer: imageBytes });
+}
+
+async function expectMobileNoteHasNoHorizontalOverflow(page: Page): Promise<void> {
+  const geometry = await page.evaluate(() => {
+    const main = document.querySelector('main');
+    return {
+      viewportWidth: window.innerWidth,
+      documentScrollWidth: document.documentElement.scrollWidth,
+      mainClientWidth: main?.clientWidth ?? null,
+      mainScrollWidth: main?.scrollWidth ?? null,
+    };
+  });
+  expect(geometry.viewportWidth).toBe(390);
+  expect(geometry.documentScrollWidth).toBeLessThanOrEqual(geometry.viewportWidth);
+  expect(geometry.mainClientWidth).not.toBeNull();
+  expect(geometry.mainScrollWidth).toBeLessThanOrEqual(geometry.mainClientWidth ?? 0);
+}
+
+test.describe('Issue 100 390x844 touch-emulated inline image recovery', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test(
+    '390px first-image upload exposes progress and a keyboard cancel action',
+    { tag: ['@AC-100.9'] },
+    async ({ page }) => {
+      const imageBytes = await readFile(
+        new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+      );
+      const api = await installImageApi(page, imageBytes);
+      api.holdNextImageTransfer();
+      await openMobileNewImageNote(page);
+      await chooseMobileInlineImage(page, 'mobile-progress.webp', imageBytes, 'touch');
+      await api.waitForImageTransfer();
+      await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+
+      const placeholder = page.locator('[data-note-image-placeholder]');
+      await expect(placeholder).toHaveAttribute(
+        'aria-label',
+        'Inline image upload: mobile-progress.webp'
+      );
+      await expect(placeholder.locator('progress')).toHaveAttribute(
+        'aria-label',
+        'Uploading mobile-progress.webp'
+      );
+      await expect(
+        placeholder.getByRole('button', { name: 'Cancel image upload', exact: true })
+      ).toBeVisible();
+      await expectMobileNoteHasNoHorizontalOverflow(page);
+
+      const cancelUpload = placeholder.getByRole('button', {
+        name: 'Cancel image upload',
+        exact: true,
+      });
+      await cancelUpload.focus();
+      await expect(cancelUpload).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(placeholder).toHaveCount(0);
+      api.releaseImageTransferResponse();
+      await expect.poll(() => api.finalizeBodies.length).toBe(0);
+      expect(api.createBodies).toHaveLength(1);
+      expect(api.createBodies[0]).toMatchObject({ title: null, creationIntent: 'FILE_FIRST' });
+      expect(api.transferBodies).toEqual([imageBytes]);
+    }
+  );
+
+  test(
+    '390px first-image recovery retries uncertain upload and removal without overflow',
+    { tag: ['@AC-100.9'] },
+    async ({ page }) => {
+      const imageBytes = await readFile(
+        new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
+      );
+      const api = await installImageApi(page, imageBytes);
+      api.failTransferOnce();
+      api.failFinalizeResponseOnce();
+      api.holdCreateResponse();
+      await openMobileNewImageNote(page);
+      const editor = page.getByLabel('Note content editor', { exact: true });
+      const editorBeforeCreation = await editor.elementHandle();
+      await chooseMobileInlineImage(page, 'mobile-recovery.webp', imageBytes, 'keyboard');
+      await api.waitForCreateRequest();
+      await expect(page.locator('[data-note-image-placeholder]')).toContainText(
+        'mobile-recovery.webp'
+      );
+      api.releaseCreateResponse();
+
+      await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+      const uploads = page.getByRole('region', { name: 'Inline image uploads', exact: true });
+      const placeholder = page.locator('[data-note-image-placeholder]');
+      const retryUpload = placeholder.getByRole('button', {
+        name: 'Retry image upload',
+        exact: true,
+      });
+      await expect(retryUpload).toBeVisible();
+      await expectMobileNoteHasNoHorizontalOverflow(page);
+      await retryUpload.focus();
+      await expect(retryUpload).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(placeholder.getByRole('status')).toContainText('Checking image status');
+      await expect(uploads.getByText('Checking save status', { exact: true })).toBeVisible();
+      await retryUpload.click();
+
+      await expect(page.locator('[data-note-image] img')).toBeVisible();
+      const editorAfterCreation = await page
+        .getByLabel('Note content editor', { exact: true })
+        .elementHandle();
+      expect(
+        await editorAfterCreation?.evaluate(
+          (current, previous) => current === previous,
+          editorBeforeCreation
+        )
+      ).toBe(true);
+      expect(api.createBodies).toHaveLength(1);
+      expect(api.createBodies[0]).toMatchObject({ title: null, creationIntent: 'FILE_FIRST' });
+      expect(api.transferBodies).toEqual([imageBytes, imageBytes]);
+      expect(api.finalizeRequests).toHaveLength(2);
+      expect(api.finalizeRequests[1]).toEqual(api.finalizeRequests[0]);
+      expect(api.finalizeBodies[1]).toEqual(api.finalizeBodies[0]);
+      await expectMobileNoteHasNoHorizontalOverflow(page);
+
+      const imageNode = page.locator('[data-note-image]');
+      await imageNode.click();
+      await page.keyboard.press('Delete');
+      const confirmation = page.getByRole('alertdialog', {
+        name: 'Remove inline image?',
+        exact: true,
+      });
+      await expect(confirmation).toBeVisible();
+      const cancelRemoval = confirmation.getByRole('button', { name: 'Cancel', exact: true });
+      await expect(cancelRemoval).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(confirmation).toHaveCount(0);
+      await expect(imageNode).toBeVisible();
+
+      api.failNextRemoval('reject');
+      await imageNode.click();
+      await page.keyboard.press('Delete');
+      await expect(confirmation).toBeVisible();
+      const confirmRemoval = confirmation.getByRole('button', {
+        name: 'Confirm removal',
+        exact: true,
+      });
+      await confirmRemoval.focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('alert')).toContainText('result is unknown');
+      const retryRemoval = page.getByRole('button', { name: 'Retry image removal', exact: true });
+      await expect(retryRemoval).toBeVisible();
+      await expectMobileNoteHasNoHorizontalOverflow(page);
+      await retryRemoval.focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('[data-note-image]')).toHaveCount(0);
+      expect(api.removalRequests).toHaveLength(2);
+      expect(api.removalRequests[1]).toEqual(api.removalRequests[0]);
+      await expectMobileNoteHasNoHorizontalOverflow(page);
+    }
+  );
+});
+
 test('mocked API archive, trash, and restore preserve an image-only Note', async ({ page }) => {
   const imageBytes = await readFile(
     new URL('../../../server/src/test/resources/file/fixtures/static.webp', import.meta.url)
