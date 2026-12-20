@@ -240,6 +240,7 @@ describe('TaskDetailView', () => {
     const formattingEditor = await screen.findByLabelText('Task description editor');
     fireEvent.keyDown(formattingEditor, { key: 'a', ctrlKey: true });
     fireEvent.click(screen.getByRole('button', { name: 'Bold' }));
+    expect(screen.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText('No changes')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 

@@ -817,6 +817,9 @@ function updatePlaceholderButton(
     button.textContent = label;
     button.className = 'font-medium underline';
     button.addEventListener('mousedown', (event) => event.preventDefault());
+    button.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+    });
     button.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();

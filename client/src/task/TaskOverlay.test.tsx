@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { TaskOverlay } from './TaskOverlay';
 
@@ -116,6 +116,34 @@ describe('TaskOverlay', () => {
     );
     fireEvent.pointerDown(await screen.findByTestId('task-overlay-backdrop'));
     expect(onClose).toHaveBeenCalledTimes(1);
+    workspace.remove();
+  });
+
+  it('does not dismiss through a Task draft guard during the modal handoff', async () => {
+    const onClose = vi.fn();
+    const workspace = document.createElement('div');
+    document.body.append(workspace);
+    render(
+      <>
+        <div role="alertdialog" data-state="open">
+          <button type="button">Keep editing</button>
+        </div>
+        <TaskOverlay open modal={false} onClose={onClose} workspaceHost={workspace}>
+          <p>Details content</p>
+        </TaskOverlay>
+      </>
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: 'Task details' });
+    const keepEditing = screen.getByRole('button', { name: 'Keep editing' });
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+
+    fireEvent.pointerDown(keepEditing, { button: 0, pointerId: 1, pointerType: 'mouse' });
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog).toBeInTheDocument();
     workspace.remove();
   });
 });

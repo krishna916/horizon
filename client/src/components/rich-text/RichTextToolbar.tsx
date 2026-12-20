@@ -16,7 +16,8 @@ import {
   Trash2,
   Unlink,
 } from 'lucide-react';
-import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
+import { useEditorState } from '@tiptap/react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/core';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -40,25 +41,30 @@ export function RichTextToolbar({
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [href, setHref] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
-  const [, rerenderForSelection] = useReducer((version: number) => version + 1, 0);
   const linkInputRef = useRef<HTMLInputElement>(null);
-  const linkActive = editor.isActive('link');
+  const toolbarState = useEditorState({
+    editor,
+    selector: ({ editor: currentEditor }) => ({
+      bold: currentEditor.isActive('bold'),
+      italic: currentEditor.isActive('italic'),
+      heading1: currentEditor.isActive('heading', { level: 1 }),
+      heading2: currentEditor.isActive('heading', { level: 2 }),
+      heading3: currentEditor.isActive('heading', { level: 3 }),
+      bulletList: currentEditor.isActive('bulletList'),
+      orderedList: currentEditor.isActive('orderedList'),
+      link: currentEditor.isActive('link'),
+      codeBlock: currentEditor.isActive('codeBlock'),
+      blockquote: currentEditor.isActive('blockquote'),
+      table: currentEditor.isActive('table'),
+    }),
+  });
+  const linkActive = toolbarState.link;
 
   function openLinkDialog() {
     setHref(String(editor.getAttributes('link').href ?? ''));
     setLinkError(null);
     setLinkDialogOpen(true);
   }
-
-  useEffect(() => {
-    const updateSelection = () => rerenderForSelection();
-    editor.on('selectionUpdate', updateSelection);
-    editor.on('transaction', updateSelection);
-    return () => {
-      editor.off('selectionUpdate', updateSelection);
-      editor.off('transaction', updateSelection);
-    };
-  }, [editor]);
 
   useEffect(() => {
     if (linkDialogOpen) linkInputRef.current?.focus();
@@ -114,43 +120,43 @@ export function RichTextToolbar({
         'Bold',
         <Bold />,
         () => editor.chain().focus().toggleBold().run(),
-        editor.isActive('bold')
+        toolbarState.bold
       )}
       {toolbarButton(
         'Italic',
         <Italic />,
         () => editor.chain().focus().toggleItalic().run(),
-        editor.isActive('italic')
+        toolbarState.italic
       )}
       {toolbarButton(
         'Heading 1',
         <Heading1 />,
         () => editor.chain().focus().toggleHeading({ level: 1 }).run(),
-        editor.isActive('heading', { level: 1 })
+        toolbarState.heading1
       )}
       {toolbarButton(
         'Heading 2',
         <Heading2 />,
         () => editor.chain().focus().toggleHeading({ level: 2 }).run(),
-        editor.isActive('heading', { level: 2 })
+        toolbarState.heading2
       )}
       {toolbarButton(
         'Heading 3',
         <Heading3 />,
         () => editor.chain().focus().toggleHeading({ level: 3 }).run(),
-        editor.isActive('heading', { level: 3 })
+        toolbarState.heading3
       )}
       {toolbarButton(
         'Bullet list',
         <List />,
         () => editor.chain().focus().toggleBulletList().run(),
-        editor.isActive('bulletList')
+        toolbarState.bulletList
       )}
       {toolbarButton(
         'Numbered list',
         <ListOrdered />,
         () => editor.chain().focus().toggleOrderedList().run(),
-        editor.isActive('orderedList')
+        toolbarState.orderedList
       )}
       {toolbarButton('Link', <LinkIcon />, openLinkDialog, linkActive)}
       {onChooseImage && toolbarButton('Insert image', <ImagePlus />, onChooseImage)}
@@ -158,13 +164,13 @@ export function RichTextToolbar({
         'Code block',
         <Code />,
         () => editor.chain().focus().toggleCodeBlock().run(),
-        editor.isActive('codeBlock')
+        toolbarState.codeBlock
       )}
       {toolbarButton(
         'Blockquote',
         <Quote />,
         () => editor.chain().focus().toggleBlockquote().run(),
-        editor.isActive('blockquote')
+        toolbarState.blockquote
       )}
       {toolbarButton('Horizontal rule', <Minus />, () =>
         editor.chain().focus().setHorizontalRule().run()
@@ -177,35 +183,35 @@ export function RichTextToolbar({
         <Plus />,
         () => editor.chain().focus().addRowAfter().run(),
         false,
-        !editor.isActive('table')
+        !toolbarState.table
       )}
       {toolbarButton(
         'Add table column',
         <Plus />,
         () => editor.chain().focus().addColumnAfter().run(),
         false,
-        !editor.isActive('table')
+        !toolbarState.table
       )}
       {toolbarButton(
         'Delete table row',
         <Trash2 />,
         () => editor.chain().focus().deleteRow().run(),
         false,
-        !editor.isActive('table')
+        !toolbarState.table
       )}
       {toolbarButton(
         'Delete table column',
         <Trash2 />,
         () => editor.chain().focus().deleteColumn().run(),
         false,
-        !editor.isActive('table')
+        !toolbarState.table
       )}
       {toolbarButton(
         'Delete table',
         <Unlink />,
         () => editor.chain().focus().deleteTable().run(),
         false,
-        !editor.isActive('table')
+        !toolbarState.table
       )}
       {toolbarEnd && <span className="ml-auto flex shrink-0 items-center">{toolbarEnd}</span>}
       {linkDialogOpen && (

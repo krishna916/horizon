@@ -3,7 +3,8 @@ import { useEffect, useRef } from 'react';
 export function useNoteModal(
   open: boolean,
   onCancel: () => void,
-  onRestoreFallbackFocus?: () => void
+  onRestoreFallbackFocus?: () => void,
+  restoreFallbackWhenPreviousFocusIsUnsafe = false
 ) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const onCancelRef = useRef(onCancel);
@@ -73,10 +74,18 @@ export function useNoteModal(
       dialog.removeEventListener('keydown', containFocus);
       if (dialog.open && typeof dialog.close === 'function') dialog.close();
       else dialog.removeAttribute('open');
-      if (previousFocus?.isConnected) previousFocus.focus();
-      if (document.activeElement !== previousFocus) onRestoreFallbackFocusRef.current?.();
+      const previousFocusIsSafe =
+        previousFocus?.isConnected &&
+        (!restoreFallbackWhenPreviousFocusIsUnsafe ||
+          (previousFocus !== document.body &&
+            !previousFocus.closest('[inert]') &&
+            !previousFocus.closest('[aria-hidden="true"]')));
+      if (previousFocusIsSafe) previousFocus.focus();
+      if (!previousFocusIsSafe || document.activeElement !== previousFocus) {
+        onRestoreFallbackFocusRef.current?.();
+      }
     };
-  }, [open]);
+  }, [open, restoreFallbackWhenPreviousFocusIsUnsafe]);
 
   return dialogRef;
 }

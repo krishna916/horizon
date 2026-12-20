@@ -1,0 +1,32 @@
+{
+  "viewport": {
+    "width": 390,
+    "height": 844
+  },
+  "dialog": {
+    "left": 19,
+    "right": 371,
+    "top": 301.203125,
+    "bottom": 542.796875
+  },
+  "controls": [
+    {
+      "name": "Cancel",
+      "bounds": {
+        "left": 169.921875,
+        "right": 239.015625,
+        "top": 489.796875,
+        "bottom": 521.796875
+      }
+    },
+    {
+      "name": "Remove file",
+      "bounds": {
+        "left": 247.015625,
+        "right": 350,
+        "top": 489.796875,
+        "bottom": 521.796875
+      }
+    }
+  ]
+}

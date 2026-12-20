@@ -164,6 +164,21 @@ describe('NoteFilesSection', () => {
     expect(screen.getByText('itinerary.pdf')).toBeInTheDocument();
   });
 
+  // @covers AC-100.2, AC-100.4
+  it('keeps full long filenames in committed-file and retry action names', () => {
+    const filename = 'issue-100-long-filename-for-mobile-notes-attachment-layout-regression.txt';
+    renderFiles({
+      files: [{ ...attachment, originalFilename: filename }],
+      entries: [entry({ filename, phase: 'outcome-unknown', fileId: attachment.fileId })],
+    });
+
+    expect(screen.getByRole('button', { name: `Preview ${filename}` })).toBeEnabled();
+    expect(screen.getByRole('button', { name: `Download ${filename}` })).toBeEnabled();
+    expect(screen.getByRole('button', { name: `Remove ${filename}` })).toBeEnabled();
+    expect(screen.getByRole('button', { name: `Retry upload ${filename}` })).toBeEnabled();
+    expect(screen.getByText('Checking upload status · 1 KB')).toBeInTheDocument();
+  });
+
   it('fails closed while policy is unavailable and provides a retry', () => {
     const { props } = renderFiles({ policy: null, policyError: true });
 

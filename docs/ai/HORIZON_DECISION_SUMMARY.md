@@ -75,10 +75,9 @@ Settings
 ## Navigation Pattern
 
 ```
-List ↓ Side Panel ↓ Full Page
+Tasks: List ↓ Side Panel ↓ Full Page
+Notes: List ↓ Full Page (direct editor; no Notes side panel)
 ```
-
-Tasks and Notes behave identically.
 
 ---
 

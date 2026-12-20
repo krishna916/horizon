@@ -1,5 +1,9 @@
 import type { PointerEvent as ReactPointerEvent, ReactNode, KeyboardEvent } from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { findOpenModal, focusFirstInScope, focusTargetSafely } from '@/lib/focus';
+import { useShellNavigation } from '@/lib/ShellNavigationContext';
+import { useTaskDraftGuard } from './TaskDraftNavigationGuard';
 import { TaskOverlay } from './TaskOverlay';
 
 export const SPLITTER_PX = 5;
@@ -22,6 +26,137 @@ const clamp = (value: number, min: number, max: number) => Math.min(Math.max(val
 const toPercent = (pixels: number, innerWidth: number) =>
   Number(((pixels / innerWidth) * 100).toFixed(2));
 
+interface ScrollPosition {
+  readonly element: HTMLElement;
+  readonly top: number;
+  readonly left: number;
+}
+
+interface ContentEditableSelection {
+  readonly root: HTMLElement;
+  readonly anchorNode: Node;
+  readonly anchorOffset: number;
+  readonly focusNode: Node;
+  readonly focusOffset: number;
+}
+
+interface LayoutTransitionSnapshot {
+  readonly id: number;
+  readonly activeElement: HTMLElement | null;
+  readonly selectionStart: number | null;
+  readonly selectionEnd: number | null;
+  readonly selectionDirection: 'forward' | 'backward' | 'none' | null;
+  readonly contentEditableSelection: ContentEditableSelection | null;
+  readonly scrollPositions: ScrollPosition[];
+  readonly previousDetailSlot: HTMLElement | null;
+}
+
+function isScrollContainer(element: HTMLElement): boolean {
+  const style = window.getComputedStyle(element);
+  return (
+    /auto|scroll|overlay/.test(`${style.overflow} ${style.overflowX} ${style.overflowY}`) ||
+    element.scrollHeight > element.clientHeight ||
+    element.scrollWidth > element.clientWidth
+  );
+}
+
+function captureLayoutTransition(
+  id: number,
+  host: HTMLElement,
+  workspace: HTMLElement,
+  preferredActiveElement?: HTMLElement | null
+): LayoutTransitionSnapshot {
+  let activeElement: HTMLElement | null = null;
+  if (preferredActiveElement && host.contains(preferredActiveElement)) {
+    activeElement = preferredActiveElement;
+  } else if (
+    document.activeElement instanceof HTMLElement &&
+    document.activeElement !== document.body
+  ) {
+    activeElement = document.activeElement;
+  }
+  let selectionStart: number | null = null;
+  let selectionEnd: number | null = null;
+  let selectionDirection: 'forward' | 'backward' | 'none' | null = null;
+  let contentEditableSelection: ContentEditableSelection | null = null;
+  if (activeElement instanceof HTMLInputElement || activeElement instanceof HTMLTextAreaElement) {
+    try {
+      selectionStart = activeElement.selectionStart;
+      selectionEnd = activeElement.selectionEnd;
+      selectionDirection = activeElement.selectionDirection;
+    } catch {
+      // Some input types do not expose a text selection.
+    }
+  } else if (activeElement) {
+    const root = activeElement.closest<HTMLElement>('[contenteditable="true"]');
+    const selection = window.getSelection();
+    if (
+      root &&
+      host.contains(root) &&
+      selection?.anchorNode &&
+      selection.focusNode &&
+      root.contains(selection.anchorNode) &&
+      root.contains(selection.focusNode)
+    ) {
+      contentEditableSelection = {
+        root,
+        anchorNode: selection.anchorNode,
+        anchorOffset: selection.anchorOffset,
+        focusNode: selection.focusNode,
+        focusOffset: selection.focusOffset,
+      };
+    }
+  }
+
+  const previousDetailSlot = host.parentElement;
+  const candidates = new Set<HTMLElement>();
+  if (previousDetailSlot) candidates.add(previousDetailSlot);
+  host.querySelectorAll<HTMLElement>('*').forEach((element) => {
+    if (isScrollContainer(element)) candidates.add(element);
+  });
+  for (
+    let ancestor = previousDetailSlot?.parentElement ?? null;
+    ancestor;
+    ancestor = ancestor.parentElement
+  ) {
+    if (isScrollContainer(ancestor)) candidates.add(ancestor);
+    if (ancestor === workspace) break;
+  }
+
+  return {
+    id,
+    activeElement,
+    selectionStart,
+    selectionEnd,
+    selectionDirection,
+    contentEditableSelection,
+    scrollPositions: Array.from(candidates, (element) => ({
+      element,
+      top: element.scrollTop,
+      left: element.scrollLeft,
+    })),
+    previousDetailSlot,
+  };
+}
+
+function restoreScrollPositions(snapshot: LayoutTransitionSnapshot, host: HTMLElement): void {
+  for (const position of snapshot.scrollPositions) {
+    const element =
+      position.element === snapshot.previousDetailSlot ? host.parentElement : position.element;
+    if (!element?.isConnected) continue;
+    element.scrollTop = clamp(
+      position.top,
+      0,
+      Math.max(0, element.scrollHeight - element.clientHeight)
+    );
+    element.scrollLeft = clamp(
+      position.left,
+      0,
+      Math.max(0, element.scrollWidth - element.clientWidth)
+    );
+  }
+}
+
 export function TaskSplitView({
   list,
   detail,
@@ -31,15 +166,78 @@ export function TaskSplitView({
   onCloseOverlay = () => {},
   overlayLabel = 'Task details',
 }: TaskSplitViewProps): React.JSX.Element {
+  const { drawerOpen: navigationDrawerOpen, closeDrawer: closeNavigationDrawer } =
+    useShellNavigation();
+  const taskDraftGuard = useTaskDraftGuard();
+  const taskDraftGuardToken = taskDraftGuard?.dialogToken ?? null;
+  const taskDraftGuardTokenRef = useRef(taskDraftGuardToken);
+  const [taskGuardTransitionToken, setTaskGuardTransitionToken] = useState<object | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const separatorRef = useRef<HTMLDivElement>(null);
   const dragPointerRef = useRef<number | null>(null);
+  const inlineDetailSlotRef = useRef<HTMLDivElement | null>(null);
+  const overlayDetailSlotRef = useRef<HTMLDivElement | null>(null);
+  const overlayContentRef = useRef<HTMLDivElement | null>(null);
+  const previousMeasuredWidthRef = useRef<number | null>(null);
+  const transitionIdRef = useRef(0);
+  const restoredTransitionIdRef = useRef(0);
+  const layoutTransitionRef = useRef<LayoutTransitionSnapshot | null>(null);
+  const lastDetailFocusRef = useRef<HTMLElement | null>(null);
   const [workspaceHost, setWorkspaceHost] = useState<HTMLDivElement | null>(null);
+  const [detailHost] = useState(() => {
+    const host = document.createElement('div');
+    host.dataset.testid = 'task-detail-host';
+    host.className = 'h-full min-h-0';
+    return host;
+  });
+  const [, setOverlayDetailSlotState] = useState<HTMLDivElement | null>(null);
+  const [, setOverlayContentState] = useState<HTMLDivElement | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const [layoutTransition, setLayoutTransition] = useState<LayoutTransitionSnapshot | null>(null);
+  const detailHostRef = useRef(detailHost);
+  const isOpenRef = useRef(isOpen);
+
+  useLayoutEffect(() => {
+    taskDraftGuardTokenRef.current = taskDraftGuardToken;
+  }, [taskDraftGuardToken]);
+
+  useEffect(() => {
+    const rememberDetailFocus = (event: FocusEvent) => {
+      const target = event.target;
+      const host = detailHostRef.current;
+      if (target instanceof HTMLElement && host?.contains(target)) {
+        lastDetailFocusRef.current = target;
+      }
+    };
+    document.addEventListener('focusin', rememberDetailFocus);
+    return () => document.removeEventListener('focusin', rememberDetailFocus);
+  }, []);
+
+  useLayoutEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
 
   const setWorkspaceRoot = useCallback((element: HTMLDivElement | null) => {
     workspaceRef.current = element;
     setWorkspaceHost(element);
+    if (!element) detailHostRef.current?.remove();
+  }, []);
+
+  const setInlineDetailSlot = useCallback((element: HTMLDivElement | null) => {
+    inlineDetailSlotRef.current = element;
+  }, []);
+
+  const setOverlayDetailSlot = useCallback((element: HTMLDivElement | null) => {
+    overlayDetailSlotRef.current = element;
+    setOverlayDetailSlotState(element);
+    if (element && isOpenRef.current && detailHostRef.current) {
+      element.append(detailHostRef.current);
+    }
+  }, []);
+
+  const setOverlayContent = useCallback((element: HTMLDivElement | null) => {
+    overlayContentRef.current = element;
+    setOverlayContentState(element);
   }, []);
 
   useEffect(() => {
@@ -47,11 +245,47 @@ export function TaskSplitView({
     if (!workspace || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width;
-      if (width !== undefined) setWorkspaceWidth(width);
+      if (width === undefined) return;
+
+      const previousWidth = previousMeasuredWidthRef.current;
+      previousMeasuredWidthRef.current = width;
+      const crossedOverlayBoundary =
+        previousWidth !== null &&
+        (previousWidth > 0 && previousWidth < OVERLAY_BELOW_PX) !==
+          (width > 0 && width < OVERLAY_BELOW_PX);
+      if (crossedOverlayBoundary) {
+        const guardToken =
+          width > 0 && width < OVERLAY_BELOW_PX ? taskDraftGuardTokenRef.current : null;
+        setTaskGuardTransitionToken(guardToken);
+      }
+      const detailHost = detailHostRef.current;
+      if (crossedOverlayBoundary && isOpenRef.current && detailHost && workspaceRef.current) {
+        const activeGuard =
+          document.activeElement instanceof HTMLElement &&
+          document.activeElement.closest('[role="alertdialog"][data-state="open"]') !== null;
+        const snapshot = captureLayoutTransition(
+          ++transitionIdRef.current,
+          detailHost,
+          workspaceRef.current,
+          activeGuard ? lastDetailFocusRef.current : undefined
+        );
+        layoutTransitionRef.current = snapshot;
+        setLayoutTransition(snapshot);
+      }
+      setWorkspaceWidth(width);
     });
     observer.observe(workspace);
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    if (!layoutTransition) return;
+    const transitionId = layoutTransition.id;
+    const timeout = window.setTimeout(() => {
+      setLayoutTransition((current) => (current?.id === transitionId ? null : current));
+    }, 0);
+    return () => window.clearTimeout(timeout);
+  }, [layoutTransition]);
 
   const innerWidth = Math.max(0, workspaceWidth - SPLITTER_PX);
   const minimumListRatio = innerWidth ? toPercent(LIST_MIN_PX, innerWidth) : 0;
@@ -61,6 +295,116 @@ export function TaskSplitView({
     : 0;
   const actualListRatio = innerWidth ? toPercent(listPixels, innerWidth) : listRatio;
   const atOverlayWidth = workspaceWidth > 0 && workspaceWidth < OVERLAY_BELOW_PX;
+  const overlayIsModal =
+    taskDraftGuardToken === null
+      ? !navigationDrawerOpen
+      : taskGuardTransitionToken !== taskDraftGuardToken;
+  let onOverlayGuardEscape: ((event: Event) => void) | undefined;
+  if (taskDraftGuardToken !== null) {
+    onOverlayGuardEscape = taskDraftGuard?.handleEscape;
+  } else if (navigationDrawerOpen) {
+    onOverlayGuardEscape = closeNavigationDrawer;
+  }
+
+  const restoreLayoutTransitionFocus = useCallback(() => {
+    const snapshot = layoutTransitionRef.current;
+    const host = detailHostRef.current;
+    const destination = atOverlayWidth ? overlayDetailSlotRef.current : inlineDetailSlotRef.current;
+    if (
+      !snapshot ||
+      !host ||
+      !isOpenRef.current ||
+      !destination ||
+      host.parentElement !== destination
+    ) {
+      return;
+    }
+    const activeModal = findOpenModal(overlayContentRef.current);
+    if (activeModal) {
+      if (!activeModal.contains(document.activeElement)) focusFirstInScope(activeModal);
+      return;
+    }
+    if (snapshot.id <= restoredTransitionIdRef.current) return;
+
+    restoredTransitionIdRef.current = snapshot.id;
+    restoreScrollPositions(snapshot, host);
+
+    if (atOverlayWidth) {
+      const target = snapshot.activeElement;
+      if (target && host.contains(target)) {
+        if (!focusTargetSafely(target, overlayContentRef.current)) focusFirstInScope(host);
+      } else {
+        focusFirstInScope(host);
+      }
+    } else {
+      const target = snapshot.activeElement;
+      if (target && host.contains(target)) {
+        if (!focusTargetSafely(target, workspaceRef.current)) focusFirstInScope(host);
+      } else if (target && focusScopeContains(target, overlayContentRef.current)) {
+        focusFirstInScope(host);
+      }
+    }
+
+    const activeTarget = snapshot.activeElement;
+    if (
+      activeTarget &&
+      host.contains(activeTarget) &&
+      document.activeElement === activeTarget &&
+      (activeTarget instanceof HTMLInputElement || activeTarget instanceof HTMLTextAreaElement) &&
+      snapshot.selectionStart !== null &&
+      snapshot.selectionEnd !== null
+    ) {
+      try {
+        activeTarget.setSelectionRange(
+          snapshot.selectionStart,
+          snapshot.selectionEnd,
+          snapshot.selectionDirection ?? 'none'
+        );
+      } catch {
+        // Some input types do not expose a text selection.
+      }
+    }
+
+    const contentEditableSelection = snapshot.contentEditableSelection;
+    if (
+      contentEditableSelection &&
+      activeTarget &&
+      document.activeElement === activeTarget &&
+      contentEditableSelection.root.isConnected &&
+      host.contains(contentEditableSelection.root) &&
+      contentEditableSelection.root.contains(contentEditableSelection.anchorNode) &&
+      contentEditableSelection.root.contains(contentEditableSelection.focusNode)
+    ) {
+      const selection = window.getSelection();
+      if (selection) {
+        try {
+          if (typeof selection.setBaseAndExtent === 'function') {
+            selection.setBaseAndExtent(
+              contentEditableSelection.anchorNode,
+              contentEditableSelection.anchorOffset,
+              contentEditableSelection.focusNode,
+              contentEditableSelection.focusOffset
+            );
+          } else {
+            const range = document.createRange();
+            range.setStart(
+              contentEditableSelection.anchorNode,
+              contentEditableSelection.anchorOffset
+            );
+            range.setEnd(contentEditableSelection.focusNode, contentEditableSelection.focusOffset);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        } catch {
+          // A changed editor document may invalidate the captured text offsets.
+        }
+      }
+    }
+
+    if (layoutTransitionRef.current?.id === snapshot.id) {
+      layoutTransitionRef.current = null;
+    }
+  }, [atOverlayWidth]);
 
   const updateFromPointer = useCallback(
     (clientX: number) => {
@@ -141,44 +485,33 @@ export function TaskSplitView({
     onListRatioChange(Number(next.toFixed(2)));
   };
 
-  if (atOverlayWidth) {
-    return (
-      <div
-        ref={setWorkspaceRoot}
-        data-testid="task-split-view"
-        data-layout="overlay"
-        className="relative flex h-full min-h-0 w-full"
-      >
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">{list}</div>
-        {workspaceHost && (
-          <TaskOverlay
-            open={isOpen}
-            onClose={onCloseOverlay}
-            ariaLabel={overlayLabel}
-            workspaceHost={workspaceHost}
-          >
-            {detail}
-          </TaskOverlay>
-        )}
-      </div>
-    );
-  }
+  useLayoutEffect(() => {
+    const host = detailHostRef.current;
+    const destination = atOverlayWidth ? overlayDetailSlotRef.current : inlineDetailSlotRef.current;
+    if (host) {
+      if (!isOpen) {
+        host.remove();
+      } else if (destination && host.parentElement !== destination) {
+        destination.append(host);
+      }
+    }
+  });
 
   return (
     <div
       ref={setWorkspaceRoot}
       data-testid="task-split-view"
-      data-layout="split"
-      className="relative flex h-full min-h-0 w-full overflow-hidden"
+      data-layout={atOverlayWidth ? 'overlay' : 'split'}
+      className={`relative flex h-full min-h-0 w-full${atOverlayWidth ? '' : ' overflow-hidden'}`}
     >
       <div
         data-testid="task-list-pane"
-        className="min-h-0 min-w-0 overflow-y-auto"
-        style={{ width: `${listPixels}px` }}
+        className={`min-h-0 min-w-0 overflow-y-auto ${atOverlayWidth ? 'flex-1' : 'shrink-0'}`}
+        style={{ width: atOverlayWidth ? undefined : `${listPixels}px` }}
       >
         {list}
       </div>
-      {isOpen && (workspaceWidth === 0 || workspaceWidth >= OVERLAY_BELOW_PX) && (
+      {!atOverlayWidth && isOpen && (
         // A focusable separator is the ARIA pattern for keyboard-operable split panes.
         // eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions
         <div
@@ -196,11 +529,32 @@ export function TaskSplitView({
           className="relative z-10 h-full w-[5px] shrink-0 cursor-col-resize touch-none bg-border before:absolute before:inset-y-0 before:-left-2 before:w-[21px] before:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
       )}
-      {isOpen && (workspaceWidth === 0 || workspaceWidth >= OVERLAY_BELOW_PX) && (
-        <div data-testid="task-detail-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-          {detail}
-        </div>
+      <div
+        ref={setInlineDetailSlot}
+        data-testid="task-detail-pane"
+        hidden={atOverlayWidth || !isOpen}
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto"
+      />
+      {/* The draft guard owns focus and modality until its action is resolved. */}
+      {workspaceHost && (
+        <TaskOverlay
+          open={atOverlayWidth && isOpen}
+          modal={overlayIsModal}
+          onGuardEscape={onOverlayGuardEscape}
+          onClose={onCloseOverlay}
+          ariaLabel={overlayLabel}
+          workspaceHost={workspaceHost}
+          layoutTransition={layoutTransition !== null}
+          onLayoutTransitionFocus={restoreLayoutTransitionFocus}
+          onContentChange={setOverlayContent}
+          onDetailSlotChange={setOverlayDetailSlot}
+        />
       )}
+      {detailHost && isOpen ? createPortal(detail, detailHost) : null}
     </div>
   );
+}
+
+function focusScopeContains(target: HTMLElement, scope: HTMLElement | null): boolean {
+  return Boolean(scope && (target === scope || scope.contains(target)));
 }

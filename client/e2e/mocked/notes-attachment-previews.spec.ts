@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { readFile } from 'node:fs/promises';
 import type { ElementHandle, Locator, Page, Route, TestInfo } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
@@ -85,6 +86,7 @@ interface MockAttachmentFixture {
   readonly format: 'MD' | 'MERMAID' | 'PDF';
   readonly bytes: Buffer;
   readonly contentType: string;
+  readonly downloadContentType?: string;
 }
 
 async function installMockAttachmentApi(
@@ -318,7 +320,7 @@ async function installMockAttachmentApi(
             : markdownFilename;
       const contentType =
         attachmentFixture?.fileId === requestedFileId
-          ? attachmentFixture.contentType
+          ? (attachmentFixture.downloadContentType ?? attachmentFixture.contentType)
           : requestedFileId === officeFileId
             ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
             : 'text/markdown; charset=UTF-8';
@@ -1740,3 +1742,169 @@ test(
     }
   }
 );
+
+test.describe('integrated attachment preview on mobile', () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test(
+    '390px editor keeps long preview actions, loading recovery, touch and focus usable',
+    { tag: ['@AC-100.11'] },
+    async ({ page }, testInfo) => {
+      const mobileFilename = `${'quarterly-preview-mobile-'.repeat(4)}notes.md`;
+      const mobileFileId = 'f68494b2-7cc8-4821-8921-97ecb96ab078';
+      const mobileBytes = Buffer.from(
+        '# Mobile integrated preview\n\nThe original attachment remains downloadable.',
+        'utf8'
+      );
+      const fixture: MockAttachmentFixture = {
+        fileId: mobileFileId,
+        originalFilename: mobileFilename,
+        format: 'MD',
+        bytes: mobileBytes,
+        contentType: 'text/plain; charset=UTF-8',
+        downloadContentType: 'text/markdown; charset=UTF-8',
+      };
+      const api = await installMockAttachmentApi(page, fixture);
+      await openMockEditor(page, 1);
+      const editor = page.locator('.tiptap[contenteditable="true"]');
+      await expect(editor).toBeVisible();
+      const editorTextBefore = await editor.innerText();
+      const routeBefore = page.url();
+      const main = page.getByRole('main');
+      const trigger = page.getByRole('button', {
+        name: `Preview ${mobileFilename}`,
+        exact: true,
+      });
+      await trigger.scrollIntoViewIfNeeded();
+      await expect(trigger).toBeVisible();
+      const mainScrollBefore = await main.evaluate((element) => element.scrollTop);
+
+      const assertEditorContext = async () => {
+        expect(page.url()).toBe(routeBefore);
+        expect(await editor.innerText()).toBe(editorTextBefore);
+        await expect
+          .poll(() => main.evaluate((element) => element.scrollTop))
+          .toBe(mainScrollBefore);
+        const metrics = await page.evaluate(() => ({
+          documentWidth: document.documentElement.scrollWidth,
+          viewportWidth: window.innerWidth,
+        }));
+        expect(metrics.viewportWidth).toBe(390);
+        expect(metrics.documentWidth).toBeLessThanOrEqual(metrics.viewportWidth);
+      };
+
+      const assertDialogBounds = async (dialog: Locator) => {
+        const dialogBounds = await dialog.boundingBox();
+        if (!dialogBounds) throw new Error('The integrated preview dialog has no visible bounds.');
+        expect(dialogBounds.x).toBeGreaterThanOrEqual(0);
+        expect(dialogBounds.y).toBeGreaterThanOrEqual(0);
+        expect(dialogBounds.x + dialogBounds.width).toBeLessThanOrEqual(391);
+        expect(dialogBounds.y + dialogBounds.height).toBeLessThanOrEqual(845);
+        for (const name of ['Close', 'Download original']) {
+          const control = dialog.getByRole('button', { name, exact: true });
+          await expect(control).toBeVisible();
+          const bounds = await control.boundingBox();
+          if (!bounds) throw new Error(`The ${name} control has no visible bounds.`);
+          expect(bounds.x).toBeGreaterThanOrEqual(dialogBounds.x - 1);
+          expect(bounds.y).toBeGreaterThanOrEqual(dialogBounds.y - 1);
+          expect(bounds.x + bounds.width).toBeLessThanOrEqual(
+            dialogBounds.x + dialogBounds.width + 1
+          );
+          expect(bounds.y + bounds.height).toBeLessThanOrEqual(
+            dialogBounds.y + dialogBounds.height + 1
+          );
+        }
+      };
+
+      const dialog = page.getByRole('dialog', { name: mobileFilename, exact: true });
+      const loadingStarted = api.holdPreview();
+      await trigger.tap();
+      await loadingStarted;
+      await expect(dialog.getByRole('status')).toContainText('Loading preview…');
+      await assertDialogBounds(dialog);
+      await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await api.releasePreview();
+      await assertEditorContext();
+
+      api.queuePreview('503');
+      await trigger.tap();
+      await expect(dialog.getByRole('status')).toContainText(
+        'Preview is temporarily unavailable. Try again.'
+      );
+      await assertDialogBounds(dialog);
+      await expect(
+        dialog.getByRole('button', { name: 'Retry preview', exact: true })
+      ).toBeEnabled();
+      await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await assertEditorContext();
+
+      api.queuePreview('503');
+      api.queuePreview('ready');
+      await trigger.tap();
+      await expect(dialog.getByRole('status')).toContainText(
+        'Preview is temporarily unavailable. Try again.'
+      );
+      await dialog.getByRole('button', { name: 'Retry preview', exact: true }).tap();
+      await expect(
+        dialog.getByRole('heading', { name: 'Mobile integrated preview', exact: true })
+      ).toBeVisible();
+      await assertDialogBounds(dialog);
+      await testInfo.attach('issue-100-mobile-integrated-preview.png', {
+        body: await dialog.screenshot(),
+        contentType: 'image/png',
+      });
+
+      const modalDownload = page.waitForEvent('download');
+      await dialog.getByRole('button', { name: 'Download original', exact: true }).tap();
+      const downloadedFromModal = await modalDownload;
+      expect(downloadedFromModal.suggestedFilename()).toBe(mobileFilename);
+      const modalDownloadPath = await downloadedFromModal.path();
+      if (!modalDownloadPath) throw new Error('The modal download did not produce a file.');
+      expect(await readFile(modalDownloadPath)).toEqual(mobileBytes);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await assertEditorContext();
+
+      const rowDownloadButton = page.getByRole('button', {
+        name: `Download ${mobileFilename}`,
+        exact: true,
+      });
+      await expect(rowDownloadButton).toBeVisible();
+      const rowDownload = page.waitForEvent('download');
+      await rowDownloadButton.tap();
+      const downloadedFromRow = await rowDownload;
+      expect(downloadedFromRow.suggestedFilename()).toBe(mobileFilename);
+      const rowDownloadPath = await downloadedFromRow.path();
+      if (!rowDownloadPath) throw new Error('The row download did not produce a file.');
+      expect(await readFile(rowDownloadPath)).toEqual(mobileBytes);
+      expect(api.downloadRequests).toEqual([mobileFileId, mobileFileId]);
+      expect(api.noteWrites).toEqual([]);
+      await assertEditorContext();
+
+      await testInfo.attach('issue-100-mobile-integrated-preview.json', {
+        body: JSON.stringify(
+          {
+            viewport: { width: 390, height: 844 },
+            filename: mobileFilename,
+            previewRequests: api.previewRequests,
+            downloadRequests: api.downloadRequests,
+            canonicalUrl: routeBefore,
+            noteWrites: api.noteWrites,
+          },
+          null,
+          2
+        ),
+        contentType: 'application/json',
+      });
+    }
+  );
+});

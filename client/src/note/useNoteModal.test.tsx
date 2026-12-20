@@ -3,14 +3,21 @@ import { useRef, useState } from 'react';
 import { describe, expect, it } from 'vitest';
 import { useNoteModal } from './useNoteModal';
 
-function ModalFocusHarness() {
-  const [open, setOpen] = useState(false);
+function ModalFocusHarness({
+  initialOpen = false,
+  restoreFallbackWhenPreviousFocusIsUnsafe = false,
+}: {
+  readonly initialOpen?: boolean;
+  readonly restoreFallbackWhenPreviousFocusIsUnsafe?: boolean;
+}) {
+  const [open, setOpen] = useState(initialOpen);
   const [openerDisabled, setOpenerDisabled] = useState(false);
   const fallbackRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useNoteModal(
     open,
     () => setOpen(false),
-    () => fallbackRef.current?.focus()
+    () => fallbackRef.current?.focus(),
+    restoreFallbackWhenPreviousFocusIsUnsafe
   );
 
   return (
@@ -61,5 +68,21 @@ describe('useNoteModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
 
     expect(opener).toHaveFocus();
+  });
+
+  it('uses the fallback when an opted-in guard opened from document body closes', () => {
+    render(<ModalFocusHarness initialOpen restoreFallbackWhenPreviousFocusIsUnsafe />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+
+    expect(screen.getByRole('button', { name: 'Files fallback' })).toHaveFocus();
+  });
+
+  it('keeps the body as the prior focus for other Note modals', () => {
+    render(<ModalFocusHarness initialOpen />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+
+    expect(screen.getByRole('button', { name: 'Files fallback' })).not.toHaveFocus();
   });
 });
