@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useNavigate, useRouter } from '@tanstack/react-router';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { useCurrentUser } from '@/user/hooks/useCurrentUser';
@@ -21,6 +21,8 @@ export function AppShell() {
   const { data: user } = useCurrentUser();
   const { mutateAsync: logout, isPending: logoutPending } = useLogoutUser();
   const layout = useShellLayout();
+  const { drawerOpen, closeDrawer } = layout;
+  const shellNavigation = useMemo(() => ({ drawerOpen, closeDrawer }), [drawerOpen, closeDrawer]);
   const navigate = useNavigate();
   const router = useRouter();
   const navigationTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -106,9 +108,7 @@ export function AppShell() {
             onOpenNavigation={layout.openDrawer}
             showNavigationTrigger={layout.mode === 'hidden'}
           />
-          <ShellNavigationContext.Provider
-            value={{ drawerOpen: layout.drawerOpen, closeDrawer: layout.closeDrawer }}
-          >
+          <ShellNavigationContext.Provider value={shellNavigation}>
             <AppContent>
               <Outlet />
             </AppContent>
