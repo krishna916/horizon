@@ -408,8 +408,9 @@ describe('Note-only inline image editor', () => {
     expect(onChange).not.toHaveBeenCalled();
 
     fireEvent.keyDown(dialog, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(document.activeElement).toBe(removeButton);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(removeButton).toHaveFocus());
+    expect(removeButton.isConnected).toBe(true);
   });
 
   it('pastes image bytes separately and does not create a foreign blob URL', () => {
