@@ -133,6 +133,21 @@ New Vitest regressions are `TaskSplitView.test.tsx` — `keeps a resized Task ov
   - 390×844 reachability of every toolbar command, including table commands.
 - **Not recaptured:** the 47 `after/` attachments are still the `f96f708` capture; they were not re-run for E100-04/05/06.
 
+### E100-07 verification (Sol re-review F133-07..09)
+
+- **F133-07:** the write-failure preference merge.
+  - **RED:** with writes failing and reads working, both band orders (desktop→tablet→desktop and the reverse) lost the first band's unsaved choice, and the recovery case lost the desktop preference.
+  - **Fix:** `writeSidebarPreferences` now reports success, and the hook keeps this owner's unsaved band choices when merging with storage.
+  - **GREEN:** `useShellLayout.test.tsx` 20/20; full Vitest 1451/1451.
+- **F133-08:** the existing real `@AC-100.2` link-popup/drawer test is extended to cover:
+  - the popup is non-modal;
+  - focus stays inside the drawer while it is open;
+  - closing with Close and with Escape returns focus to "Open navigation", not the link input;
+  - the editor text, bold text and URL are unchanged, and no guard dialog appears.
+- **Browser:** real notes-attachments + responsive-shell passed 72/72 with `--repeat-each=3`; the full mocked suite passed 159 plus 1 pre-existing skip.
+- **Coverage gate:** 176 covered, 0 waived, 0 gaps.
+- **F133-09:** see #135 below.
+
 ## Catalogue review and transferred mobile journeys
 
 The offline coverage gate reports **176 covered, 0 waived, 0 gaps, and 0 baselined** across the full catalogue. It reports no unknown IDs. The Issue #100 row mapping is:
@@ -170,7 +185,11 @@ Transferred journeys retained:
 - **E100-05:** Owner approved the remediation plan for the independent review F133-01..06 (RD-1 to RD-5) on 2026-12-20. R1–R5 shipped in `577af9e`; this report update is R6.
 - **E100-06:** Owner approved fixing #131 inside #100 on 2026-12-20, because the RD-4 table-command reachability check depended on it. It amends E100-02 and shipped in `a27e42e` ("Fixes #131").
 - **#134:** App-wide light-theme `--ring` contrast below 3:1 and the missing named z-index scale were deferred to #134.
-- **#135:** The pre-existing flaky `NoteImageEditor` Escape-cancel focus test is tracked in #135.
+- **#135:** The flaky `NoteImageEditor` Escape-cancel focus test is tracked in #135. **Baseline attribution (F133-09, 2026-12-20):** a bounded comparison ran with the same dependencies in temporary detached worktrees, removed afterwards. The set was fixed in advance: 5 full `npx vitest run` passes and 20 runs of `src/note/images/NoteImageEditor.test.tsx` alone, on each revision.
+  - **Planning baseline `8638946`, before any #100 code:** full runs 4 passed and 1 failed, the failure being this exact test, "leaves the document intact after a definite server failure and lets Escape cancel"; the file alone passed 20/20.
+  - **Candidate `0877c67`:** full runs 5/5 passed; the file alone passed 19/20 (1 failure).
+  - **Conclusion:** the same test fails intermittently on the baseline, so the flake predates this PR. Codex was running unit tests on the same machine during the comparison, so machine load was not controlled.
+  - **No change to the test:** no test was skipped and no timeout was raised; the expected focus assertion is unchanged.
 - **#132:** The pre-existing mocked Mermaid pointer-focus test is flaky on the untouched baseline (2 failures in 4 runs). It was not changed for #100 and remains out of scope.
 - The 390×844 Chromium run uses touch emulation, not a physical device or screen reader. Its PDF presentation is `existing-browser-fallback`; native PDF rendering is not claimed. Hosted CI [run 50598555179](https://github.com/krishna916/horizon/actions/runs/50598555179) and SonarCloud passed on the last code commit `473fe55`.
 - The prepared ENG-002 frontend convention and ADR-004 amendment are retained in **Prepared documentation text (A100-03)** below. Neither ENG-002 copy was edited.

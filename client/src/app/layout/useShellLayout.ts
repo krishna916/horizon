@@ -16,7 +16,13 @@ const DESKTOP_MEDIA_QUERY = '(min-width: 1152px)';
 interface OwnerPreferences {
   readonly ownerKey: string | null;
   readonly preferences: SidebarPreferences;
+  readonly unsavedBands: Readonly<Record<keyof SidebarPreferences, boolean>>;
 }
+
+const NO_UNSAVED_BANDS: Readonly<Record<keyof SidebarPreferences, boolean>> = {
+  desktop: false,
+  tablet: false,
+};
 
 interface DrawerSnapshot {
   readonly ownerKey: string;
@@ -58,6 +64,7 @@ export function useShellLayout(): ShellLayoutState {
       sessionVerified && verifiedUserId !== null
         ? readSidebarPreferences(verifiedUserId)
         : { ...DEFAULT_SIDEBAR_PREFERENCES },
+    unsavedBands: NO_UNSAVED_BANDS,
   }));
   const [drawerSnapshot, setDrawerSnapshot] = useState<DrawerSnapshot | null>(null);
 
@@ -67,7 +74,7 @@ export function useShellLayout(): ShellLayoutState {
     return readSidebarPreferences(verifiedUserId);
   }, [ownerKey, ownerPreferences, sessionVerified, verifiedUserId]);
   if (sessionVerified && verifiedUserId !== null && ownerPreferences.ownerKey !== ownerKey) {
-    setOwnerPreferences({ ownerKey, preferences });
+    setOwnerPreferences({ ownerKey, preferences, unsavedBands: NO_UNSAVED_BANDS });
   }
   const sameOwnerVerification =
     phase === 'verifying' && ownerPreferences.ownerKey?.startsWith(`${ownerRevision}:`) === true;
@@ -119,7 +126,20 @@ export function useShellLayout(): ShellLayoutState {
       }
 
       const latestStoredPreferences = tryReadSidebarPreferences(verifiedUserId);
-      const basePreferences = latestStoredPreferences ?? preferences;
+      const currentOwnerPreferences =
+        ownerPreferences.ownerKey === ownerKey
+          ? ownerPreferences
+          : { ownerKey, preferences, unsavedBands: NO_UNSAVED_BANDS };
+      const basePreferences = latestStoredPreferences
+        ? {
+            desktop: currentOwnerPreferences.unsavedBands.desktop
+              ? preferences.desktop
+              : latestStoredPreferences.desktop,
+            tablet: currentOwnerPreferences.unsavedBands.tablet
+              ? preferences.tablet
+              : latestStoredPreferences.tablet,
+          }
+        : preferences;
       let nextPreferences: SidebarPreferences = basePreferences;
       if (band === 'desktop') {
         nextPreferences = { ...basePreferences, desktop: nextMode };
@@ -127,13 +147,16 @@ export function useShellLayout(): ShellLayoutState {
         nextPreferences = { ...basePreferences, tablet: nextMode };
       }
 
-      writeSidebarPreferences(verifiedUserId, nextPreferences);
-      setOwnerPreferences({ ownerKey, preferences: nextPreferences });
+      const wrotePreferences = writeSidebarPreferences(verifiedUserId, nextPreferences);
+      const unsavedBands = wrotePreferences
+        ? NO_UNSAVED_BANDS
+        : { ...currentOwnerPreferences.unsavedBands, [band]: true };
+      setOwnerPreferences({ ownerKey, preferences: nextPreferences, unsavedBands });
       if (nextMode !== 'hidden') {
         setDrawerSnapshot(null);
       }
     },
-    [band, ownerKey, preferences, verifiedUserId]
+    [band, ownerKey, ownerPreferences, preferences, verifiedUserId]
   );
 
   const openDrawer = useCallback(() => {

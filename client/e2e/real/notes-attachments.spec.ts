@@ -568,7 +568,15 @@ test.describe('Issue 100 responsive geometry', () => {
         const linkDialog = page.getByRole('dialog', { name: 'Edit link' });
         const linkInput = linkDialog.getByRole('textbox', { name: 'Link URL' });
         await expect(linkDialog).toBeVisible();
+        await expect(linkDialog).not.toHaveAttribute('aria-modal', 'true');
         await expect(linkInput).toBeFocused();
+        const routeBeforeDrawer = page.url();
+        const contentBeforeDrawer = await editor.evaluate((element) => ({
+          text: element.textContent ?? '',
+          strongText: Array.from(element.querySelectorAll('strong'))
+            .map((node) => node.textContent ?? '')
+            .join(''),
+        }));
         const navigationTrigger = page.getByRole('button', {
           name: 'Open navigation',
           exact: true,
@@ -576,6 +584,11 @@ test.describe('Issue 100 responsive geometry', () => {
         await navigationTrigger.click();
         const navigationDrawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
         await expect(navigationDrawer).toBeVisible();
+        await expect
+          .poll(() =>
+            navigationDrawer.evaluate((element) => element.contains(document.activeElement))
+          )
+          .toBe(true);
         await navigationDrawer
           .getByRole('button', { name: 'Close navigation', exact: true })
           .click();
@@ -583,6 +596,39 @@ test.describe('Issue 100 responsive geometry', () => {
         await expect(linkDialog).toBeVisible();
         await expect(navigationTrigger).toBeFocused();
         await expect(linkInput).not.toBeFocused();
+        await expect(page.getByRole('alertdialog')).toHaveCount(0);
+        expect(page.url()).toBe(routeBeforeDrawer);
+        expect(
+          await editor.evaluate((element) => ({
+            text: element.textContent ?? '',
+            strongText: Array.from(element.querySelectorAll('strong'))
+              .map((node) => node.textContent ?? '')
+              .join(''),
+          }))
+        ).toEqual(contentBeforeDrawer);
+
+        await navigationTrigger.click();
+        await expect(navigationDrawer).toBeVisible();
+        await expect
+          .poll(() =>
+            navigationDrawer.evaluate((element) => element.contains(document.activeElement))
+          )
+          .toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(navigationDrawer).toHaveCount(0);
+        await expect(linkDialog).toBeVisible();
+        await expect(navigationTrigger).toBeFocused();
+        await expect(linkInput).not.toBeFocused();
+        await expect(page.getByRole('alertdialog')).toHaveCount(0);
+        expect(page.url()).toBe(routeBeforeDrawer);
+        expect(
+          await editor.evaluate((element) => ({
+            text: element.textContent ?? '',
+            strongText: Array.from(element.querySelectorAll('strong'))
+              .map((node) => node.textContent ?? '')
+              .join(''),
+          }))
+        ).toEqual(contentBeforeDrawer);
         const popoverGeometry = await linkDialog.evaluate((element) => {
           const bounds = (target: Element) => {
             const rect = target.getBoundingClientRect();

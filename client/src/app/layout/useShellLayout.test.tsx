@@ -331,6 +331,155 @@ describe('useShellLayout drawer state and mode restrictions', () => {
   });
 
   // @covers AC-100.6
+  it.each([
+    {
+      startingBand: 'desktop',
+      startWidth: 1440,
+      firstMode: 'compact',
+      nextWidth: 768,
+      secondMode: 'hidden',
+      expectedPreferences: { desktop: 'compact', tablet: 'hidden' },
+      expectedReturnMode: 'compact',
+    },
+    {
+      startingBand: 'tablet',
+      startWidth: 768,
+      firstMode: 'hidden',
+      nextWidth: 1440,
+      secondMode: 'compact',
+      expectedPreferences: { desktop: 'compact', tablet: 'hidden' },
+      expectedReturnMode: 'hidden',
+    },
+  ] as const)(
+    'keeps both in-memory preferences when localStorage writes fail starting on $startingBand',
+    ({ startWidth, firstMode, nextWidth, secondMode, expectedPreferences, expectedReturnMode }) => {
+      const storedValue = JSON.stringify({ desktop: 'expanded', tablet: 'compact' });
+      localStorage.setItem('horizon:shell:layout:1', storedValue);
+      media.setWidth(startWidth);
+      setVerifiedOwner(1);
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      });
+
+      const { result } = renderHook(() => useShellLayout());
+      act(() => result.current.setMode(firstMode));
+      expect(result.current.mode).toBe(firstMode);
+
+      act(() => media.setWidth(nextWidth));
+      act(() => result.current.setMode(secondMode));
+      expect(result.current.mode).toBe(secondMode);
+
+      act(() => media.setWidth(startWidth));
+      expect(result.current.mode).toBe(expectedReturnMode);
+      expect(result.current.preferences).toEqual(expectedPreferences);
+      expect(localStorage.getItem('horizon:shell:layout:1')).toBe(storedValue);
+    }
+  );
+
+  // @covers AC-100.6
+  it('persists pending band choices after a write succeeds and clears their dirty marks', () => {
+    const storedValue = JSON.stringify({ desktop: 'expanded', tablet: 'compact' });
+    localStorage.setItem('horizon:shell:layout:1', storedValue);
+    media.setWidth(1440);
+    setVerifiedOwner(1);
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+
+    const { result } = renderHook(() => useShellLayout());
+    act(() => result.current.setMode('compact'));
+    act(() => media.setWidth(768));
+    act(() => result.current.setMode('hidden'));
+
+    expect(result.current.preferences).toEqual({ desktop: 'compact', tablet: 'hidden' });
+    expect(localStorage.getItem('horizon:shell:layout:1')).toBe(storedValue);
+
+    setItem.mockRestore();
+    act(() => result.current.setMode('compact'));
+    expect(JSON.parse(localStorage.getItem('horizon:shell:layout:1') ?? '{}')).toEqual({
+      desktop: 'compact',
+      tablet: 'compact',
+    });
+
+    localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'hidden', tablet: 'compact' })
+    );
+    act(() => result.current.setMode('hidden'));
+    expect(JSON.parse(localStorage.getItem('horizon:shell:layout:1') ?? '{}')).toEqual({
+      desktop: 'hidden',
+      tablet: 'hidden',
+    });
+  });
+
+  // @covers AC-100.6
+  it.each([
+    {
+      transition: 'owner change',
+      targetUserId: 2,
+      targetRevision: 1,
+      storageUserId: 2,
+      expectedDesktop: 'hidden',
+    },
+    {
+      transition: 'session expiry',
+      targetUserId: 1,
+      targetRevision: 1,
+      storageUserId: 1,
+      expectedDesktop: 'expanded',
+    },
+  ] as const)(
+    'does not carry unsaved bands across $transition',
+    ({ transition, targetUserId, targetRevision, storageUserId, expectedDesktop }) => {
+      const originalOwnerOne = JSON.stringify({ desktop: 'expanded', tablet: 'compact' });
+      localStorage.setItem('horizon:shell:layout:1', originalOwnerOne);
+      localStorage.setItem(
+        'horizon:shell:layout:2',
+        JSON.stringify({ desktop: 'hidden', tablet: 'compact' })
+      );
+      media.setWidth(1440);
+      setVerifiedOwner(1, 0, 1);
+      const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      });
+      const { result, rerender } = renderHook(() => useShellLayout());
+      act(() => result.current.setMode('compact'));
+      expect(result.current.preferences.desktop).toBe('compact');
+
+      if (transition === 'session expiry') {
+        authState.phase = 'unauthenticated';
+        authState.verifiedUserId = null;
+        authState.ownerRevision = targetRevision;
+        authState.epoch = 2;
+        rerender();
+        expect(result.current.mode).toBe('hidden');
+      }
+
+      setVerifiedOwner(targetUserId, targetRevision, 3);
+      rerender();
+      setItem.mockRestore();
+
+      act(() => media.setWidth(768));
+      act(() => result.current.setMode('hidden'));
+      expect(result.current.preferences).toEqual({
+        desktop: expectedDesktop,
+        tablet: 'hidden',
+      });
+      expect(
+        JSON.parse(localStorage.getItem(`horizon:shell:layout:${storageUserId}`) ?? '{}')
+      ).toEqual({
+        desktop: expectedDesktop,
+        tablet: 'hidden',
+      });
+      expect(localStorage.getItem('horizon:shell:layout:1')).toBe(
+        targetUserId === 1
+          ? JSON.stringify({ desktop: 'expanded', tablet: 'hidden' })
+          : originalOwnerOne
+      );
+    }
+  );
+
+  // @covers AC-100.6
   it('keeps an in-memory mode change when storage reads and writes throw', () => {
     setVerifiedOwner(1);
     const { result } = renderHook(() => useShellLayout());

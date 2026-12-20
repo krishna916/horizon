@@ -102,15 +102,17 @@ export function tryReadSidebarPreferences(userId: number): SidebarPreferences | 
   }
 }
 
-export function writeSidebarPreferences(userId: number, preferences: SidebarPreferences): void {
-  if (!isValidUserId(userId) || !isSidebarPreferences(preferences)) return;
+export function writeSidebarPreferences(userId: number, preferences: SidebarPreferences): boolean {
+  if (!isValidUserId(userId) || !isSidebarPreferences(preferences)) return false;
 
   try {
     window.localStorage.setItem(
       storageKey(userId),
       JSON.stringify({ desktop: preferences.desktop, tablet: preferences.tablet })
     );
+    return true;
   } catch {
     // The current hook instance keeps the selected layout in memory when storage is unavailable.
+    return false;
   }
 }
