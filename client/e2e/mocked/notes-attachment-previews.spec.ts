@@ -866,6 +866,9 @@ async function verifyMermaidPointerModalBehavior(
   ready: () => Promise<void>
 ): Promise<void> {
   await ready();
+  // The iframe exists only once the lazily loaded preview chunk resolves; on a cold dev server
+  // that chunk waits for the Mermaid sandbox build, which can exceed the default expect timeout.
+  await expect(viewer).toHaveAttribute('tabindex', '-1');
   const diagramBox = await diagram.boundingBox();
   if (!diagramBox) throw new Error('The rendered Mermaid diagram has no bounding box.');
   const meRequestsBefore = session.api.meRequests;
@@ -977,7 +980,6 @@ test(
       });
       await expectMermaidDiagramVisiblySized(page, viewer, svg, 'light');
     };
-    await expect(viewer).toHaveAttribute('tabindex', '-1');
     await expect(session.dialog.getByRole('button', { name: 'Download original' })).toBeEnabled();
     await verifyMermaidPointerModalBehavior(page, testInfo, session, viewer, svg, ready);
   }
@@ -1010,7 +1012,6 @@ test(
         'code-content'
       );
     };
-    await expect(viewer).toHaveAttribute('tabindex', '-1');
     await expect(session.dialog.getByRole('button', { name: 'Download original' })).toBeEnabled();
     await verifyMermaidPointerModalBehavior(page, testInfo, session, viewer, svg, ready);
   }
