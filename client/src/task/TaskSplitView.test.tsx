@@ -21,6 +21,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppNavigationDrawer } from '@/app/layout/AppNavigationDrawer';
+import { ShellNavigationContext } from '@/lib/ShellNavigationContext';
 import { TaskDraftNavigationGuard, useTaskDraftGuard } from './TaskDraftNavigationGuard';
 import { TaskSplitView } from './TaskSplitView';
 
@@ -164,7 +165,9 @@ function DrawerToOverlayHarness({ events }: { readonly events: DetailMountEvents
   const [ratio, setRatio] = useState(60);
 
   return (
-    <>
+    <ShellNavigationContext.Provider
+      value={{ drawerOpen, closeDrawer: () => setDrawerOpen(false) }}
+    >
       <button
         ref={navigationTriggerRef}
         type="button"
@@ -203,7 +206,7 @@ function DrawerToOverlayHarness({ events }: { readonly events: DetailMountEvents
         onListRatioChange={setRatio}
       />
       <div ref={setPortalContainer} className="contents" />
-    </>
+    </ShellNavigationContext.Provider>
   );
 }
 
@@ -625,6 +628,45 @@ describe('TaskSplitView', () => {
   });
 
   // @covers AC-100.6
+  it('keeps focus in the open drawer when a hidden-mode Task workspace crosses into overlay', async () => {
+    const events = { mounted: vi.fn(), unmounted: vi.fn() };
+    renderAtRoot(<DrawerToOverlayHarness events={events} />);
+    await screen.findByRole('button', { name: 'Open navigation' });
+    resizeTaskWorkspace(900);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
+    const closeNavigation = within(drawer).getByRole('button', { name: 'Close navigation' });
+    expect(closeNavigation).toHaveFocus();
+
+    resizeTaskWorkspace(844);
+    expect(await screen.findByRole('dialog', { name: 'Navigation' })).toBeVisible();
+
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLElement>('[role="dialog"][aria-label="Task details"]')
+      ).not.toBeNull()
+    );
+    const taskDialog = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Task details"]'
+    );
+    expect(taskDialog).not.toBeNull();
+    expect(taskDialog).not.toHaveAttribute('aria-modal', 'true');
+    expect(drawer.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(closeNavigation, { key: 'Escape' });
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Navigation' })).not.toBeInTheDocument()
+    );
+    const modalTaskDialog = await screen.findByRole('dialog', { name: 'Task details' });
+    expect(modalTaskDialog).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Open navigation' })).not.toBeInTheDocument()
+    );
+    expect(await screen.findByRole('textbox', { name: 'Task title draft' })).toHaveFocus();
+  });
+
+  // @covers AC-100.6
   it('active guard retains focus during resize', async () => {
     const router = createGuardedTaskRouter();
     render(<RouterProvider router={router} />);
@@ -795,6 +837,37 @@ describe('TaskSplitView', () => {
     resizeTaskWorkspace(845);
     await screen.findByRole('separator', { name: 'Resize task list and details' });
     expect(detailScroll.scrollTop).toBeLessThanOrEqual(600);
+  });
+
+  // @covers AC-100.6
+  it('falls through to the next detail control when transition focus restoration is refused', async () => {
+    const events = { mounted: vi.fn(), unmounted: vi.fn() };
+    const rendered = render(<StatefulTaskSplitHarness events={events} />);
+    const originalBodyTabIndex = document.body.getAttribute('tabindex');
+    document.body.tabIndex = -1;
+    let restoreRefusingFocus = () => {};
+
+    try {
+      resizeTaskWorkspace(900);
+      const title = (await screen.findByRole('textbox', {
+        name: 'Task title draft',
+      })) as HTMLTextAreaElement;
+      title.focus();
+      const refusingFocus = vi.spyOn(title, 'focus').mockImplementation(() => {
+        document.body.focus();
+      });
+      restoreRefusingFocus = () => refusingFocus.mockRestore();
+
+      resizeTaskWorkspace(844);
+      await screen.findByRole('dialog', { name: 'Task details' });
+
+      expect(screen.getByRole('button', { name: 'Task detail action' })).toHaveFocus();
+    } finally {
+      restoreRefusingFocus();
+      if (originalBodyTabIndex === null) document.body.removeAttribute('tabindex');
+      else document.body.setAttribute('tabindex', originalBodyTabIndex);
+      rendered.unmount();
+    }
   });
 
   // @covers AC-100.6

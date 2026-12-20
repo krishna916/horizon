@@ -532,6 +532,7 @@ test.describe('Issue 100 responsive geometry', () => {
         const bold = page.getByRole('button', { name: 'Bold', exact: true });
         await bold.click();
         await expect(bold).toBeEnabled();
+        await expect(bold).toHaveAttribute('aria-pressed', 'true');
         const formattingState = await editor.evaluate((element) => {
           const selection = document.getSelection();
           const strongText = Array.from(element.querySelectorAll('strong'))
@@ -568,6 +569,20 @@ test.describe('Issue 100 responsive geometry', () => {
         const linkInput = linkDialog.getByRole('textbox', { name: 'Link URL' });
         await expect(linkDialog).toBeVisible();
         await expect(linkInput).toBeFocused();
+        const navigationTrigger = page.getByRole('button', {
+          name: 'Open navigation',
+          exact: true,
+        });
+        await navigationTrigger.click();
+        const navigationDrawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
+        await expect(navigationDrawer).toBeVisible();
+        await navigationDrawer
+          .getByRole('button', { name: 'Close navigation', exact: true })
+          .click();
+        await expect(navigationDrawer).toHaveCount(0);
+        await expect(linkDialog).toBeVisible();
+        await expect(navigationTrigger).toBeFocused();
+        await expect(linkInput).not.toBeFocused();
         const popoverGeometry = await linkDialog.evaluate((element) => {
           const bounds = (target: Element) => {
             const rect = target.getBoundingClientRect();
@@ -631,6 +646,116 @@ test.describe('Issue 100 responsive geometry', () => {
         await linkDialog.getByRole('button', { name: 'Apply link', exact: true }).click();
         await expect(linkDialog).not.toBeVisible();
         await expect(editor.locator('a[href="https://example.test/mobile"]')).toBeVisible();
+      }
+    );
+
+    test(
+      'keeps every Note formatting command reachable by Tab at 390px',
+      { tag: ['@AC-100.2'] },
+      async ({ api, page }) => {
+        await page.emulateMedia({ colorScheme: 'light' });
+        const title = uniqueTitle('Issue 100 mobile toolbar reachability');
+        const created = await api.createNote({
+          title,
+          content: textDocument('Formatting command reachability at a touch viewport.'),
+        });
+        await page.goto(`/notes/${created.id}`);
+
+        const toolbar = page.getByRole('toolbar', { name: 'Note content formatting', exact: true });
+        const editor = page.locator('[contenteditable="true"]').first();
+        const insertTable = toolbar.getByRole('button', { name: 'Insert table', exact: true });
+        await expect(toolbar).toBeVisible();
+        await insertTable.scrollIntoViewIfNeeded();
+        await insertTable.click();
+        await expect(editor.locator('table')).toBeVisible();
+        await editor.locator('table td, table th').first().click();
+
+        const commandNames = [
+          'Bold',
+          'Italic',
+          'Heading 1',
+          'Heading 2',
+          'Heading 3',
+          'Bullet list',
+          'Numbered list',
+          'Link',
+          'Insert image',
+          'Code block',
+          'Blockquote',
+          'Horizontal rule',
+          'Insert table',
+          'Add table row',
+          'Add table column',
+          'Delete table row',
+          'Delete table column',
+          'Delete table',
+          'Attach file',
+        ];
+        const buttons = toolbar.getByRole('button');
+        await expect(buttons).toHaveCount(commandNames.length);
+
+        for (const name of commandNames) {
+          const button = toolbar.getByRole('button', { name, exact: true });
+          await button.scrollIntoViewIfNeeded();
+          await expect(button, `${name} is visible and enabled`).toBeVisible();
+          await expect(button, `${name} is enabled in the active table`).toBeEnabled();
+          const geometry = await button.evaluate((element) => {
+            const targetBounds = element.getBoundingClientRect();
+            const toolbarBounds = element.closest('[role="toolbar"]')?.getBoundingClientRect();
+            return {
+              name: element.getAttribute('aria-label') ?? element.textContent?.trim() ?? '',
+              button: {
+                left: targetBounds.left,
+                right: targetBounds.right,
+                top: targetBounds.top,
+                bottom: targetBounds.bottom,
+                width: targetBounds.width,
+                height: targetBounds.height,
+              },
+              toolbar: toolbarBounds
+                ? {
+                    left: toolbarBounds.left,
+                    right: toolbarBounds.right,
+                    top: toolbarBounds.top,
+                    bottom: toolbarBounds.bottom,
+                  }
+                : null,
+              viewport: { width: window.innerWidth, height: window.innerHeight },
+            };
+          });
+          expect(geometry.name, `${name} has an accessible name`).toBe(name);
+          expect(geometry.button.width, `${name} has a non-zero width`).toBeGreaterThan(0);
+          expect(geometry.button.height, `${name} has a non-zero height`).toBeGreaterThan(0);
+          expect(geometry.button.left, `${name} stays in the viewport`).toBeGreaterThanOrEqual(0);
+          expect(geometry.button.right, `${name} stays in the viewport`).toBeLessThanOrEqual(
+            geometry.viewport.width
+          );
+          expect(geometry.button.top, `${name} stays in the viewport`).toBeGreaterThanOrEqual(0);
+          expect(geometry.button.bottom, `${name} stays in the viewport`).toBeLessThanOrEqual(
+            geometry.viewport.height
+          );
+          expect(geometry.toolbar, `${name} stays inside the toolbar`).not.toBeNull();
+          expect(geometry.button.left, `${name} stays inside the toolbar`).toBeGreaterThanOrEqual(
+            geometry.toolbar?.left ?? 0
+          );
+          expect(geometry.button.right, `${name} stays inside the toolbar`).toBeLessThanOrEqual(
+            geometry.toolbar?.right ?? 0
+          );
+          expect(geometry.button.top, `${name} stays inside the toolbar`).toBeGreaterThanOrEqual(
+            geometry.toolbar?.top ?? 0
+          );
+          expect(geometry.button.bottom, `${name} stays inside the toolbar`).toBeLessThanOrEqual(
+            geometry.toolbar?.bottom ?? 0
+          );
+        }
+
+        await editor.focus();
+        await page.keyboard.press('Shift+Tab');
+        for (const name of [...commandNames].reverse()) {
+          const button = toolbar.getByRole('button', { name, exact: true });
+          await expect(button, `${name} is reachable by the toolbar Tab sequence`).toBeFocused();
+          await page.keyboard.press('Shift+Tab');
+        }
       }
     );
 
@@ -708,97 +833,99 @@ test.describe('Issue 100 responsive geometry', () => {
     );
   });
 
-  test('records desktop and tablet Notes geometry at 768, 1024, and 1440px', async ({
-    api,
-    owner,
-    page,
-  }, testInfo) => {
-    await page.emulateMedia({ colorScheme: 'light' });
-    const note = await openNoteWithLongAttachment(api, page);
-    await expect(page.locator('html')).toHaveClass(/\blight\b/);
-    const samples = [];
-    for (const width of [768, 1024, 1440]) {
-      await page.setViewportSize({ width, height: 900 });
-      await page.getByRole('textbox', { name: 'Note title', exact: true }).scrollIntoViewIfNeeded();
-      await attachSanitizedScreenshot(
-        page,
-        testInfo,
-        owner.email,
-        `issue-100-after-note-editor-${width}x900`
-      );
-      await page
-        .getByRole('button', { name: `Preview ${note.filename}`, exact: true })
-        .scrollIntoViewIfNeeded();
-      await attachSanitizedScreenshot(
-        page,
-        testInfo,
-        owner.email,
-        `issue-100-after-note-files-${width}x900`
-      );
-      samples.push(await measureResponsiveGeometry(page, width, note.filename, 900));
-    }
-    for (const sample of samples) {
-      expect(
-        sample.document.scrollWidth,
-        `${sample.requestedViewportWidth}px document fits the viewport`
-      ).toBeLessThanOrEqual(sample.viewport.width);
-      expect(
-        sample.main?.scrollWidth,
-        `${sample.requestedViewportWidth}px main content fits its scroll host`
-      ).toBeLessThanOrEqual(sample.main?.clientWidth ?? 0);
-      expect(
-        sample.filenameColumn?.clientWidth ?? 0,
-        `${sample.requestedViewportWidth}px filename column has usable width`
-      ).toBeGreaterThan(0);
-      expect(
-        sample.clippedDescendants,
-        `${sample.requestedViewportWidth}px has no clipped visible controls`
-      ).toEqual([]);
-
-      for (const control of sample.controls) {
-        expect(
-          control.present,
-          `${sample.requestedViewportWidth}px ${control.label} is present`
-        ).toBe(true);
-        expect(
-          control.visible,
-          `${sample.requestedViewportWidth}px ${control.label} is visible`
-        ).toBe(true);
-        expect(
-          control.enabled,
-          `${sample.requestedViewportWidth}px ${control.label} is enabled`
-        ).toBe(true);
-        expect(
-          control.focused,
-          `${sample.requestedViewportWidth}px ${control.label} is focusable`
-        ).toBe(true);
-        expect(
-          control.withinViewport,
-          `${sample.requestedViewportWidth}px ${control.label} fits the viewport`
-        ).toBe(true);
-        expect(
-          control.withinMain,
-          `${sample.requestedViewportWidth}px ${control.label} fits main`
-        ).toBe(true);
-        expect(
-          control.clippingAncestors,
-          `${sample.requestedViewportWidth}px ${control.label} is not clipped`
-        ).toEqual([]);
+  test(
+    'records desktop and tablet Notes geometry at 768, 1024, and 1440px',
+    { tag: ['@AC-100.1'] },
+    async ({ api, owner, page }, testInfo) => {
+      await page.emulateMedia({ colorScheme: 'light' });
+      const note = await openNoteWithLongAttachment(api, page);
+      await expect(page.locator('html')).toHaveClass(/\blight\b/);
+      const samples = [];
+      for (const width of [768, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page
+          .getByRole('textbox', { name: 'Note title', exact: true })
+          .scrollIntoViewIfNeeded();
+        await attachSanitizedScreenshot(
+          page,
+          testInfo,
+          owner.email,
+          `issue-100-after-note-editor-${width}x900`
+        );
+        await page
+          .getByRole('button', { name: `Preview ${note.filename}`, exact: true })
+          .scrollIntoViewIfNeeded();
+        await attachSanitizedScreenshot(
+          page,
+          testInfo,
+          owner.email,
+          `issue-100-after-note-files-${width}x900`
+        );
+        samples.push(await measureResponsiveGeometry(page, width, note.filename, 900));
       }
+      for (const sample of samples) {
+        expect(
+          sample.document.scrollWidth,
+          `${sample.requestedViewportWidth}px document fits the viewport`
+        ).toBeLessThanOrEqual(sample.viewport.width);
+        expect(
+          sample.main?.scrollWidth,
+          `${sample.requestedViewportWidth}px main content fits its scroll host`
+        ).toBeLessThanOrEqual(sample.main?.clientWidth ?? 0);
+        expect(
+          sample.filenameColumn?.clientWidth ?? 0,
+          `${sample.requestedViewportWidth}px filename column has usable width`
+        ).toBeGreaterThan(0);
+        expect(
+          sample.clippedDescendants,
+          `${sample.requestedViewportWidth}px has no clipped visible controls`
+        ).toEqual([]);
+
+        for (const control of sample.controls) {
+          expect(
+            control.present,
+            `${sample.requestedViewportWidth}px ${control.label} is present`
+          ).toBe(true);
+          expect(
+            control.visible,
+            `${sample.requestedViewportWidth}px ${control.label} is visible`
+          ).toBe(true);
+          expect(
+            control.enabled,
+            `${sample.requestedViewportWidth}px ${control.label} is enabled`
+          ).toBe(true);
+          expect(
+            control.focused,
+            `${sample.requestedViewportWidth}px ${control.label} is focusable`
+          ).toBe(true);
+          expect(
+            control.withinViewport,
+            `${sample.requestedViewportWidth}px ${control.label} fits the viewport`
+          ).toBe(true);
+          expect(
+            control.withinMain,
+            `${sample.requestedViewportWidth}px ${control.label} fits main`
+          ).toBe(true);
+          expect(
+            control.clippingAncestors,
+            `${sample.requestedViewportWidth}px ${control.label} is not clipped`
+          ).toEqual([]);
+        }
+      }
+      await testInfo.attach('issue-100-after-desktop-tablet-geometry.json', {
+        body: JSON.stringify(
+          {
+            filename: note.filename,
+            pickerOpened: note.pickerOpened,
+            samples,
+          },
+          null,
+          2
+        ),
+        contentType: 'application/json',
+      });
     }
-    await testInfo.attach('issue-100-after-desktop-tablet-geometry.json', {
-      body: JSON.stringify(
-        {
-          filename: note.filename,
-          pickerOpened: note.pickerOpened,
-          samples,
-        },
-        null,
-        2
-      ),
-      contentType: 'application/json',
-    });
-  });
+  );
 });
 
 test(

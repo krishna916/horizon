@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { findOpenModal, focusFirstInScope, isValidFocusTarget } from './focus';
 
 describe('focus helpers', () => {
@@ -66,6 +66,65 @@ describe('focus helpers', () => {
     activeModal.remove();
   });
 
+  it('counts only modal native dialogs and keeps Radix modal entries', () => {
+    const popup = document.createElement('dialog');
+    popup.setAttribute('open', '');
+    const modalDialog = document.createElement('dialog');
+    modalDialog.setAttribute('open', '');
+    modalDialog.setAttribute('aria-modal', 'true');
+    const radixDialog = document.createElement('div');
+    radixDialog.setAttribute('role', 'dialog');
+    radixDialog.dataset.state = 'open';
+    document.body.append(popup);
+    expect(findOpenModal()).toBeNull();
+
+    document.body.append(modalDialog, radixDialog);
+
+    expect(findOpenModal()).toBe(radixDialog);
+    radixDialog.remove();
+    expect(findOpenModal()).toBe(modalDialog);
+
+    popup.remove();
+    modalDialog.remove();
+  });
+
+  it('finds an open modal inside a display-contents portal container', () => {
+    const previousCheckVisibility = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'checkVisibility'
+    );
+    Object.defineProperty(HTMLElement.prototype, 'checkVisibility', {
+      configurable: true,
+      value: vi.fn(function (this: HTMLElement) {
+        return window.getComputedStyle(this).display !== 'contents';
+      }),
+    });
+
+    const portalContainer = document.createElement('div');
+    portalContainer.style.display = 'contents';
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.dataset.state = 'open';
+    const focusedControl = document.createElement('button');
+    modal.append(focusedControl);
+    portalContainer.append(modal);
+    document.body.append(portalContainer);
+
+    try {
+      focusedControl.focus();
+
+      expect(findOpenModal()).toBe(modal);
+      expect(isValidFocusTarget(focusedControl, modal)).toBe(true);
+    } finally {
+      portalContainer.remove();
+      if (previousCheckVisibility) {
+        Object.defineProperty(HTMLElement.prototype, 'checkVisibility', previousCheckVisibility);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, 'checkVisibility');
+      }
+    }
+  });
+
   it('focuses the first valid logical control within a scope', () => {
     const scope = document.createElement('section');
     const disabled = document.createElement('button');
@@ -79,6 +138,22 @@ describe('focus helpers', () => {
 
     expect(focusFirstInScope(scope)).toBe(target);
     expect(target).toHaveFocus();
+
+    scope.remove();
+  });
+
+  it('falls through when an earlier eligible focus target refuses focus', () => {
+    const scope = document.createElement('section');
+    const first = document.createElement('button');
+    const second = document.createElement('button');
+    first.textContent = 'Unavailable first target';
+    second.textContent = 'Available next target';
+    vi.spyOn(first, 'focus').mockImplementation(() => {});
+    scope.append(first, second);
+    document.body.append(scope);
+
+    expect(focusFirstInScope(scope)).toBe(second);
+    expect(second).toHaveFocus();
 
     scope.remove();
   });

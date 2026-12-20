@@ -1,6 +1,7 @@
 import { PanelLeft, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { Tooltip } from 'radix-ui';
 import type { RefObject } from 'react';
+import { cn } from '@/lib/utils';
 import { getAvailableSidebarModes } from './shellLayout';
 import type { SidebarMode, ViewportBand } from './shellLayout';
 import type { NavigationSurface } from './AppNavigationContent';
@@ -47,7 +48,7 @@ export function SidebarLayoutSelector({
     <div
       role="group"
       aria-label="Sidebar layout"
-      className={isRail ? 'flex flex-col items-center gap-1' : 'flex flex-wrap gap-1'}
+      className={cn(isRail ? 'flex flex-col items-center gap-1' : 'flex flex-wrap gap-1')}
     >
       {!isRail && (
         <span className="mb-1 w-full text-xs font-medium text-muted-foreground">
@@ -67,11 +68,12 @@ export function SidebarLayoutSelector({
                     aria-label={modeAccessibleLabels[choice]}
                     aria-pressed={mode === choice}
                     onClick={() => onModeChange(choice)}
-                    className={`flex h-10 w-10 items-center justify-center rounded-md border border-sidebar-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    className={cn(
+                      'flex h-10 w-10 items-center justify-center rounded-md border border-sidebar-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       mode === choice
                         ? 'bg-sidebar-accent text-sidebar-accent-foreground'
                         : 'text-sidebar-foreground hover:bg-sidebar-accent'
-                    }`}
+                    )}
                   >
                     <Icon aria-hidden="true" className="h-4 w-4" />
                   </button>
@@ -99,11 +101,12 @@ export function SidebarLayoutSelector({
               ref={mode === choice ? focusRef : undefined}
               aria-pressed={mode === choice}
               onClick={() => onModeChange(choice)}
-              className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border border-sidebar-border px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              className={cn(
+                'inline-flex min-h-9 items-center gap-1.5 rounded-md border border-sidebar-border px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 mode === choice
                   ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
                   : 'text-sidebar-foreground hover:bg-sidebar-accent'
-              }`}
+              )}
             >
               <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
               <span>{modeLabels[choice]}</span>

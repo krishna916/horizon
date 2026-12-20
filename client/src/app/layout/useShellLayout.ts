@@ -5,6 +5,7 @@ import {
   getAvailableSidebarModes,
   readSidebarPreferences,
   resolveSidebarMode,
+  tryReadSidebarPreferences,
   writeSidebarPreferences,
 } from './shellLayout';
 import type { SidebarPreferences, SidebarMode, ViewportBand } from './shellLayout';
@@ -65,6 +66,9 @@ export function useShellLayout(): ShellLayoutState {
     if (ownerPreferences.ownerKey === ownerKey) return ownerPreferences.preferences;
     return readSidebarPreferences(verifiedUserId);
   }, [ownerKey, ownerPreferences, sessionVerified, verifiedUserId]);
+  if (sessionVerified && verifiedUserId !== null && ownerPreferences.ownerKey !== ownerKey) {
+    setOwnerPreferences({ ownerKey, preferences });
+  }
   const sameOwnerVerification =
     phase === 'verifying' && ownerPreferences.ownerKey?.startsWith(`${ownerRevision}:`) === true;
   let mode: SidebarMode = 'hidden';
@@ -107,17 +111,20 @@ export function useShellLayout(): ShellLayoutState {
         return;
       }
 
-      let nextPreferences: SidebarPreferences = preferences;
-      if (band === 'desktop') {
-        nextPreferences = { ...preferences, desktop: nextMode };
-      } else if (nextMode !== 'expanded') {
-        nextPreferences = { ...preferences, tablet: nextMode };
-      }
       if (
-        nextPreferences.desktop === preferences.desktop &&
-        nextPreferences.tablet === preferences.tablet
+        (band === 'desktop' && preferences.desktop === nextMode) ||
+        (band === 'tablet' && nextMode !== 'expanded' && preferences.tablet === nextMode)
       ) {
         return;
+      }
+
+      const latestStoredPreferences = tryReadSidebarPreferences(verifiedUserId);
+      const basePreferences = latestStoredPreferences ?? preferences;
+      let nextPreferences: SidebarPreferences = basePreferences;
+      if (band === 'desktop') {
+        nextPreferences = { ...basePreferences, desktop: nextMode };
+      } else if (nextMode !== 'expanded') {
+        nextPreferences = { ...basePreferences, tablet: nextMode };
       }
 
       writeSidebarPreferences(verifiedUserId, nextPreferences);

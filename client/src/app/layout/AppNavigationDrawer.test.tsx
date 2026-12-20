@@ -91,6 +91,29 @@ function ModeChangeDrawerHarness() {
 }
 
 describe('AppNavigationDrawer', () => {
+  it('keeps the in-flow sidebar as a flex column so navigation can shrink above its footer', () => {
+    render(
+      <AppSidebar
+        band="desktop"
+        mode="expanded"
+        drawerOpen={false}
+        navigationTriggerRef={{ current: null }}
+        navigationPortalContainer={null}
+        logoutError={null}
+        logoutPending={false}
+        onClearLogoutError={vi.fn()}
+        onLogout={vi.fn()}
+        onModeChange={vi.fn()}
+        onDrawerOpenChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('complementary', { name: 'Navigation sidebar' })).toHaveClass(
+      'flex',
+      'flex-col'
+    );
+  });
+
   // @covers AC-100.6
   it('presents a titled drawer with a close control and restores focus to its trigger', async () => {
     render(<DrawerHarness />);

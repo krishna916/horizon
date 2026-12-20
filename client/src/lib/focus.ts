@@ -1,5 +1,5 @@
 const MODAL_SELECTOR =
-  'dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+  'dialog[open][aria-modal="true"], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
 const FOCUSABLE_SELECTOR =
   '[data-note-modal-initial-focus], button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 
@@ -34,6 +34,7 @@ function isExposed(target: HTMLElement): boolean {
       }) => boolean;
     };
     if (
+      (current === target || style.display !== 'contents') &&
       visibilityCheck.checkVisibility &&
       !visibilityCheck.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
     ) {
@@ -74,9 +75,9 @@ export function focusTargetSafely(target: HTMLElement | null, scope?: HTMLElemen
 }
 
 export function focusFirstInScope(scope: HTMLElement): HTMLElement | null {
-  const target = Array.from(scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).find(
-    (candidate) => isValidFocusTarget(candidate, scope)
-  );
-  if (target && focusTargetSafely(target, scope)) return target;
+  for (const candidate of scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)) {
+    if (isValidFocusTarget(candidate, scope) && focusTargetSafely(candidate, scope))
+      return candidate;
+  }
   return focusTargetSafely(scope, scope) ? scope : null;
 }

@@ -2,6 +2,7 @@ import type { PointerEvent as ReactPointerEvent, ReactNode, KeyboardEvent } from
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { findOpenModal, focusFirstInScope, focusTargetSafely } from '@/lib/focus';
+import { useShellNavigation } from '@/lib/ShellNavigationContext';
 import { useTaskDraftGuard } from './TaskDraftNavigationGuard';
 import { TaskOverlay } from './TaskOverlay';
 
@@ -165,6 +166,8 @@ export function TaskSplitView({
   onCloseOverlay = () => {},
   overlayLabel = 'Task details',
 }: TaskSplitViewProps): React.JSX.Element {
+  const { drawerOpen: navigationDrawerOpen, closeDrawer: closeNavigationDrawer } =
+    useShellNavigation();
   const taskDraftGuard = useTaskDraftGuard();
   const taskDraftGuardToken = taskDraftGuard?.dialogToken ?? null;
   const taskDraftGuardTokenRef = useRef(taskDraftGuardToken);
@@ -292,6 +295,16 @@ export function TaskSplitView({
     : 0;
   const actualListRatio = innerWidth ? toPercent(listPixels, innerWidth) : listRatio;
   const atOverlayWidth = workspaceWidth > 0 && workspaceWidth < OVERLAY_BELOW_PX;
+  const overlayIsModal =
+    taskDraftGuardToken === null
+      ? !navigationDrawerOpen
+      : taskGuardTransitionToken !== taskDraftGuardToken;
+  let onOverlayGuardEscape: ((event: Event) => void) | undefined;
+  if (taskDraftGuardToken !== null) {
+    onOverlayGuardEscape = taskDraftGuard?.handleEscape;
+  } else if (navigationDrawerOpen) {
+    onOverlayGuardEscape = closeNavigationDrawer;
+  }
 
   const restoreLayoutTransitionFocus = useCallback(() => {
     const snapshot = layoutTransitionRef.current;
@@ -319,14 +332,14 @@ export function TaskSplitView({
     if (atOverlayWidth) {
       const target = snapshot.activeElement;
       if (target && host.contains(target)) {
-        focusTargetSafely(target, overlayContentRef.current);
+        if (!focusTargetSafely(target, overlayContentRef.current)) focusFirstInScope(host);
       } else {
         focusFirstInScope(host);
       }
     } else {
       const target = snapshot.activeElement;
       if (target && host.contains(target)) {
-        focusTargetSafely(target, workspaceRef.current);
+        if (!focusTargetSafely(target, workspaceRef.current)) focusFirstInScope(host);
       } else if (target && focusScopeContains(target, overlayContentRef.current)) {
         focusFirstInScope(host);
       }
@@ -526,8 +539,8 @@ export function TaskSplitView({
       {workspaceHost && (
         <TaskOverlay
           open={atOverlayWidth && isOpen}
-          modal={taskDraftGuardToken === null || taskGuardTransitionToken !== taskDraftGuardToken}
-          onGuardEscape={taskDraftGuardToken === null ? undefined : taskDraftGuard?.handleEscape}
+          modal={overlayIsModal}
+          onGuardEscape={onOverlayGuardEscape}
           onClose={onCloseOverlay}
           ariaLabel={overlayLabel}
           workspaceHost={workspaceHost}

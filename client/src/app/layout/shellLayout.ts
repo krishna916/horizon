@@ -78,6 +78,10 @@ export function resolveSidebarMode(
 }
 
 export function readSidebarPreferences(userId: number): SidebarPreferences {
+  return tryReadSidebarPreferences(userId) ?? defaultSidebarPreferences();
+}
+
+export function tryReadSidebarPreferences(userId: number): SidebarPreferences | null {
   if (!isValidUserId(userId)) return defaultSidebarPreferences();
 
   try {
@@ -94,7 +98,7 @@ export function readSidebarPreferences(userId: number): SidebarPreferences {
         : DEFAULT_SIDEBAR_PREFERENCES.tablet,
     };
   } catch {
-    return defaultSidebarPreferences();
+    return null;
   }
 }
 

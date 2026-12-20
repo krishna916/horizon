@@ -2,6 +2,7 @@ import { Link, useLocation } from '@tanstack/react-router';
 import { LogOut, Plus } from 'lucide-react';
 import { Tooltip } from 'radix-ui';
 import type { MouseEvent, RefObject } from 'react';
+import { cn } from '@/lib/utils';
 import { getNavigationItem, navigationItems } from './navigation';
 import { SidebarLayoutSelector } from './SidebarLayoutSelector';
 import type { SidebarMode, ViewportBand } from './shellLayout';
@@ -69,13 +70,13 @@ export function AppNavigationContent({
         aria-label={isRail ? item.label : undefined}
         aria-current={isActive ? 'page' : undefined}
         onClick={handleLinkClick}
-        className={`flex min-h-10 items-center rounded-md text-sm text-sidebar-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-          isRail ? 'mx-auto w-10 justify-center' : 'gap-3 px-3 py-2.5'
-        } ${
+        className={cn(
+          'flex min-h-10 items-center rounded-md text-sm text-sidebar-foreground transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          isRail ? 'mx-auto w-10 justify-center' : 'gap-3 px-3 py-2.5',
           isActive
             ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
             : 'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
-        }`}
+        )}
       >
         <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
         {isRail ? <span className="sr-only">{item.label}</span> : <span>{item.label}</span>}
@@ -104,9 +105,10 @@ export function AppNavigationContent({
       type="button"
       aria-label={isRail ? 'Capture' : undefined}
       onClick={() => alert('Capture triggered (placeholder)')}
-      className={`flex min-h-10 items-center justify-center rounded-md bg-primary text-sm font-medium text-primary-foreground hover:bg-primary/95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+      className={cn(
+        'flex min-h-10 items-center justify-center rounded-md bg-primary text-sm font-medium text-primary-foreground hover:bg-primary/95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         isRail ? 'mx-auto w-10' : 'w-full gap-2 px-4 py-2.5'
-      }`}
+      )}
     >
       <Plus aria-hidden="true" className="h-4 w-4 shrink-0" />
       {!isRail && <span>Capture</span>}
@@ -124,9 +126,10 @@ export function AppNavigationContent({
       disabled={logoutPending}
       aria-label="Sign out"
       title={isRail ? undefined : 'Sign out'}
-      className={`flex min-h-10 items-center justify-center rounded-md text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
+      className={cn(
+        'flex min-h-10 items-center justify-center rounded-md text-sm text-sidebar-foreground hover:bg-sidebar-accent hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
         isRail ? 'mx-auto w-10' : 'gap-2 px-2'
-      }`}
+      )}
     >
       <LogOut aria-hidden="true" className="h-4 w-4 shrink-0" />
       {!isRail && <span>Sign out</span>}
@@ -135,9 +138,9 @@ export function AppNavigationContent({
 
   return (
     <Tooltip.Provider delayDuration={0}>
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-full shrink-0 flex-col">
         {surface === 'expanded' || surface === 'drawer' ? (
-          <div className="flex flex-col gap-0.5 px-6 pb-4 pt-8 select-none">
+          <div className="flex shrink-0 flex-col gap-0.5 px-6 pb-4 pt-8 select-none">
             <span className="font-serif text-2xl font-semibold tracking-tight text-foreground">
               Horizon
             </span>
@@ -148,13 +151,13 @@ export function AppNavigationContent({
         ) : (
           <div
             aria-label="Horizon"
-            className="flex h-16 items-center justify-center font-serif text-xl font-semibold text-foreground"
+            className="flex h-16 shrink-0 items-center justify-center font-serif text-xl font-semibold text-foreground"
           >
             H
           </div>
         )}
 
-        <div className={isRail ? 'px-2 py-2' : 'px-4 py-2'}>
+        <div className={cn('shrink-0', isRail ? 'px-2 py-2' : 'px-4 py-2')}>
           {isRail ? (
             <Tooltip.Root>
               <Tooltip.Trigger asChild>{captureButton}</Tooltip.Trigger>
@@ -175,12 +178,12 @@ export function AppNavigationContent({
 
         <nav
           aria-label="Primary navigation"
-          className={`min-h-0 flex-1 overflow-y-auto py-3 ${isRail ? 'px-2' : 'px-3'}`}
+          className={cn('shrink-0 py-3', isRail ? 'px-2' : 'px-3')}
         >
-          <div className="flex flex-col gap-1">{primaryItems.map(renderLink)}</div>
+          <div className="flex shrink-0 flex-col gap-1">{primaryItems.map(renderLink)}</div>
         </nav>
 
-        <div className={isRail ? 'px-2 pb-3' : 'px-3 pb-3'}>
+        <div className={cn('shrink-0', isRail ? 'px-2 pb-3' : 'px-3 pb-3')}>
           <SidebarLayoutSelector
             band={band}
             mode={mode}
@@ -190,22 +193,32 @@ export function AppNavigationContent({
           />
         </div>
 
-        <div className={`mt-auto border-t border-sidebar-border py-3 ${isRail ? 'px-2' : 'px-3'}`}>
+        <div
+          className={cn(
+            'mt-auto shrink-0 border-t border-sidebar-border py-3',
+            isRail ? 'px-2' : 'px-3'
+          )}
+        >
           {logoutError && (
             <p
               role={surface === 'drawer' ? 'alert' : undefined}
               aria-hidden={surface === 'drawer' ? undefined : true}
-              className={`mb-2 text-xs text-destructive ${isRail ? 'sr-only' : 'px-2'}`}
+              className={cn('mb-2 text-xs text-destructive', isRail ? 'sr-only' : 'px-2')}
             >
               {logoutError}
             </p>
           )}
           <nav aria-label="Footer navigation" className="mb-2">
-            <div className="flex flex-col gap-1">{footerItems.map(renderLink)}</div>
+            <div className="flex shrink-0 flex-col gap-1">{footerItems.map(renderLink)}</div>
           </nav>
 
           <div
-            className={`flex min-w-0 items-center ${isRail ? 'flex-col gap-2' : 'justify-between gap-2 rounded-md border border-sidebar-border/50 bg-sidebar-accent/50 p-2'}`}
+            className={cn(
+              'flex min-w-0 items-center',
+              isRail
+                ? 'flex-col gap-2'
+                : 'justify-between gap-2 rounded-md border border-sidebar-border/50 bg-sidebar-accent/50 p-2'
+            )}
           >
             {isRail ? (
               <div

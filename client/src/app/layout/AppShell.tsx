@@ -14,6 +14,7 @@ import { AppSidebar } from './AppSidebar';
 import { AppHeader } from './AppHeader';
 import { AppContent } from './AppContent';
 import { AuthenticatedSessionBoundary } from './AuthenticatedSessionBoundary';
+import { ShellNavigationContext } from '@/lib/ShellNavigationContext';
 
 export function AppShell() {
   const { phase, verifiedUserId, ownerRevision } = useAuthSession();
@@ -105,9 +106,13 @@ export function AppShell() {
             onOpenNavigation={layout.openDrawer}
             showNavigationTrigger={layout.mode === 'hidden'}
           />
-          <AppContent>
-            <Outlet />
-          </AppContent>
+          <ShellNavigationContext.Provider
+            value={{ drawerOpen: layout.drawerOpen, closeDrawer: layout.closeDrawer }}
+          >
+            <AppContent>
+              <Outlet />
+            </AppContent>
+          </ShellNavigationContext.Provider>
         </div>
         <div ref={setNavigationPortalContainer} className="contents" />
       </div>

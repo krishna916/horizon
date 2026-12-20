@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Browser, Page } from '@playwright/test';
+import type { Browser, Locator, Page } from '@playwright/test';
 import type { createApi } from '../support/api';
 import { holdRequest } from '../support/network';
 import { expireSession } from '../support/session';
@@ -85,6 +85,114 @@ async function assertTaskTitle(api: ShellApi, taskId: number, title: string): Pr
   const result = await api.getTask(taskId);
   expect(result.status).toBe(200);
   expect(result.task?.title).toBe(title);
+}
+
+async function assertShortSidebarControls(
+  page: Page,
+  modeButtonNames: readonly string[],
+  viewportWidth: number
+): Promise<void> {
+  const sidebar = page.locator('aside[aria-label="Navigation sidebar"]');
+  await expect(sidebar).toBeVisible();
+  const controls: Array<{ name: string; locator: Locator }> = [
+    ...['Home', 'Today', 'Inbox', 'Tasks', 'Notes'].map((name) => ({
+      name,
+      locator: sidebar.getByRole('link', { name, exact: true }),
+    })),
+    ...modeButtonNames.map((name) => ({
+      name,
+      locator: sidebar.getByRole('button', { name, exact: true }),
+    })),
+    { name: 'Settings', locator: sidebar.getByRole('link', { name: 'Settings', exact: true }) },
+    { name: 'Sign out', locator: sidebar.getByRole('button', { name: 'Sign out', exact: true }) },
+  ];
+
+  async function expectControlInsideViewport(
+    name: string,
+    control: Locator,
+    phase: string
+  ): Promise<void> {
+    const bounds = await control.boundingBox();
+    const scrollport = await sidebar.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const left = rect.left + element.clientLeft;
+      const top = rect.top + element.clientTop;
+      return {
+        left,
+        top,
+        right: left + element.clientWidth,
+        bottom: top + element.clientHeight,
+      };
+    });
+    const tolerance = 1;
+    expect(bounds, `${name}: ${phase} has a non-zero box at ${viewportWidth}×360`).not.toBeNull();
+    expect(bounds?.width ?? 0, `${name}: ${phase} width`).toBeGreaterThan(0);
+    expect(bounds?.height ?? 0, `${name}: ${phase} height`).toBeGreaterThan(0);
+    expect(bounds?.x ?? -1, `${name}: ${phase} left bound`).toBeGreaterThanOrEqual(-tolerance);
+    expect(bounds?.y ?? -1, `${name}: ${phase} top bound`).toBeGreaterThanOrEqual(-tolerance);
+    expect(
+      (bounds?.x ?? 0) + (bounds?.width ?? 0),
+      `${name}: ${phase} right bound at ${viewportWidth}×360`
+    ).toBeLessThanOrEqual(viewportWidth + tolerance);
+    expect(
+      (bounds?.y ?? 0) + (bounds?.height ?? 0),
+      `${name}: ${phase} bottom bound at ${viewportWidth}×360`
+    ).toBeLessThanOrEqual(360 + tolerance);
+    expect(bounds?.x ?? -1, `${name}: ${phase} left of aside scrollport`).toBeGreaterThanOrEqual(
+      scrollport.left - tolerance
+    );
+    expect(
+      (bounds?.x ?? 0) + (bounds?.width ?? 0),
+      `${name}: ${phase} right of aside scrollport`
+    ).toBeLessThanOrEqual(scrollport.right + tolerance);
+    expect(bounds?.y ?? -1, `${name}: ${phase} above aside scrollport`).toBeGreaterThanOrEqual(
+      scrollport.top - tolerance
+    );
+    expect(
+      (bounds?.y ?? 0) + (bounds?.height ?? 0),
+      `${name}: ${phase} below aside scrollport`
+    ).toBeLessThanOrEqual(scrollport.bottom + tolerance);
+  }
+
+  for (const { name, locator } of controls) {
+    await locator.scrollIntoViewIfNeeded();
+    await locator.hover();
+    await expect(locator).toBeVisible();
+    await expectControlInsideViewport(name, locator, 'pointer');
+  }
+  expect(
+    await sidebar.evaluate((element) => element.scrollTop),
+    `${viewportWidth}×360 pointer traversal scrolls the sidebar locally`
+  ).toBeGreaterThan(0);
+
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  for (const { name, locator } of controls) {
+    let reachedByTab = false;
+    for (let step = 0; step < 80; step += 1) {
+      await page.keyboard.press('Tab');
+      if (await locator.evaluate((element) => element === document.activeElement)) {
+        reachedByTab = true;
+        break;
+      }
+    }
+    expect(reachedByTab, `Tab reaches ${name} at ${viewportWidth}×360`).toBe(true);
+    await expectControlInsideViewport(name, locator, 'keyboard');
+  }
+
+  const documentSize = await page.evaluate(() => ({
+    clientHeight: document.documentElement.clientHeight,
+    scrollHeight: document.documentElement.scrollHeight,
+    clientWidth: document.documentElement.clientWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+  }));
+  expect(documentSize.scrollHeight, `${viewportWidth}×360 document vertical scroll`).toBe(
+    documentSize.clientHeight
+  );
+  expect(documentSize.scrollWidth, `${viewportWidth}×360 document horizontal scroll`).toBe(
+    documentSize.clientWidth
+  );
 }
 
 test.describe('AC-100 responsive shell modes and geometry', () => {
@@ -270,6 +378,51 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       });
     }
   );
+
+  test(
+    'keeps in-flow sidebar destinations and footer controls reachable at short heights',
+    { tag: ['@AC-100.6'] },
+    async ({ owner, page }) => {
+      void owner;
+      await page.setViewportSize({ width: 1280, height: 360 });
+      await page.goto('/today');
+      await expect(page.getByRole('button', { name: 'Expanded', exact: true })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      await assertShortSidebarControls(page, ['Expanded', 'Compact', 'Hidden'], 1280);
+
+      const expandedSidebar = page.locator('aside[aria-label="Navigation sidebar"]');
+      const compactMode = expandedSidebar.getByRole('button', { name: 'Compact', exact: true });
+      await compactMode.scrollIntoViewIfNeeded();
+      await compactMode.click();
+      await expect(expandedSidebar).toHaveCSS('width', '64px');
+      await assertShortSidebarControls(
+        page,
+        ['Expanded sidebar', 'Compact sidebar', 'Hide sidebar'],
+        1280
+      );
+
+      await page.setViewportSize({ width: 1024, height: 360 });
+      const tabletSidebar = page.locator('aside[aria-label="Navigation sidebar"]');
+      await expect(tabletSidebar).toHaveCSS('width', '64px');
+      await assertShortSidebarControls(page, ['Compact sidebar', 'Hide sidebar'], 1024);
+
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.getByRole('button', { name: 'Expanded sidebar', exact: true }).click();
+      const footerBounds = await page
+        .locator('aside[aria-label="Navigation sidebar"]')
+        .evaluate((sidebar) => {
+          const footer = sidebar.querySelector<HTMLElement>('div.mt-auto');
+          if (!footer) throw new Error('The sidebar footer container is missing');
+          return {
+            asideBottom: sidebar.getBoundingClientRect().bottom,
+            footerBottom: footer.getBoundingClientRect().bottom,
+          };
+        });
+      expect(Math.abs(footerBounds.asideBottom - footerBounds.footerBottom)).toBeLessThanOrEqual(1);
+    }
+  );
 });
 
 test.describe('AC-100 mobile shell drawer', () => {
@@ -377,6 +530,7 @@ test.describe('AC-100 mobile shell drawer', () => {
       expect(focusState).toEqual({ withinDrawer: true, keyboardVisible: true, hasFocusRing: true });
       await page.keyboard.press('Escape');
       await expect(drawer).toHaveCount(0);
+      await expect(trigger).toBeFocused();
       expect(await page.evaluate(() => window.history.length)).toBe(keyboardOpenHistory);
 
       await page.setViewportSize({ width: 390, height: 360 });
@@ -439,6 +593,59 @@ test.describe('AC-100 mobile shell drawer', () => {
       );
       await drawer.getByRole('button', { name: 'Close navigation', exact: true }).click();
       await expect(drawer).toHaveCount(0);
+    }
+  );
+});
+
+test.describe('AC-100 in-flow mode keyboard focus', () => {
+  test.use({ viewport: { width: 1280, height: 844 } });
+
+  test(
+    'moves focus to the selected desktop mode and to Open navigation when hidden',
+    { tag: ['@AC-100.6'] },
+    async ({ owner, page }) => {
+      void owner;
+      await page.goto('/today');
+
+      const compact = page.getByRole('button', { name: 'Compact', exact: true });
+      await compact.focus();
+      await page.keyboard.press('Enter');
+      const compactRail = page.getByRole('button', { name: 'Compact sidebar', exact: true });
+      await expect(compactRail).toHaveAttribute('aria-pressed', 'true');
+      await expect(compactRail).toBeFocused();
+
+      const expandedRail = page.getByRole('button', { name: 'Expanded sidebar', exact: true });
+      await expandedRail.focus();
+      await page.keyboard.press('Space');
+      const expanded = page.getByRole('button', { name: 'Expanded', exact: true });
+      await expect(expanded).toHaveAttribute('aria-pressed', 'true');
+      await expect(expanded).toBeFocused();
+
+      const hide = page.getByRole('button', { name: 'Hidden', exact: true });
+      await hide.focus();
+      await page.keyboard.press('Enter');
+      const trigger = page.getByRole('button', { name: 'Open navigation', exact: true });
+      await expect(trigger).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toBeVisible();
+    }
+  );
+
+  test(
+    'moves focus to Open navigation after hiding the tablet rail by keyboard',
+    { tag: ['@AC-100.6'] },
+    async ({ owner, page }) => {
+      void owner;
+      await page.setViewportSize({ width: 1024, height: 844 });
+      await page.goto('/today');
+
+      const hide = page.getByRole('button', { name: 'Hide sidebar', exact: true });
+      await hide.focus();
+      await page.keyboard.press('Space');
+      const trigger = page.getByRole('button', { name: 'Open navigation', exact: true });
+      await expect(trigger).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toBeVisible();
     }
   );
 });
@@ -575,6 +782,46 @@ test.describe('AC-100 navigation', () => {
 
 test.describe('AC-100 Task detail transitions and guards', () => {
   test.use({ viewport: { width: 900, height: 844 } });
+
+  test(
+    'keeps the open drawer focused while a hidden-mode Task workspace crosses into overlay',
+    { tag: ['@AC-100.6'] },
+    async ({ api, page }) => {
+      const title = uniqueTitle('Drawer transition Task');
+      const task = await api.createTask({ title });
+      await page.goto('/tasks');
+      await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await page.goto(`/tasks?task=${task.id}`);
+      await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+      const taskSplitView = page.getByTestId('task-split-view');
+      await expect(taskSplitView).toHaveAttribute('data-layout', 'split');
+      await expect
+        .poll(async () => (await taskSplitView.boundingBox())?.width ?? 0)
+        .toBeGreaterThanOrEqual(845);
+      await openDrawer(page);
+      const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
+      const closeNavigation = drawer.getByRole('button', {
+        name: 'Close navigation',
+        exact: true,
+      });
+      await expect(closeNavigation).toBeFocused();
+
+      await page.setViewportSize({ width: 844, height: 844 });
+      const taskDialog = page.locator('[role="dialog"][aria-label="Task details"]');
+      await expect(taskDialog).toBeVisible();
+      await expect(drawer).toBeVisible();
+      await expect
+        .poll(() => drawer.evaluate((element) => element.contains(document.activeElement)))
+        .toBe(true);
+
+      await page.keyboard.press('Escape');
+      await expect(drawer).toHaveCount(0);
+      await expect
+        .poll(() => taskDialog.evaluate((element) => element.contains(document.activeElement)))
+        .toBe(true);
+    }
+  );
 
   test(
     'preserves Task draft, focus, caret and scroll through 844/845 workspace transitions',

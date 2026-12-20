@@ -2,6 +2,7 @@ import { useLocation } from '@tanstack/react-router';
 import { Bell, HelpCircle, Menu, Search } from 'lucide-react';
 import type { RefObject } from 'react';
 import { Input } from '@/components/ui/input';
+import { cn } from '@/lib/utils';
 import { getNavigationItem } from './navigation';
 import type { ViewportBand } from './shellLayout';
 
@@ -40,9 +41,12 @@ export function AppHeader({
 
   return (
     <header
-      className={`flex min-w-0 shrink-0 items-center justify-between gap-x-2 gap-y-1 border-b border-border bg-background ${headerSpacing}`}
+      className={cn(
+        'flex min-w-0 shrink-0 items-center justify-between gap-x-2 gap-y-1 border-b border-border bg-background',
+        headerSpacing
+      )}
     >
-      <div className={`flex min-w-0 flex-1 items-center ${leftGap}`}>
+      <div className={cn('flex min-w-0 flex-1 items-center', leftGap)}>
         {showNavigationTrigger && (
           <button
             ref={navigationTriggerRef}
@@ -60,9 +64,10 @@ export function AppHeader({
         </h2>
         {!isMobile && (
           <div
-            className={
-              band === 'tablet' ? 'relative min-w-0 flex-1 max-w-64' : 'relative w-64 shrink-0'
-            }
+            className={cn(
+              'relative',
+              band === 'tablet' ? 'min-w-0 flex-1 max-w-64' : 'w-64 shrink-0'
+            )}
           >
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -74,7 +79,7 @@ export function AppHeader({
         )}
       </div>
       {!isMobile && (
-        <div className={`flex shrink-0 items-center ${band === 'tablet' ? 'gap-2' : 'gap-4'}`}>
+        <div className={cn('flex shrink-0 items-center', band === 'tablet' ? 'gap-2' : 'gap-4')}>
           {logoutError && (
             <p role="alert" className="m-0 max-w-56 text-xs text-destructive">
               {logoutError}

@@ -116,6 +116,106 @@ describe('useShellLayout viewport state', () => {
   });
 
   // @covers AC-100.6
+  it('keeps the newly verified owner preference through that owner’s re-verification', () => {
+    localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'hidden', tablet: 'hidden' })
+    );
+    localStorage.setItem(
+      'horizon:shell:layout:2',
+      JSON.stringify({ desktop: 'compact', tablet: 'hidden' })
+    );
+    setVerifiedOwner(1, 0, 1);
+    const { result, rerender } = renderHook(() => useShellLayout());
+    expect(result.current.mode).toBe('hidden');
+
+    setVerifiedOwner(2, 1, 2);
+    rerender();
+    expect(result.current.mode).toBe('compact');
+
+    authState.phase = 'verifying';
+    authState.verifiedUserId = null;
+    rerender();
+
+    expect(result.current.mode).toBe('compact');
+  });
+
+  // @covers AC-100.6
+  it.each(['compact', 'expanded'] as const)(
+    'keeps a %s preference when mounted while verifying and reverified without setMode',
+    (desktopMode) => {
+      localStorage.setItem(
+        'horizon:shell:layout:1',
+        JSON.stringify({ desktop: desktopMode, tablet: 'hidden' })
+      );
+      media.setWidth(1440);
+      const { result, rerender } = renderHook(() => useShellLayout());
+      expect(result.current.mode).toBe('hidden');
+
+      setVerifiedOwner(1, 7, 11);
+      rerender();
+      expect(result.current.mode).toBe(desktopMode);
+
+      authState.phase = 'verifying';
+      authState.verifiedUserId = null;
+      rerender();
+      expect(result.current.mode).toBe(desktopMode);
+    }
+  );
+
+  // @covers AC-100.6
+  it('switches the cached verification preference with ownerRevision without leaking the old owner', () => {
+    localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'expanded', tablet: 'hidden' })
+    );
+    localStorage.setItem(
+      'horizon:shell:layout:2',
+      JSON.stringify({ desktop: 'compact', tablet: 'hidden' })
+    );
+    media.setWidth(1440);
+    setVerifiedOwner(1, 3, 4);
+    const { result, rerender } = renderHook(() => useShellLayout());
+    expect(result.current.mode).toBe('expanded');
+
+    authState.phase = 'verifying';
+    authState.verifiedUserId = null;
+    authState.ownerRevision = 4;
+    authState.epoch = 5;
+    rerender();
+    expect(result.current.mode).toBe('hidden');
+
+    setVerifiedOwner(2, 4, 6);
+    rerender();
+    expect(result.current.mode).toBe('compact');
+
+    authState.phase = 'verifying';
+    authState.verifiedUserId = null;
+    rerender();
+    expect(result.current.mode).toBe('compact');
+  });
+
+  // @covers AC-100.6
+  it('keeps desktop and tablet preferences independent across band changes', () => {
+    localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'hidden', tablet: 'compact' })
+    );
+    setVerifiedOwner(1);
+    const { result } = renderHook(() => useShellLayout());
+    expect(result.current.mode).toBe('hidden');
+
+    act(() => media.setWidth(768));
+    expect(result.current.mode).toBe('compact');
+    act(() => result.current.setMode('hidden'));
+    expect(result.current.mode).toBe('hidden');
+    expect(result.current.preferences).toEqual({ desktop: 'hidden', tablet: 'hidden' });
+
+    act(() => media.setWidth(1152));
+    expect(result.current.mode).toBe('hidden');
+  });
+
+  // @covers AC-100.6
   it('keeps an in-memory choice through same-owner transient verification and blocked storage', () => {
     setVerifiedOwner(1);
     const { result, rerender } = renderHook(() => useShellLayout());
@@ -206,5 +306,46 @@ describe('useShellLayout drawer state and mode restrictions', () => {
     act(() => result.current.setMode('compact'));
     expect(result.current.mode).toBe('hidden');
     expect(localStorage.getItem('horizon:shell:layout:1')).toBeNull();
+  });
+
+  // @covers AC-100.6
+  it('preserves an externally updated desktop choice when persisting a tablet choice', () => {
+    media.setWidth(768);
+    localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'compact', tablet: 'hidden' })
+    );
+    setVerifiedOwner(1);
+    const { result } = renderHook(() => useShellLayout());
+
+    localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'hidden', tablet: 'hidden' })
+    );
+    act(() => result.current.setMode('compact'));
+
+    expect(JSON.parse(localStorage.getItem('horizon:shell:layout:1') ?? '{}')).toEqual({
+      desktop: 'hidden',
+      tablet: 'compact',
+    });
+  });
+
+  // @covers AC-100.6
+  it('keeps an in-memory mode change when storage reads and writes throw', () => {
+    setVerifiedOwner(1);
+    const { result } = renderHook(() => useShellLayout());
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError');
+    });
+
+    act(() => result.current.setMode('hidden'));
+    expect(result.current.mode).toBe('hidden');
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError');
+    });
+
+    act(() => result.current.setMode('expanded'));
+
+    expect(result.current.mode).toBe('expanded');
   });
 });
