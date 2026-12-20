@@ -596,7 +596,7 @@ describe('TaskSplitView', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Task details' });
     const taskInput = screen.getByRole('textbox', { name: 'Task title draft' });
     expect(dialog).toContainElement(taskInput);
-    expect(document.activeElement instanceof HTMLElement).toBe(true);
+    expect(document.activeElement).toBeInstanceOf(HTMLElement);
     if (document.activeElement instanceof HTMLElement) {
       expect(dialog).toContainElement(document.activeElement);
     }

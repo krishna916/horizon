@@ -67,11 +67,12 @@ export function useShellLayout(): ShellLayoutState {
   }, [ownerKey, ownerPreferences, sessionVerified, verifiedUserId]);
   const sameOwnerVerification =
     phase === 'verifying' && ownerPreferences.ownerKey?.startsWith(`${ownerRevision}:`) === true;
-  const mode = sessionVerified
-    ? resolveSidebarMode(band, preferences)
-    : sameOwnerVerification
-      ? resolveSidebarMode(band, ownerPreferences.preferences)
-      : 'hidden';
+  let mode: SidebarMode = 'hidden';
+  if (sessionVerified) {
+    mode = resolveSidebarMode(band, preferences);
+  } else if (sameOwnerVerification) {
+    mode = resolveSidebarMode(band, ownerPreferences.preferences);
+  }
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -106,12 +107,12 @@ export function useShellLayout(): ShellLayoutState {
         return;
       }
 
-      const nextPreferences: SidebarPreferences =
-        band === 'desktop'
-          ? { ...preferences, desktop: nextMode }
-          : nextMode === 'expanded'
-            ? preferences
-            : { ...preferences, tablet: nextMode };
+      let nextPreferences: SidebarPreferences = preferences;
+      if (band === 'desktop') {
+        nextPreferences = { ...preferences, desktop: nextMode };
+      } else if (nextMode !== 'expanded') {
+        nextPreferences = { ...preferences, tablet: nextMode };
+      }
       if (
         nextPreferences.desktop === preferences.desktop &&
         nextPreferences.tablet === preferences.tablet

@@ -253,7 +253,7 @@ describe('App shell navigation with the real route guards', () => {
     const originalLocation = router.history.location;
 
     const assertUnchanged = () => {
-      expect(router.history.length).toBe(originalLength);
+      expect(router.history).toHaveLength(originalLength);
       expect(router.history.location).toBe(originalLocation);
     };
 

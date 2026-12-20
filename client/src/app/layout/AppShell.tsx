@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Outlet } from '@tanstack/react-router';
-import { useNavigate, useRouter } from '@tanstack/react-router';
+import { Outlet, useNavigate, useRouter } from '@tanstack/react-router';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { useCurrentUser } from '@/user/hooks/useCurrentUser';
 import { useLogoutUser } from '@/user/hooks/useLogoutUser';

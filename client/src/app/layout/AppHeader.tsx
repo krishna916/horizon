@@ -5,6 +5,18 @@ import { Input } from '@/components/ui/input';
 import { getNavigationItem } from './navigation';
 import type { ViewportBand } from './shellLayout';
 
+const HEADER_LEFT_GAP: Record<ViewportBand, string> = {
+  desktop: 'gap-8',
+  tablet: 'gap-3',
+  mobile: 'gap-2',
+};
+
+const HEADER_SPACING: Record<ViewportBand, string> = {
+  desktop: 'h-16 flex-nowrap px-8',
+  tablet: 'h-16 flex-nowrap px-4',
+  mobile: 'h-auto min-h-14 flex-wrap px-3 py-2',
+};
+
 export interface AppHeaderProps {
   readonly band?: ViewportBand;
   readonly logoutError?: string | null;
@@ -23,13 +35,8 @@ export function AppHeader({
   const location = useLocation();
   const title = getNavigationItem(location.pathname)?.label ?? 'Horizon';
   const isMobile = band === 'mobile';
-  const leftGap = band === 'desktop' ? 'gap-8' : band === 'tablet' ? 'gap-3' : 'gap-2';
-  const headerSpacing =
-    band === 'desktop'
-      ? 'h-16 flex-nowrap px-8'
-      : band === 'tablet'
-        ? 'h-16 flex-nowrap px-4'
-        : 'h-auto min-h-14 flex-wrap px-3 py-2';
+  const leftGap = HEADER_LEFT_GAP[band];
+  const headerSpacing = HEADER_SPACING[band];
 
   return (
     <header

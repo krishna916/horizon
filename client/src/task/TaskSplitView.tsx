@@ -65,12 +65,15 @@ function captureLayoutTransition(
   workspace: HTMLElement,
   preferredActiveElement?: HTMLElement | null
 ): LayoutTransitionSnapshot {
-  const activeElement =
-    preferredActiveElement && host.contains(preferredActiveElement)
-      ? preferredActiveElement
-      : document.activeElement instanceof HTMLElement && document.activeElement !== document.body
-        ? document.activeElement
-        : null;
+  let activeElement: HTMLElement | null = null;
+  if (preferredActiveElement && host.contains(preferredActiveElement)) {
+    activeElement = preferredActiveElement;
+  } else if (
+    document.activeElement instanceof HTMLElement &&
+    document.activeElement !== document.body
+  ) {
+    activeElement = document.activeElement;
+  }
   let selectionStart: number | null = null;
   let selectionEnd: number | null = null;
   let selectionDirection: 'forward' | 'backward' | 'none' | null = null;
