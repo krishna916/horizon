@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 
 export function useNoteModal(
   open: boolean,
@@ -10,7 +10,7 @@ export function useNoteModal(
   const onCancelRef = useRef(onCancel);
   const onRestoreFallbackFocusRef = useRef(onRestoreFallbackFocus);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onCancelRef.current = onCancel;
     onRestoreFallbackFocusRef.current = onRestoreFallbackFocus;
   }, [onCancel, onRestoreFallbackFocus]);
