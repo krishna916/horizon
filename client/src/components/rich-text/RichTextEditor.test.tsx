@@ -166,47 +166,46 @@ describe('RichTextEditor', () => {
   });
 
   // @covers AC-24.5
-  it('toggles marks and block formatting and emits JSON documents', async () => {
-    const onChange = vi.fn();
-    render(
-      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Task description" />
-    );
-    await waitFor(() =>
-      expect(screen.getByLabelText('Task description editor')).toBeInTheDocument()
-    );
-    expect(onChange).not.toHaveBeenCalled();
-    selectAllInEditor();
+  it.each(['Note content', 'Task description'])(
+    '%s editor toggles marks and block formatting and emits JSON documents',
+    async (ariaLabel) => {
+      const onChange = vi.fn();
+      render(<RichTextEditor value={initialDocument} onChange={onChange} ariaLabel={ariaLabel} />);
+      await waitFor(() => expect(screen.getByLabelText(`${ariaLabel} editor`)).toBeInTheDocument());
+      expect(onChange).not.toHaveBeenCalled();
+      selectAllInEditor(ariaLabel);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Bold' }));
-    expect(screen.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
-    expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
+      fireEvent.click(screen.getByRole('button', { name: 'Bold' }));
+      expect(screen.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
+      expect(onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          content: [
+            expect.objectContaining({
+              content: [expect.objectContaining({ text: 'Task notes', marks: [{ type: 'bold' }] })],
+            }),
+          ],
+        })
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Heading 2' }));
+      expect(onChange.mock.calls.at(-1)?.[0]).toMatchObject({
+        content: expect.arrayContaining([
+          expect.objectContaining({ type: 'heading', attrs: { level: 2 } }),
+        ]),
+      });
+
+      const editor = screen.getByLabelText(`${ariaLabel} editor`);
+      fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
+      expect(onChange.mock.calls.at(-1)?.[0]).toMatchObject({
         content: [
           expect.objectContaining({
-            content: [expect.objectContaining({ text: 'Task notes', marks: [{ type: 'bold' }] })],
+            type: 'paragraph',
+            content: [expect.objectContaining({ marks: [{ type: 'bold' }] })],
           }),
         ],
-      })
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Heading 2' }));
-    expect(onChange.mock.calls.at(-1)?.[0]).toMatchObject({
-      content: expect.arrayContaining([
-        expect.objectContaining({ type: 'heading', attrs: { level: 2 } }),
-      ]),
-    });
-
-    const editor = screen.getByLabelText('Task description editor');
-    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
-    expect(onChange.mock.calls.at(-1)?.[0]).toMatchObject({
-      content: [
-        expect.objectContaining({
-          type: 'paragraph',
-          content: [expect.objectContaining({ marks: [{ type: 'bold' }] })],
-        }),
-      ],
-    });
-  });
+      });
+    }
+  );
 
   it('validates and applies safe links to the current selection', async () => {
     const onChange = vi.fn();
@@ -381,8 +380,8 @@ describe('RichTextEditor', () => {
   });
 });
 
-function selectAllInEditor() {
-  const editor = screen.getByLabelText('Task description editor');
+function selectAllInEditor(ariaLabel = 'Task description') {
+  const editor = screen.getByLabelText(`${ariaLabel} editor`);
   act(() => {
     editor.focus();
     fireEvent.keyDown(editor, { key: 'a', ctrlKey: true });
