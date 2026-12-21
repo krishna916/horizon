@@ -37,6 +37,34 @@ test('reports overlapping exposed controls when one covers the other', async ({ 
   await expect(expectUiInvariants(page, { step: 'overlap fixture' })).rejects.toThrow(/overlap:/);
 });
 
+test('passes when a corner button partially overlaps a large link', async ({ page }) => {
+  await page.setContent(`
+    <style>
+      html, body { margin: 0; }
+      #large-link {
+        position: fixed;
+        left: 20px;
+        top: 20px;
+        width: 300px;
+        height: 160px;
+        z-index: 1;
+      }
+      #corner-button {
+        position: fixed;
+        left: 290px;
+        top: 150px;
+        width: 80px;
+        height: 40px;
+        z-index: 2;
+      }
+    </style>
+    <a id="large-link" href="#">Large note card</a>
+    <button id="corner-button" autofocus>More actions</button>
+  `);
+
+  await expectUiInvariants(page, { step: 'partial corner overlap fixture' });
+});
+
 test('reports a control clipped outside its scroll container and viewport', async ({ page }) => {
   await page.setContent(`
     <style>

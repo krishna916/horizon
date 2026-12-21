@@ -132,34 +132,25 @@ export async function expectUiInvariants(page: Page, options: UiInvariantOptions
         return rect.width > 1 && rect.height > 1;
       });
 
-      for (let firstIndex = 0; firstIndex < overlapControls.length; firstIndex += 1) {
-        const first = overlapControls[firstIndex];
-        if (!first) continue;
-        const firstRect = first.getBoundingClientRect();
+      // Sample each control's own centre so a corner overlap does not fail when both controls
+      // still receive pointer hits at their centres. Nested controls are intentionally ignored.
+      for (const control of overlapControls) {
+        const rect = control.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2
+        );
+        if (!hit) continue;
 
-        for (
-          let secondIndex = firstIndex + 1;
-          secondIndex < overlapControls.length;
-          secondIndex += 1
-        ) {
-          const second = overlapControls[secondIndex];
-          if (!second) continue;
-          if (first.contains(second) || second.contains(first)) continue;
-
-          const secondRect = second.getBoundingClientRect();
-          const left = Math.max(firstRect.left, secondRect.left);
-          const right = Math.min(firstRect.right, secondRect.right);
-          const top = Math.max(firstRect.top, secondRect.top);
-          const bottom = Math.min(firstRect.bottom, secondRect.bottom);
-          if (right - left <= 1 || bottom - top <= 1) continue;
-
-          const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-          // If another layer covers both controls, neither is the hit target and this pair is
-          // not an overlap violation. If the hit lands inside either control, the other one
-          // is visibly covered and cannot receive a click at that point.
-          if (hit && (first.contains(hit) || second.contains(hit))) {
-            found.push(`overlap: ${describe(first)} × ${describe(second)}`);
-          }
+        const coveringControl = overlapControls.find(
+          (other) =>
+            other !== control &&
+            !control.contains(other) &&
+            !other.contains(control) &&
+            other.contains(hit)
+        );
+        if (coveringControl) {
+          found.push(`overlap: ${describe(control)} × ${describe(coveringControl)}`);
         }
       }
 
