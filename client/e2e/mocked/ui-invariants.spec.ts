@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { pressAndExpectFocus } from '../support/keyboard';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 test('passes a page with a visible and focused control', async ({ page }) => {
@@ -95,6 +96,31 @@ test('treats an open Radix alertdialog as the focus-owning modal', async ({ page
   );
 });
 
+test('passes when focus is inside an open Radix alertdialog', async ({ page }) => {
+  await page.setContent(`
+    <style>
+      #guard {
+        position: fixed;
+        left: 200px;
+        top: 100px;
+        display: flex;
+        width: 300px;
+        height: 200px;
+        align-items: center;
+        justify-content: center;
+        background: white;
+      }
+    </style>
+    <button id="outside">Outside control</button>
+    <div id="guard" role="alertdialog" data-state="open" aria-label="Discard draft">
+      <button id="inside">Keep editing</button>
+    </div>
+  `);
+  await page.locator('#inside').focus();
+
+  await expectUiInvariants(page, { step: 'focused Radix alertdialog fixture' });
+});
+
 test('does not treat a dialog inside a Radix popper as a modal', async ({ page }) => {
   await page.setContent(`
     <button id="outside" autofocus>Outside control</button>
@@ -117,4 +143,31 @@ test('does not treat a non-modal open dialog as a modal', async ({ page }) => {
   `);
 
   await expectUiInvariants(page, { step: 'non-modal dialog fixture' });
+});
+
+test('pressAndExpectFocus passes when a targeted key moves focus to the expected control', async ({
+  page,
+}) => {
+  await page.setContent(`
+    <button id="first">First</button>
+    <button id="second">Second</button>
+  `);
+  await page.locator('#first').focus();
+
+  await pressAndExpectFocus(page, 'Tab', page.locator('#second'), {
+    target: page.locator('#first'),
+    step: 'tab to second control',
+  });
+});
+
+test('pressAndExpectFocus rejects when the key moves focus elsewhere', async ({ page }) => {
+  await page.setContent(`
+    <button id="first">First</button>
+    <button id="second">Second</button>
+  `);
+  await page.locator('#first').focus();
+
+  await expect(
+    pressAndExpectFocus(page, 'Tab', page.locator('#first'), { step: 'wrong focus target' })
+  ).rejects.toThrow();
 });
