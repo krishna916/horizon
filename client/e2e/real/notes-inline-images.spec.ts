@@ -3,6 +3,8 @@ import type { createApi } from '../support/api';
 import { PNG_IMAGE } from '../support/files';
 import { expect, test } from '../support/fixtures';
 import { imageFileIds, requireNote, textDocument, uniqueTitle } from '../support/note-file-helpers';
+import { pressAndExpectFocus } from '../support/keyboard';
+import { expectUiInvariants } from '../support/ui-invariants';
 
 type NotesApi = ReturnType<typeof createApi>;
 
@@ -68,6 +70,10 @@ test(
 
     await page.goto(`/notes/${created.id}`);
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
+    await expectUiInvariants(page, {
+      step: 'after opening Note for inline image insertion',
+      allowBodyFocus: true,
+    });
     const finalizeResponsePromise = page.waitForResponse((response) => {
       const url = new URL(response.url());
       return (
@@ -92,6 +98,10 @@ test(
     const editorImage = page.locator('[data-note-image] img');
     await expect(editorImage).toBeVisible();
     await expect(editorImage).toHaveAttribute('src', /^blob:/);
+    await expectUiInvariants(page, {
+      step: 'after inserting inline image',
+      allowBodyFocus: true,
+    });
     const contentPath = `/api/v1/notes/${created.id}/images/${fileId}/content`;
     await expect
       .poll(
@@ -108,6 +118,10 @@ test(
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
     await expect(editorImage).toBeVisible();
     await expect(editorImage).toHaveAttribute('src', /^blob:/);
+    await expectUiInvariants(page, {
+      step: 'after reloading inserted inline image',
+      allowBodyFocus: true,
+    });
     await expect
       .poll(
         () =>
@@ -122,6 +136,11 @@ test(
 
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
+    // known defect #144: Back to Notes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after returning to Notes from inline image',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: 'Cards', exact: true }).click();
     const card = page
       .locator('article[data-note-row]')
@@ -129,6 +148,7 @@ test(
     const thumbnail = card.locator('[data-note-image-thumbnail]');
     await expect(thumbnail).toBeVisible();
     await expect(thumbnail.locator('img')).toHaveAttribute('src', /^blob:/);
+    await expectUiInvariants(page, { step: 'after showing inline image Card thumbnail' });
     const thumbnailPath = `/api/v1/notes/${created.id}/images/${fileId}/thumbnail`;
     await expect
       .poll(() =>
@@ -156,19 +176,38 @@ test(
     await page.goto(`/notes/${noteId}`);
     const imageNode = page.locator('[data-note-image]');
     await expect(imageNode).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after opening Note with removable inline image',
+      allowBodyFocus: true,
+    });
     await imageNode.click();
-    await page.keyboard.press('Delete');
+    await pressAndExpectFocus(
+      page,
+      'Delete',
+      page
+        .getByRole('alertdialog', { name: 'Remove inline image?' })
+        .getByRole('button', { name: 'Cancel', exact: true })
+    );
     const confirmation = page.getByRole('alertdialog', { name: 'Remove inline image?' });
     await expect(confirmation).toBeVisible();
+    await expectUiInvariants(page, { step: 'after opening inline image removal guard' });
     await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(confirmation).not.toBeVisible();
     await expect(imageNode).toBeVisible();
+    await expectUiInvariants(page, { step: 'after cancelling inline image removal' });
     expect(removalRequests()).toEqual([]);
     expect((await api.getImageContentRaw(noteId, fileId)).status()).toBe(200);
 
     await imageNode.click();
-    await page.keyboard.press('Delete');
+    await pressAndExpectFocus(
+      page,
+      'Delete',
+      page
+        .getByRole('alertdialog', { name: 'Remove inline image?' })
+        .getByRole('button', { name: 'Cancel', exact: true })
+    );
     await expect(confirmation).toBeVisible();
+    await expectUiInvariants(page, { step: 'after reopening inline image removal guard' });
     const removalResponsePromise = page.waitForResponse((response) => {
       const url = new URL(response.url());
       return response.request().method() === 'POST' && url.pathname === removalPath;
@@ -178,6 +217,7 @@ test(
     expect(removalResponse.status()).toBe(200);
     expect(removalRequests()).toHaveLength(1);
     await expect(imageNode).toHaveCount(0);
+    await expectUiInvariants(page, { step: 'after confirming inline image removal' });
 
     await page.reload();
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
@@ -185,6 +225,10 @@ test(
     expect((await requireNote(api, noteId)).imageCount).toBe(0);
     expect((await api.getImageContentRaw(noteId, fileId)).status()).toBe(404);
     expectRequestsStayOnApp(requests, appOrigin);
+    await expectUiInvariants(page, {
+      step: 'after reloading removed inline image',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -236,6 +280,10 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
       const editor = page.getByLabel('Note content editor', { exact: true });
       await expect(titleInput).toHaveValue('');
       await expect(editor).toHaveText('');
+      await expectUiInvariants(page, {
+        step: 'after opening new Note for inline image',
+        allowBodyFocus: true,
+      });
       const titleBeforeSelection = await titleInput.elementHandle();
       const editorBeforeSelection = await editor.elementHandle();
       if (!titleBeforeSelection || !editorBeforeSelection) {
@@ -248,9 +296,15 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
       const chooserPromise = page.waitForEvent('filechooser');
       await insertImage.focus();
       await expect(insertImage).toBeFocused();
-      await page.keyboard.press('Enter');
+      await expectUiInvariants(page, { step: 'after focusing inline image toolbar button' });
+      await pressAndExpectFocus(
+        page,
+        'Enter',
+        page.getByRole('button', { name: 'Insert image', exact: true })
+      );
       const chooser = await chooserPromise;
       expect(await chooser.element().getAttribute('aria-label')).toBe('Choose inline images');
+      await expectUiInvariants(page, { step: 'after opening inline image file chooser' });
       const createResponsePromise = page.waitForResponse((response) => {
         return (
           response.request().method() === 'POST' &&
@@ -297,6 +351,10 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
           );
         })
       ).toBe(true);
+      await expectUiInvariants(page, {
+        step: 'after first inline image promotes the Note route',
+        allowBodyFocus: true,
+      });
 
       const createIndex = requestSequence.findIndex(
         ({ method, pathname }) => method === 'POST' && pathname === '/api/v1/notes'
@@ -332,6 +390,7 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
       await expect
         .poll(() => editorImage.evaluate((image) => (image as HTMLImageElement).naturalWidth))
         .toBeGreaterThan(0);
+      await expectUiInvariants(page, { step: 'after setting first inline image Note title' });
 
       const firstPersisted = await requireNote(api, noteId);
       expect(firstPersisted.imageCount).toBe(1);
@@ -354,9 +413,18 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
           reloadedEditorImage.evaluate((image) => (image as HTMLImageElement).naturalWidth)
         )
         .toBeGreaterThan(0);
+      await expectUiInvariants(page, {
+        step: 'after reloading first inline image Note',
+        allowBodyFocus: true,
+      });
 
       await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
       await expect(page).toHaveURL(/\/notes\/?$/);
+      // known defect #144: Back to Notes can leave focus on body.
+      await expectUiInvariants(page, {
+        step: 'after returning from first inline image Note',
+        allowBodyFocus: true,
+      });
       await page.getByRole('button', { name: 'Cards', exact: true }).click();
       const card = page
         .locator('article[data-note-row]')
@@ -367,19 +435,32 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
       await expect
         .poll(() => thumbnail.evaluate((image) => (image as HTMLImageElement).naturalWidth))
         .toBeGreaterThan(0);
+      await expectUiInvariants(page, { step: 'after showing first inline image Card thumbnail' });
       expect((await api.getImageThumbnailRaw(noteId, fileId)).status()).toBe(200);
 
       await card.getByRole('heading', { name: title, exact: true }).click();
       await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
       const imageNode = page.locator('[data-note-image]');
       await expect(imageNode).toBeVisible();
+      // known defect #144: the activated Note link unmounts after route change.
+      await expectUiInvariants(page, {
+        step: 'after opening first inline image Note from its Card',
+        allowBodyFocus: true,
+      });
       await imageNode.click();
-      await page.keyboard.press('Delete');
+      await pressAndExpectFocus(
+        page,
+        'Delete',
+        page
+          .getByRole('alertdialog', { name: 'Remove inline image?' })
+          .getByRole('button', { name: 'Cancel', exact: true })
+      );
       const confirmation = page.getByRole('alertdialog', {
         name: 'Remove inline image?',
         exact: true,
       });
       await expect(confirmation).toBeVisible();
+      await expectUiInvariants(page, { step: 'after opening first inline image removal guard' });
       const dialogBounds = await confirmation.boundingBox();
       expect(dialogBounds).not.toBeNull();
       expect(dialogBounds!.x).toBeGreaterThanOrEqual(0);
@@ -389,6 +470,7 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
       await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
       await expect(confirmation).not.toBeVisible();
       await expect(imageNode).toBeVisible();
+      await expectUiInvariants(page, { step: 'after cancelling first inline image removal' });
       expect(removalRequests).toEqual([]);
       const unchanged = await requireNote(api, noteId);
       expect(unchanged.version).toBe(firstPersisted.version);
@@ -399,8 +481,15 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
       expect(await stillAttachedImage.body()).toEqual(PNG_IMAGE.buffer);
 
       await imageNode.click();
-      await page.keyboard.press('Delete');
+      await pressAndExpectFocus(
+        page,
+        'Delete',
+        page
+          .getByRole('alertdialog', { name: 'Remove inline image?' })
+          .getByRole('button', { name: 'Cancel', exact: true })
+      );
       await expect(confirmation).toBeVisible();
+      await expectUiInvariants(page, { step: 'after reopening first inline image removal guard' });
       const noteAtRemoval = await requireNote(api, noteId);
       expect(noteAtRemoval.imageCount).toBe(1);
       expect(imageFileIds(noteAtRemoval.content)).toEqual([fileId]);
@@ -425,12 +514,17 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
       expect(removalReceipt.note.imageCount).toBe(0);
       expect(imageFileIds(removalReceipt.note.content)).toEqual([]);
       await expect(page.locator('[data-note-image]')).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after confirming first inline image removal' });
 
       await page.reload();
       await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toHaveValue(
         title
       );
       await expect(page.locator('[data-note-image]')).toHaveCount(0);
+      await expectUiInvariants(page, {
+        step: 'after reloading Note with removed first inline image',
+        allowBodyFocus: true,
+      });
       const detached = await requireNote(api, noteId);
       expect(detached.version).toBe(removalReceipt.committedVersion);
       expect(detached.imageCount).toBe(0);
@@ -443,6 +537,11 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
 
       await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
       await expect(page).toHaveURL(/\/notes\/?$/);
+      // known defect #144: Back to Notes can leave focus on body.
+      await expectUiInvariants(page, {
+        step: 'after returning from first inline image Note',
+        allowBodyFocus: true,
+      });
       await page.reload();
       await page.getByRole('button', { name: 'Cards', exact: true }).click();
       const updatedCard = page
@@ -450,6 +549,9 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
         .filter({ has: page.getByRole('heading', { name: title, exact: true }) });
       await expect(updatedCard).toBeVisible();
       await expect(updatedCard.locator('[data-note-image-thumbnail]')).toHaveCount(0);
+      await expectUiInvariants(page, {
+        step: 'after verifying first inline image removal in Cards',
+      });
     }
   );
 });
@@ -469,6 +571,7 @@ test(
     await page.goto('/notes');
     await page.getByRole('button', { name: 'Cards', exact: true }).click();
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    await expectUiInvariants(page, { step: 'after opening inline image Note Card list' });
     await page.getByRole('button', { name: `More actions for ${title}` }).click();
     await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
     const trashDialog = page.getByRole('alertdialog', {
@@ -476,17 +579,29 @@ test(
       exact: true,
     });
     await expect(trashDialog).toBeVisible();
+    await expectUiInvariants(page, { step: 'after opening inline image Note trash guard' });
     await trashDialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
     await expect(page.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
+    await expectUiInvariants(page, { step: 'after moving inline image Note to Trash' });
     expect((await api.getNote(noteId)).status).toBe(404);
     expect((await api.getImageContentRaw(noteId, fileId)).status()).toBe(404);
     await page.getByRole('button', { name: `Undo Note ${noteId} delete` }).click();
 
     const restoredHeading = page.getByRole('heading', { name: title, exact: true });
     await expect(restoredHeading).toBeVisible();
+    // known defect #144: Undo can leave focus on body after restoring the Note.
+    await expectUiInvariants(page, {
+      step: 'after restoring inline image Note from Trash',
+      allowBodyFocus: true,
+    });
     await restoredHeading.click();
     await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+    // known defect #144: the activated Note link unmounts after route change.
+    await expectUiInvariants(page, {
+      step: 'after reopening restored inline image Note',
+      allowBodyFocus: true,
+    });
     const readsBeforeReload = requests.filter(
       (request) => request.method === 'GET' && request.pathname === contentPath
     ).length;
@@ -501,6 +616,10 @@ test(
             .length
       )
       .toBeGreaterThan(readsBeforeReload);
+    await expectUiInvariants(page, {
+      step: 'after reloading restored inline image Note',
+      allowBodyFocus: true,
+    });
 
     const persisted = await requireNote(api, noteId);
     expect(persisted.imageCount).toBe(1);

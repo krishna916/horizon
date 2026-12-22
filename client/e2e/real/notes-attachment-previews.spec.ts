@@ -7,6 +7,8 @@ import { expect, test } from '../support/fixtures';
 import { expireSession } from '../support/session';
 import { createOtherOwnerContext } from '../support/tag-test-helpers';
 import { createIssue80AttachmentFixtures } from '../support/preview-files';
+import { pressAndExpectFocus } from '../support/keyboard';
+import { expectUiInvariants } from '../support/ui-invariants';
 import {
   expectMermaidDiagramVisiblySized,
   expectMermaidNodeLabels,
@@ -182,6 +184,11 @@ async function expectUiOriginalDownload(
   const downloadedPath = await download.path();
   if (!downloadedPath) throw new Error(`The ${fixture.name} download did not produce a file.`);
   expect(await readFile(downloadedPath)).toEqual(fixture.buffer);
+  // known defect #144: disabling Download can leave focus on body.
+  await expectUiInvariants(page, {
+    step: `after downloading ${fixture.name}`,
+    allowBodyFocus: true,
+  });
 }
 
 async function expectHiddenFileResponse(
@@ -275,6 +282,10 @@ test(
     );
     const editor = page.locator('.tiptap[contenteditable="true"]');
     await expect(editor).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after opening the attachment preview Note',
+      allowBodyFocus: true,
+    });
     const editorTextBefore = await editor.innerText();
     const main = page.getByRole('main');
     const fileList = page.getByRole('list', { name: 'Attached files' });
@@ -291,6 +302,10 @@ test(
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`));
       await page.setViewportSize(viewport);
       await expect(fileList.getByRole('listitem')).toHaveCount(files.previewable.length);
+      await expectUiInvariants(page, {
+        step: `after setting the ${viewport.width}px preview viewport`,
+        allowBodyFocus: true,
+      });
       await main.evaluate((element) => {
         element.scrollTop = element.scrollHeight;
       });
@@ -313,6 +328,7 @@ test(
         const response = await responsePromise;
         const dialog = page.getByRole('dialog', { name: fixture.name, exact: true });
         await expect(dialog).toBeVisible();
+        await expectUiInvariants(page, { step: `after opening the ${fixture.name} preview` });
         const dialogBounds = await dialog.evaluate((element) => {
           const rect = element.getBoundingClientRect();
           return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
@@ -434,6 +450,7 @@ test(
         await dialog.getByRole('button', { name: 'Close', exact: true }).click();
         await expect(dialog).toHaveCount(0);
         await expect(trigger).toBeFocused();
+        await expectUiInvariants(page, { step: `after closing the ${fixture.name} preview` });
         await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(scrollAtOpen);
         expect(page.url()).toBe(editorUrlBeforePreview);
         expect(await editor.innerText()).toBe(editorTextBefore);
@@ -457,12 +474,16 @@ test(
                 ).length
             )
             .toBe(previousPreviewCount + 1);
+          await expectUiInvariants(page, { step: `after reopening the ${fixture.name} preview` });
           await page
             .getByRole('dialog', { name: fixture.name })
             .getByRole('button', { name: 'Close' })
             .click();
           await expect(page.getByRole('dialog')).toHaveCount(0);
           await expect(trigger).toBeFocused();
+          await expectUiInvariants(page, {
+            step: `after closing the reopened ${fixture.name} preview`,
+          });
         }
       }
     }
@@ -488,6 +509,10 @@ test(
     await page.emulateMedia({ colorScheme: 'light' });
     await page.setViewportSize(mobileViewport);
     await expect(page.locator('html')).toHaveClass(/\blight\b/);
+    await expectUiInvariants(page, {
+      step: 'after setting the mobile preview viewport',
+      allowBodyFocus: true,
+    });
     const mobileEditorHandle = await editor.elementHandle();
     if (!mobileEditorHandle) throw new Error('The canonical Note editor is not mounted.');
 
@@ -510,6 +535,7 @@ test(
       const response = await responsePromise;
       const dialog = page.getByRole('dialog', { name: fixture.name, exact: true });
       await expect(dialog).toBeVisible();
+      await expectUiInvariants(page, { step: `after opening the mobile ${fixture.name} preview` });
       const mobileDialogGeometry = await expectMobilePreviewControlsWithinBounds(
         dialog,
         mobileViewport
@@ -619,7 +645,7 @@ test(
       if (item.kind === 'pdf' || index % 2 === 0) {
         await dialog.getByRole('button', { name: 'Close', exact: true }).click();
       } else {
-        await page.keyboard.press('Escape');
+        await pressAndExpectFocus(page, 'Escape', trigger);
       }
       await expect(dialog).toHaveCount(0);
       await expect(trigger).toBeFocused();
@@ -628,6 +654,7 @@ test(
       expect(await editor.innerText()).toBe(editorTextBefore);
       expect(await mobileEditorHandle.evaluate((element) => element.isConnected)).toBe(true);
       await expectMobileDocumentFits(page, mobileViewport.width);
+      await expectUiInvariants(page, { step: `after closing the mobile ${fixture.name} preview` });
       await testInfo.attach(`issue-100-mobile-preview-${item.kind}`, {
         body: JSON.stringify(
           {
@@ -724,6 +751,10 @@ test(
     await expect(
       page.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
     ).toHaveCount(allFixtures.length);
+    await expectUiInvariants(page, {
+      step: 'after opening the attachment download Note',
+      allowBodyFocus: true,
+    });
     expect(requests.filter((request) => request.pathname.endsWith('/preview'))).toEqual([]);
 
     const unicodeFixture = files.previewable.find((fixture) => fixture.name.includes('café'));
@@ -760,6 +791,11 @@ test(
     const rowDownloadPath = await rowDownload.path();
     if (!rowDownloadPath) throw new Error('The row download did not produce a file');
     expect(await readFile(rowDownloadPath)).toEqual(unicodeFixture.buffer);
+    // known defect #144: disabling Download can leave focus on body.
+    await expectUiInvariants(page, {
+      step: `after downloading ${unicodeFixture.name} from its row`,
+      allowBodyFocus: true,
+    });
 
     const officeFixture = files.downloadOnly.find((fixture) => fixture.name.endsWith('.docx'));
     if (!officeFixture) throw new Error('The DOCX fixture was not created');
@@ -768,6 +804,7 @@ test(
     await page.getByRole('button', { name: `Preview ${officeFixture.name}`, exact: true }).click();
     const officeDialog = page.getByRole('dialog', { name: officeFixture.name, exact: true });
     await expect(officeDialog.getByRole('heading', { name: 'Download to open' })).toBeVisible();
+    await expectUiInvariants(page, { step: `after opening the ${officeFixture.name} preview` });
     expect(
       requests.filter(
         (request) =>
@@ -797,11 +834,17 @@ test(
     const modalDownloadPath = await originalFromModal.path();
     if (!modalDownloadPath) throw new Error('The modal download did not produce a file');
     expect(await readFile(modalDownloadPath)).toEqual(officeFixture.buffer);
+    // known defect #144: disabling Download can leave focus on body.
+    await expectUiInvariants(page, {
+      step: `after downloading ${officeFixture.name} from its preview`,
+      allowBodyFocus: true,
+    });
     await officeDialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(
       page.getByRole('button', { name: `Preview ${officeFixture.name}`, exact: true })
     ).toBeFocused();
+    await expectUiInvariants(page, { step: `after closing the ${officeFixture.name} preview` });
 
     const expectedFileRequests = [
       pathFor(created.id, unicodeEntry.fileId, 'download'),
@@ -813,6 +856,10 @@ test(
     await expect(page.locator('html')).toHaveClass(/\blight\b/);
     const editor = page.locator('.tiptap[contenteditable="true"]');
     await expect(editor).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after setting the mobile attachment viewport',
+      allowBodyFocus: true,
+    });
     const editorTextBeforeMobileActions = await editor.innerText();
     const editorHandle = await editor.elementHandle();
     if (!editorHandle) throw new Error('The canonical Note editor is not mounted.');
@@ -838,6 +885,7 @@ test(
       await expect(
         dialog.getByRole('heading', { name: 'Download to open', exact: true })
       ).toBeVisible();
+      await expectUiInvariants(page, { step: `after opening the mobile ${fixture.name} preview` });
       const mobileDialogGeometry = await expectMobilePreviewControlsWithinBounds(
         dialog,
         mobileViewport
@@ -896,7 +944,7 @@ test(
       if (index % 2 === 0) {
         await dialog.getByRole('button', { name: 'Close', exact: true }).click();
       } else {
-        await page.keyboard.press('Escape');
+        await pressAndExpectFocus(page, 'Escape', previewTrigger);
       }
       await expect(dialog).toHaveCount(0);
       await expect(previewTrigger).toBeFocused();
@@ -907,6 +955,7 @@ test(
         .poll(() => main.evaluate((element) => element.scrollTop))
         .toBe(mainScrollBeforePreview);
       await expectMobileDocumentFits(page, mobileViewport.width);
+      await expectUiInvariants(page, { step: `after closing the mobile ${fixture.name} preview` });
 
       const rowDownloadButton = page.getByRole('button', {
         name: `Download ${fixture.name}`,
