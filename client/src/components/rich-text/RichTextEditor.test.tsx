@@ -9,6 +9,14 @@ const initialDocument: RichTextDocument = {
 };
 
 describe('RichTextEditor', () => {
+  it('exposes an empty Note editor as a multiline textbox', async () => {
+    render(<RichTextEditor value={null} onChange={vi.fn()} ariaLabel="Note content" />);
+
+    const editor = await screen.findByRole('textbox', { name: 'Note content editor' });
+    expect(editor).toHaveAttribute('contenteditable', 'true');
+    expect(editor).toHaveAttribute('aria-multiline', 'true');
+  });
+
   it('does not report content changes when editability changes', async () => {
     const onChange = vi.fn();
     const { rerender } = render(
