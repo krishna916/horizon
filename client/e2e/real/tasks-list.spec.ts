@@ -28,9 +28,9 @@ test.fail(
     const task = await api.createTask({ title });
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/tasks');
-    await expect(taskRow(page, task)).toBeVisible();
     await taskRow(page, task).click();
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+    // readiness: Task detail content visible in split mode at 1280px
     await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
   }

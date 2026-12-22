@@ -203,20 +203,22 @@ export async function expectUiInvariants(page: Page, options: UiInvariantOptions
         }
       }
 
-      function getNearestScrollContainer(control: HTMLElement): HTMLElement | null {
+      function getNearestScrollContainer(
+        control: HTMLElement,
+        axis: 'x' | 'y'
+      ): HTMLElement | null {
         for (
           let ancestor = control.parentElement;
           ancestor && ancestor !== documentElement;
           ancestor = ancestor.parentElement
         ) {
           const style = window.getComputedStyle(ancestor);
+          const overflow = axis === 'x' ? style.overflowX : style.overflowY;
           const hasScrollOverflow =
-            ancestor.scrollHeight > ancestor.clientHeight ||
-            ancestor.scrollWidth > ancestor.clientWidth;
-          const hasScrollingOverflowStyle = [style.overflowX, style.overflowY].some((value) =>
-            ['auto', 'scroll', 'hidden'].includes(value)
-          );
-          if (hasScrollOverflow && hasScrollingOverflowStyle) return ancestor;
+            axis === 'x'
+              ? ancestor.scrollWidth > ancestor.clientWidth
+              : ancestor.scrollHeight > ancestor.clientHeight;
+          if (['auto', 'scroll'].includes(overflow) && hasScrollOverflow) return ancestor;
         }
         return null;
       }
@@ -239,7 +241,8 @@ export async function expectUiInvariants(page: Page, options: UiInvariantOptions
           coveringLayer !== null &&
           !coveringLayer.contains(covered) &&
           getStickyOrFixedAncestor(covered) === null &&
-          getNearestScrollContainer(covered) !== null
+          (getNearestScrollContainer(covered, 'x') !== null ||
+            getNearestScrollContainer(covered, 'y') !== null)
         );
       }
 
@@ -275,33 +278,45 @@ export async function expectUiInvariants(page: Page, options: UiInvariantOptions
         const clippedToOnePixel = initialRect.width <= 1 || initialRect.height <= 1;
         if (clippedToOnePixel && control.tabIndex < 0) continue;
 
-        const scrollContainer = usesViewportBounds(control)
-          ? null
-          : getNearestScrollContainer(control);
+        const viewportOnly = usesViewportBounds(control);
+        const scrollContainerX = viewportOnly ? null : getNearestScrollContainer(control, 'x');
+        const scrollContainerY = viewportOnly ? null : getNearestScrollContainer(control, 'y');
         const scrollPositions: Array<{
           readonly element: HTMLElement;
           readonly top: number;
           readonly left: number;
+          readonly scrollableX: boolean;
+          readonly scrollableY: boolean;
+          readonly clipsX: boolean;
+          readonly clipsY: boolean;
         }> = [];
 
-        for (
-          let ancestor = control.parentElement;
-          ancestor && ancestor !== documentElement;
-          ancestor = ancestor.parentElement
-        ) {
-          const style = window.getComputedStyle(ancestor);
-          const hasScrollOverflow =
-            ancestor.scrollHeight > ancestor.clientHeight ||
-            ancestor.scrollWidth > ancestor.clientWidth;
-          const hasScrollingOverflowStyle = [style.overflowX, style.overflowY].some((value) =>
-            ['auto', 'scroll', 'hidden'].includes(value)
-          );
-          if (hasScrollOverflow && hasScrollingOverflowStyle) {
-            scrollPositions.push({
-              element: ancestor,
-              top: ancestor.scrollTop,
-              left: ancestor.scrollLeft,
-            });
+        if (!viewportOnly) {
+          for (
+            let ancestor = control.parentElement;
+            ancestor && ancestor !== documentElement;
+            ancestor = ancestor.parentElement
+          ) {
+            const style = window.getComputedStyle(ancestor);
+            const clipsX = style.overflowX !== 'visible';
+            const clipsY = style.overflowY !== 'visible';
+            const scrollableX =
+              ['auto', 'scroll'].includes(style.overflowX) &&
+              ancestor.scrollWidth > ancestor.clientWidth;
+            const scrollableY =
+              ['auto', 'scroll'].includes(style.overflowY) &&
+              ancestor.scrollHeight > ancestor.clientHeight;
+            if (clipsX || clipsY) {
+              scrollPositions.push({
+                element: ancestor,
+                top: ancestor.scrollTop,
+                left: ancestor.scrollLeft,
+                scrollableX,
+                scrollableY,
+                clipsX,
+                clipsY,
+              });
+            }
           }
         }
         const viewportScroll = { x: window.scrollX, y: window.scrollY };
@@ -310,49 +325,70 @@ export async function expectUiInvariants(page: Page, options: UiInvariantOptions
           control.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           if (clippedToOnePixel) continue;
 
+          // `scrollIntoView` can also scroll overflow:hidden ancestors programmatically. Restore
+          // those axes before measuring because they are clips, not user-scrollable containers.
+          for (const position of scrollPositions) {
+            if (!position.scrollableX) position.element.scrollLeft = position.left;
+            if (!position.scrollableY) position.element.scrollTop = position.top;
+          }
+
           const rect = control.getBoundingClientRect();
-          const containerRect = scrollContainer?.getBoundingClientRect();
-          const containerBounds = scrollContainer
-            ? {
-                left: containerRect!.left + scrollContainer.clientLeft,
-                top: containerRect!.top + scrollContainer.clientTop,
-                right:
-                  containerRect!.left + scrollContainer.clientLeft + scrollContainer.clientWidth,
-                bottom:
-                  containerRect!.top + scrollContainer.clientTop + scrollContainer.clientHeight,
-              }
-            : null;
+          const boundsFor = (element: HTMLElement) => {
+            const containerRect = element.getBoundingClientRect();
+            return {
+              left: containerRect.left + element.clientLeft,
+              top: containerRect.top + element.clientTop,
+              right: containerRect.left + element.clientLeft + element.clientWidth,
+              bottom: containerRect.top + element.clientTop + element.clientHeight,
+            };
+          };
+          const containerBoundsX = scrollContainerX ? boundsFor(scrollContainerX) : null;
+          const containerBoundsY = scrollContainerY ? boundsFor(scrollContainerY) : null;
           const viewportBounds = {
             left: 0,
             top: 0,
             right: window.innerWidth,
             bottom: window.innerHeight,
           };
-          const outsideContainer =
-            containerBounds !== null && !intersectsAtLeastOnePixel(rect, containerBounds);
           const outsideViewport = !intersectsAtLeastOnePixel(rect, viewportBounds);
-          const containerDx = containerBounds
-            ? Math.max(
-                0,
-                containerBounds.left + 1 - rect.right,
-                rect.left + 1 - containerBounds.right
-              )
+          const outsideContainerX =
+            containerBoundsX !== null &&
+            Math.min(rect.right, containerBoundsX.right) -
+              Math.max(rect.left, containerBoundsX.left) <
+              1;
+          const outsideContainerY =
+            containerBoundsY !== null &&
+            Math.min(rect.bottom, containerBoundsY.bottom) -
+              Math.max(rect.top, containerBoundsY.top) <
+              1;
+          const clippedAncestor = scrollPositions.find((position) => {
+            const bounds = boundsFor(position.element);
+            const clippedX =
+              position.clipsX &&
+              Math.min(rect.right, bounds.right) - Math.max(rect.left, bounds.left) < 1;
+            const clippedY =
+              position.clipsY &&
+              Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top) < 1;
+            return clippedX || clippedY;
+          });
+          const failedContainer =
+            clippedAncestor?.element ??
+            (outsideContainerX ? scrollContainerX : outsideContainerY ? scrollContainerY : null);
+          const failureBounds = failedContainer ? boundsFor(failedContainer) : viewportBounds;
+          const containerDx = failedContainer
+            ? Math.max(0, failureBounds.left + 1 - rect.right, rect.left + 1 - failureBounds.right)
             : 0;
-          const containerDy = containerBounds
-            ? Math.max(
-                0,
-                containerBounds.top + 1 - rect.bottom,
-                rect.top + 1 - containerBounds.bottom
-              )
+          const containerDy = failedContainer
+            ? Math.max(0, failureBounds.top + 1 - rect.bottom, rect.top + 1 - failureBounds.bottom)
             : 0;
           const viewportDx = Math.max(0, -rect.left, rect.right - window.innerWidth);
           const viewportDy = Math.max(0, -rect.top, rect.bottom - window.innerHeight);
-          const dx = Math.max(containerDx, viewportDx);
-          const dy = Math.max(containerDy, viewportDy);
+          const dx = failedContainer ? containerDx : viewportDx;
+          const dy = failedContainer ? containerDy : viewportDy;
 
-          if (outsideContainer || outsideViewport) {
+          if (failedContainer || outsideViewport) {
             found.push(
-              `unreachable: ${describe(control)} outside ${scrollContainer ? describe(scrollContainer) : 'viewport'} by ${dx.toFixed(1)},${dy.toFixed(1)}`
+              `unreachable: ${describe(control)} outside ${failedContainer ? describe(failedContainer) : 'viewport'} by ${dx.toFixed(1)},${dy.toFixed(1)}`
             );
           }
         } finally {

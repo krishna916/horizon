@@ -317,6 +317,7 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       );
 
       await page.setViewportSize({ width: 1280, height: 844 });
+      // readiness: search box visible at 1280px
       await expect(page.getByRole('searchbox')).toBeVisible();
       await expectUiInvariants(page, {
         step: 'after resizing to desktop width',
@@ -393,6 +394,7 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       expect(await page.evaluate(() => window.history.length)).toBe(tabletHistoryLength);
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      // readiness: navigation trigger visible at 390px
       await expect(
         page.getByRole('button', { name: 'Open navigation', exact: true })
       ).toBeVisible();
@@ -461,6 +463,7 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
         contentType: 'application/json',
       });
       await page.setViewportSize({ width: 390, height: 844 });
+      // readiness: navigation trigger visible at 390px
       await expect(
         page.getByRole('button', { name: 'Open navigation', exact: true })
       ).toBeVisible();
@@ -473,6 +476,7 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
         contentType: 'image/png',
       });
       await page.setViewportSize({ width: 1440, height: 844 });
+      // readiness: search box visible at 1440px
       await expect(page.getByRole('searchbox')).toBeVisible();
       await expectUiInvariants(page, {
         step: 'after resizing to wide desktop screenshot width',
@@ -530,6 +534,7 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
     async ({ owner, page }) => {
       void owner;
       await page.goto('/today');
+      // readiness: Expanded mode control visible at 1280px
       await expect(page.getByRole('button', { name: 'Expanded', exact: true })).toBeVisible();
       await expectUiInvariants(page, {
         step: 'initial short-height Today page',
@@ -580,6 +585,7 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
         );
 
         await page.setViewportSize({ width: 1440, height: viewportHeight });
+        // readiness: expanded sidebar control visible at 1440px
         await expect(
           page.getByRole('button', { name: 'Expanded sidebar', exact: true })
         ).toBeVisible();
@@ -741,6 +747,7 @@ test.describe('AC-100 mobile shell drawer', () => {
       expect(await page.evaluate(() => window.history.length)).toBe(keyboardOpenHistory);
 
       await page.setViewportSize({ width: 390, height: 360 });
+      // readiness: navigation trigger visible at 390px
       await expect(trigger).toBeVisible();
       const triggerBox = await trigger.boundingBox();
       if (!triggerBox) throw new Error('The mobile navigation trigger is not visible');
@@ -799,6 +806,7 @@ test.describe('AC-100 mobile shell drawer', () => {
       expect(await page.evaluate(() => window.history.length)).toBe(outsideDismissHistory);
 
       await page.setViewportSize({ width: 240, height: 844 });
+      // readiness: navigation trigger visible at 240px
       await expect(trigger).toBeVisible();
       await expectUiInvariants(page, {
         step: 'after resizing to 240px width',
@@ -829,6 +837,7 @@ test.describe('AC-100 in-flow mode keyboard focus', () => {
       void owner;
       await page.goto('/today');
       const compact = page.getByRole('button', { name: 'Compact', exact: true });
+      // readiness: Compact mode control visible at 1280px
       await expect(compact).toBeVisible();
       await expectUiInvariants(page, { step: 'initial in-flow mode page', allowBodyFocus: true });
       await compact.focus();
@@ -889,6 +898,7 @@ test.describe('AC-100 in-flow mode keyboard focus', () => {
       await page.setViewportSize({ width: 1024, height: 844 });
       await page.goto('/today');
       const hide = page.getByRole('button', { name: 'Hide sidebar', exact: true });
+      // readiness: Hide sidebar mode control visible at 1024px
       await expect(hide).toBeVisible();
       await expectUiInvariants(page, { step: 'initial tablet mode page', allowBodyFocus: true });
 
@@ -988,6 +998,7 @@ test.describe('AC-100 navigation', () => {
       }
 
       await page.setViewportSize({ width: 390, height: 844 });
+      // readiness: navigation trigger visible at 390px
       await expect(
         page.getByRole('button', { name: 'Open navigation', exact: true })
       ).toBeVisible();
@@ -1107,6 +1118,7 @@ test.describe('AC-100 navigation', () => {
 
       for (const width of [390, 768, 1024, 1440]) {
         await page.setViewportSize({ width, height: 844 });
+        // readiness: main visible at ${width}px
         await expect(page.getByRole('main')).toBeVisible();
         await expectUiInvariants(page, {
           step: `after resizing to ${width}px workspace`,
@@ -1190,7 +1202,9 @@ test.describe('AC-100 Task detail transitions and guards', () => {
 
       await page.setViewportSize({ width: 844, height: 844 });
       const taskDialog = page.locator('[role="dialog"][aria-label="Task details"]');
+      // readiness: Task overlay visible at 844px workspace
       await expect(taskDialog).toBeVisible();
+      // readiness: navigation drawer visible at 844px workspace
       await expect(drawer).toBeVisible();
       await expect
         .poll(() => drawer.evaluate((element) => element.contains(document.activeElement)))
@@ -1834,8 +1848,10 @@ test.describe('AC-100 Note guard and session boundaries', () => {
         await expect(page).toHaveURL(new RegExp(`/notes/${note.id}$`));
         await expectUiInvariants(page, { step: 'after requesting deferred Home navigation' });
         await page.setViewportSize({ width: 768, height: 844 });
+        // readiness: Note guard remains open at 768px
         await expect(noteGuard).toBeVisible();
         const waitForSave = noteGuard.getByRole('button', { name: 'Wait for save', exact: true });
+        // readiness: Wait for save is available in the Note guard at 768px
         await expect(waitForSave).toBeVisible();
         await expectUiInvariants(page, {
           step: 'after resizing deferred Note guard to 768×844',
@@ -1922,6 +1938,7 @@ test.describe('AC-100 Note guard and session boundaries', () => {
     async ({ browser, owner, page, baseURL }) => {
       await page.setViewportSize({ width: 1280, height: 844 });
       await page.goto('/today');
+      // readiness: Compact mode control visible at 1280px
       await expect(page.getByRole('button', { name: 'Compact', exact: true })).toBeVisible();
       await expectUiInvariants(page, {
         step: 'initial owner preference Today page',
@@ -1934,6 +1951,7 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       );
       await expectUiInvariants(page, { step: 'after selecting Compact for first owner' });
       await page.setViewportSize({ width: 1024, height: 844 });
+      // readiness: Hide sidebar mode control visible at 1024px
       await expect(page.getByRole('button', { name: 'Hide sidebar', exact: true })).toBeVisible();
       await expectUiInvariants(page, {
         step: 'after resizing first owner to tablet width',
@@ -2004,6 +2022,7 @@ test.describe('AC-100 Note guard and session boundaries', () => {
 
       await page.setViewportSize({ width: 390, height: 844 });
       const mobileTrigger = page.getByRole('button', { name: 'Open navigation', exact: true });
+      // readiness: navigation trigger visible at 390px
       await expect(mobileTrigger).toBeVisible();
       await expectUiInvariants(page, {
         step: 'after resizing new owner to mobile width',

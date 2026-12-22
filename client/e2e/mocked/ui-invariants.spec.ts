@@ -3,7 +3,8 @@ import { pressAndExpectFocus } from '../support/keyboard';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 test('passes a page with a visible and focused control', async ({ page }) => {
-  await page.setContent('<!DOCTYPE html><button id="ready" autofocus>Ready</button>');
+  await page.setContent('<!DOCTYPE html><button id="ready">Ready</button>');
+  await page.locator('#ready').focus();
 
   await expectUiInvariants(page, { step: 'clean fixture' });
 });
@@ -14,9 +15,10 @@ test('reports horizontal document overflow on a standalone page', async ({ page 
       html, body { margin: 0; }
       #oversized { width: calc(100vw + 20px); height: 20px; }
     </style>
-    <button id="ready" autofocus>Ready</button>
+    <button id="ready">Ready</button>
     <div id="oversized"></div>
   `);
+  await page.locator('#ready').focus();
 
   await expect(expectUiInvariants(page, { step: 'overflow fixture' })).rejects.toThrow(
     /document overflow: x=(?!0px).*y=0px/
@@ -29,9 +31,10 @@ test('allows vertical document overflow on a standalone page', async ({ page }) 
       html, body { margin: 0; }
       #oversized { height: calc(100vh + 20px); }
     </style>
-    <button id="ready" autofocus>Ready</button>
+    <button id="ready">Ready</button>
     <div id="oversized"></div>
   `);
+  await page.locator('#ready').focus();
 
   await expectUiInvariants(page, { step: 'standalone vertical overflow fixture' });
 });
@@ -43,10 +46,11 @@ test('reports vertical document overflow while the app shell is mounted', async 
       #oversized { height: calc(100vh + 20px); }
     </style>
     <div data-testid="private-content">
-      <button id="ready" autofocus>Ready</button>
+      <button id="ready">Ready</button>
       <div id="oversized"></div>
     </div>
   `);
+  await page.locator('#ready').focus();
 
   await expect(
     expectUiInvariants(page, { step: 'shell vertical overflow fixture' })
@@ -60,9 +64,10 @@ test('still reports a visible overlap between controls in the same layer', async
       #first { left: 30px; top: 30px; z-index: 1; }
       #second { left: 70px; top: 40px; z-index: 2; }
     </style>
-    <button id="first" autofocus>First control</button>
+    <button id="first">First control</button>
     <button id="second">Second control</button>
   `);
+  await page.locator('#first').focus();
 
   await expect(expectUiInvariants(page, { step: 'overlap fixture' })).rejects.toThrow(/overlap:/);
 });
@@ -89,8 +94,9 @@ test('passes when a corner button partially overlaps a large link', async ({ pag
       }
     </style>
     <a id="large-link" href="#">Large note card</a>
-    <button id="corner-button" autofocus>More actions</button>
+    <button id="corner-button">More actions</button>
   `);
+  await page.locator('#corner-button').focus();
 
   await expectUiInvariants(page, { step: 'partial corner overlap fixture' });
 });
@@ -120,12 +126,13 @@ test('passes when a sticky header control covers a scrolling control underneath'
       #tail { height: 300px; }
     </style>
     <div id="scroll-container">
-      <header id="sticky-header"><button id="archive" autofocus>Archive</button></header>
+      <header id="sticky-header"><button id="archive">Archive</button></header>
       <div id="spacer"></div>
       <button id="under">Attach files</button>
       <div id="tail"></div>
     </div>
   `);
+  await page.locator('#archive').focus();
   await page.locator('#scroll-container').evaluate((element) => {
     element.scrollTop = 70;
   });
@@ -177,6 +184,7 @@ test('skips overlap for a control clipped by a scroll container under a fixed he
   await page.locator('#main').evaluate((element) => {
     element.scrollTop = 120;
   });
+  await page.locator('#search').focus();
 
   await expectUiInvariants(page, { step: 'clipped overlap fixture' });
 });
@@ -195,9 +203,10 @@ test('measures a control with a fixed ancestor against the viewport', async ({ p
       #fixed-ancestor { position: fixed; left: 300px; top: 30px; }
     </style>
     <div id="scroll-container">
-      <div id="fixed-ancestor"><button id="ready" autofocus>Visible in viewport</button></div>
+      <div id="fixed-ancestor"><button id="ready">Visible in viewport</button></div>
     </div>
   `);
+  await page.locator('#ready').focus();
 
   await expectUiInvariants(page, { step: 'fixed ancestor viewport fixture' });
 });
@@ -216,9 +225,10 @@ test('reports a control with a fixed ancestor outside the viewport', async ({ pa
       #fixed-ancestor { position: fixed; left: 300px; top: 900px; }
     </style>
     <div id="scroll-container">
-      <div id="fixed-ancestor"><button id="ready" autofocus>Outside viewport</button></div>
+      <div id="fixed-ancestor"><button id="ready">Outside viewport</button></div>
     </div>
   `);
+  await page.locator('#ready').focus();
 
   await expect(
     expectUiInvariants(page, { step: 'offscreen fixed ancestor fixture' })
@@ -305,11 +315,12 @@ test('still rejects outside focus in an open modal when body focus is permitted'
         background: white;
       }
     </style>
-    <button id="outside" autofocus>Outside control</button>
+    <button id="outside">Outside control</button>
     <div id="guard" role="alertdialog" data-state="open" aria-label="Discard draft">
       <button id="inside">Keep editing</button>
     </div>
   `);
+  await page.locator('#outside').focus();
 
   await expect(
     expectUiInvariants(page, {
@@ -335,8 +346,9 @@ test('passes a control taller than its scroll container when part is reachable',
       }
       #oversized { width: 80px; height: 1200px; }
     </style>
-    <div id="scroll-container"><button id="oversized" autofocus>Oversized control</button></div>
+    <div id="scroll-container"><button id="oversized">Oversized control</button></div>
   `);
+  await page.locator('#oversized').focus();
 
   await expectUiInvariants(page, { step: 'partly reachable oversized control fixture' });
 });
@@ -355,7 +367,8 @@ test('still reports violations when the page clock is controlled', async ({ page
   await page.clock.install();
   const pauseAt = await page.evaluate(() => Date.now() + 1_000);
   await page.clock.pauseAt(pauseAt);
-  await page.setContent('<!DOCTYPE html><button id="ready" autofocus>Ready</button>');
+  await page.setContent('<!DOCTYPE html><button id="ready">Ready</button>');
+  await page.locator('#ready').focus();
   await page.locator('#ready').evaluate((button: HTMLButtonElement) => button.blur());
 
   await expect(
@@ -378,17 +391,65 @@ test('reports a control clipped outside its scroll container and viewport', asyn
     </style>
     <div id="scroll-container">
       <div id="content"></div>
-      <button id="clipped" autofocus>Clipped control</button>
+      <button id="clipped">Clipped control</button>
     </div>
   `);
+  await page.locator('#clipped').focus();
 
   await expect(expectUiInvariants(page, { step: 'clipped control fixture' })).rejects.toThrow(
     /unreachable: .* outside .* by /
   );
 });
 
+test('reports a control clipped by an overflow-hidden ancestor as unreachable', async ({
+  page,
+}) => {
+  await page.setContent(`<!DOCTYPE html>
+    <style>
+      html, body { margin: 0; }
+      #clip { position: relative; width: 180px; height: 80px; overflow: hidden; margin: 20px; }
+      #spacer { height: 120px; }
+      #ready { display: block; height: 40px; }
+    </style>
+    <div id="clip"><div id="spacer"></div><button id="ready">Clipped control</button></div>
+  `);
+  await page.locator('#ready').focus();
+  await page.locator('#clip').evaluate((element) => {
+    element.scrollTop = 0;
+  });
+
+  await expect(
+    expectUiInvariants(page, { step: 'overflow-hidden clipped control fixture' })
+  ).rejects.toThrow(/unreachable: .* outside .* by /);
+});
+
+test('passes a control that can scroll into an overflow-auto ancestor', async ({ page }) => {
+  await page.setContent(`<!DOCTYPE html>
+    <style>
+      html, body { margin: 0; }
+      #scroll-container {
+        position: relative;
+        width: 180px;
+        height: 80px;
+        overflow: auto;
+        margin: 20px;
+      }
+      #spacer { height: 120px; }
+      #ready { display: block; height: 40px; }
+    </style>
+    <div id="scroll-container"><div id="spacer"></div><button id="ready">Scrollable control</button></div>
+  `);
+  await page.locator('#ready').focus();
+  await page.locator('#scroll-container').evaluate((element) => {
+    element.scrollTop = 0;
+  });
+
+  await expectUiInvariants(page, { step: 'overflow-auto reachable control fixture' });
+});
+
 test('reports focus remaining on the body after an action', async ({ page }) => {
-  await page.setContent('<!DOCTYPE html><button id="ready" autofocus>Ready</button>');
+  await page.setContent('<!DOCTYPE html><button id="ready">Ready</button>');
+  await page.locator('#ready').focus();
   await page.locator('#ready').evaluate((button: HTMLButtonElement) => button.blur());
 
   await expect(expectUiInvariants(page, { step: 'body focus fixture' })).rejects.toThrow(
@@ -411,11 +472,12 @@ test('treats an open Radix alertdialog as the focus-owning modal', async ({ page
         background: white;
       }
     </style>
-    <button id="outside" autofocus>Outside control</button>
+    <button id="outside">Outside control</button>
     <div id="guard" role="alertdialog" data-state="open" aria-label="Discard draft">
       <button id="inside">Keep editing</button>
     </div>
   `);
+  await page.locator('#outside').focus();
 
   await expect(expectUiInvariants(page, { step: 'Radix alertdialog fixture' })).rejects.toThrow(
     /focus outside topmost modal/
@@ -449,24 +511,26 @@ test('passes when focus is inside an open Radix alertdialog', async ({ page }) =
 
 test('does not treat a dialog inside a Radix popper as a modal', async ({ page }) => {
   await page.setContent(`<!DOCTYPE html>
-    <button id="outside" autofocus>Outside control</button>
+    <button id="outside">Outside control</button>
     <div data-radix-popper-content-wrapper>
       <div role="dialog" data-state="open" aria-label="Due date">
         <button id="date">Choose date</button>
       </div>
     </div>
   `);
+  await page.locator('#outside').focus();
 
   await expectUiInvariants(page, { step: 'Radix popper fixture' });
 });
 
 test('does not treat a non-modal open dialog as a modal', async ({ page }) => {
   await page.setContent(`<!DOCTYPE html>
-    <button id="outside" autofocus>Outside control</button>
+    <button id="outside">Outside control</button>
     <dialog open aria-label="Edit link">
       <button id="apply">Apply link</button>
     </dialog>
   `);
+  await page.locator('#outside').focus();
 
   await expectUiInvariants(page, { step: 'non-modal dialog fixture' });
 });
