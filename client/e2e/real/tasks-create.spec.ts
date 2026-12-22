@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import type { TaskDetail, TaskSummary } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { openTaskCreateForm } from '../support/task-create';
+import { expectUiInvariants } from '../support/ui-invariants';
 
 type TaskApi = ReturnType<typeof import('../support/api').createApi>;
 
@@ -19,9 +20,19 @@ function taskOpenerName(task: TaskSummary): string {
 
 async function createTitleOnly(page: Page, title: string): Promise<void> {
   const createForm = await openTaskCreateForm(page);
+  await expectUiInvariants(page, {
+    step: 'after opening the Task creation form',
+    allowBodyFocus: true,
+  });
   await createForm.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
+  await expectUiInvariants(page, { step: 'after entering the Task title' });
   await createForm.getByRole('button', { name: 'Create', exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\?task=\d+$/);
+  // known defect #144: the route-changing Create action can leave focus on body.
+  await expectUiInvariants(page, {
+    step: 'after creating a Task from the creation form',
+    allowBodyFocus: true,
+  });
 }
 
 async function taskForTitle(api: TaskApi, title: string): Promise<TaskSummary> {
@@ -75,6 +86,11 @@ test.describe('AC-18.2 and AC-18.6 task create flow', { tag: ['@AC-18.2', '@AC-1
         .getByRole('region', { name: 'Active' })
         .getByRole('button', { name: taskOpenerName(created), exact: true })
     ).toBeVisible();
+    // known defect #144: opening a Task row re-renders its opener and can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after opening the created Task detail',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
@@ -86,6 +102,10 @@ test.describe('AC-18.2 and AC-18.6 task create flow', { tag: ['@AC-18.2', '@AC-1
         .getByRole('region', { name: 'Active' })
         .getByRole('button', { name: taskOpenerName(created), exact: true })
     ).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the created Task detail',
+      allowBodyFocus: true,
+    });
   });
 });
 
@@ -95,12 +115,25 @@ test.describe('AC-18.3 optional task fields', { tag: ['@AC-18.3'] }, () => {
     const descriptionText = `Saved task description ${randomUUID()}`;
 
     const createForm = await openTaskCreateForm(page);
+    await expectUiInvariants(page, {
+      step: 'after opening the optional Task fields form',
+      allowBodyFocus: true,
+    });
     await createForm.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
+    await expectUiInvariants(page, { step: 'after entering the optional-field Task title' });
     await createForm.getByLabel('Priority (optional)').selectOption('HIGH');
+    await expectUiInvariants(page, { step: 'after selecting Task priority' });
     await createForm.getByLabel('Due date (optional)').fill(dueDate);
+    await expectUiInvariants(page, { step: 'after entering the Task due date' });
     await createForm.getByLabel('Description (optional) editor').fill(descriptionText);
+    await expectUiInvariants(page, { step: 'after entering the Task description' });
     await createForm.getByRole('button', { name: 'Create', exact: true }).click();
     await expect(page).toHaveURL(/\/tasks\?task=\d+$/);
+    // known defect #144: the route-changing Create action can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after creating a Task with optional fields',
+      allowBodyFocus: true,
+    });
 
     const listedTask = await taskForTitle(api, title);
     const detail = await requireTask(api, listedTask.id);
@@ -120,6 +153,10 @@ test.describe('AC-18.3 optional task fields', { tag: ['@AC-18.3'] }, () => {
       detailPane.getByRole('button', { name: 'Due date: Jan 15', exact: true })
     ).toBeVisible();
     await expect(detailPane.getByText(descriptionText, { exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the Task optional fields',
+      allowBodyFocus: true,
+    });
 
     const titleOnlyTitle = uniqueTitle('Title-only optional fields task');
     await createTitleOnly(page, titleOnlyTitle);

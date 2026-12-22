@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import type { CreatedTask } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { expectUiInvariants } from '../support/ui-invariants';
 import {
   expectTaskAbsentFromSections,
   nextUtcDayAtOneAm,
@@ -78,6 +79,10 @@ test(
     await expectOnlyInCompleted(page, tasks.oldCompleted);
     await expectTaskAbsentFromSections(page, tasks.archivedActive);
     await expectTaskAbsentFromSections(page, tasks.archivedOldCompleted);
+    await expectUiInvariants(page, {
+      step: 'after loading today task visibility',
+      allowBodyFocus: true,
+    });
 
     const nextDayPage = await openNextUtcDay(page);
     try {
@@ -91,6 +96,11 @@ test(
       await expectTaskAbsentFromSections(nextDayPage, tasks.oldCompleted);
       await expectTaskAbsentFromSections(nextDayPage, tasks.archivedActive);
       await expectTaskAbsentFromSections(nextDayPage, tasks.archivedOldCompleted);
+      await expectUiInvariants(nextDayPage, {
+        step: 'after loading next-day task visibility',
+        allowBodyFocus: true,
+        clockControlled: true,
+      });
     } finally {
       await nextDayPage.close();
     }
@@ -122,6 +132,10 @@ test(
       await expectTaskAbsentFromSections(nextDayPage, tasks.archivedActive);
       await expectTaskAbsentFromSections(nextDayPage, tasks.archivedOldCompleted);
       await expect(archivedSwitch).not.toBeChecked();
+      await expectUiInvariants(nextDayPage, {
+        step: 'after enabling completed task history',
+        clockControlled: true,
+      });
     } finally {
       await nextDayPage.close();
     }
@@ -147,6 +161,10 @@ test(
       await expect(historySwitch).not.toBeChecked();
       await archivedSwitch.check();
       await expect(archivedSwitch).toBeChecked();
+      await expectUiInvariants(nextDayPage, {
+        step: 'after enabling archived Task visibility',
+        clockControlled: true,
+      });
 
       await expectOnlyInArchived(nextDayPage, tasks.archivedActive);
       await expectOnlyInArchived(nextDayPage, tasks.archivedOldCompleted);
@@ -158,6 +176,10 @@ test(
       await expectOnlyInCompleted(nextDayPage, tasks.oldCompleted);
       await expectOnlyInArchived(nextDayPage, tasks.archivedOldCompleted);
       await expectOnlyInArchived(nextDayPage, tasks.archivedActive);
+      await expectUiInvariants(nextDayPage, {
+        step: 'after enabling Task completion history with archived visibility',
+        clockControlled: true,
+      });
 
       await nextDayPage.reload();
       await expect(
@@ -166,6 +188,11 @@ test(
       await expect(
         nextDayPage.getByRole('switch', { name: 'Archived tasks', exact: true })
       ).not.toBeChecked();
+      await expectUiInvariants(nextDayPage, {
+        step: 'after reloading Task visibility switches',
+        allowBodyFocus: true,
+        clockControlled: true,
+      });
 
       await nextDayPage.getByRole('switch', { name: 'Archived tasks', exact: true }).check();
       await nextDayPage.getByRole('switch', { name: 'Completed history', exact: true }).check();
@@ -175,6 +202,10 @@ test(
       await expect(
         nextDayPage.getByRole('switch', { name: 'Archived tasks', exact: true })
       ).toBeChecked();
+      await expectUiInvariants(nextDayPage, {
+        step: 'after re-enabling Task visibility switches',
+        clockControlled: true,
+      });
 
       await expectOnlyInCompleted(nextDayPage, tasks.oldCompleted);
       await expectOnlyInArchived(nextDayPage, tasks.archivedOldCompleted);
