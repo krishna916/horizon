@@ -573,7 +573,11 @@ export function NoteFilesSection({
     : null;
 
   return (
-    <section ref={filesSection} aria-label="Files" className="mt-8 border-t border-border pt-6">
+    <section
+      ref={filesSection}
+      aria-label="Files"
+      className="relative mt-8 border-t border-border pt-6"
+    >
       <input
         ref={inputRef}
         type="file"

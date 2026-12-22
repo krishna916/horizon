@@ -4,6 +4,8 @@ import type { Locator, Page, TestInfo } from '@playwright/test';
 import type { createApi, NoteDetail } from '../support/api';
 import { CSV_FILE, TEXT_FILE } from '../support/files';
 import { expect, test } from '../support/fixtures';
+import { pressAndExpectFocus } from '../support/keyboard';
+import { expectUiInvariants } from '../support/ui-invariants';
 import {
   instantNanoseconds,
   requireNote,
@@ -39,6 +41,10 @@ async function openNoteWithLongAttachment(api: NotesApi, page: Page): Promise<Ge
   });
   await page.goto(`/notes/${created.id}`);
   await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
+  await expectUiInvariants(page, {
+    step: 'after opening the attachment geometry Note',
+    allowBodyFocus: true,
+  });
 
   const attachButton = page.getByRole('button', { name: 'Attach files', exact: true });
   await attachButton.scrollIntoViewIfNeeded();
@@ -65,6 +71,10 @@ async function openNoteWithLongAttachment(api: NotesApi, page: Page): Promise<Ge
   await expect(
     page.getByRole('button', { name: `Preview ${MOBILE_GEOMETRY_FILENAME}`, exact: true })
   ).toBeVisible();
+  await expectUiInvariants(page, {
+    step: 'after attaching the geometry fixture',
+    allowBodyFocus: true,
+  });
   return {
     noteId: created.id,
     filename: MOBILE_GEOMETRY_FILENAME,
@@ -381,6 +391,10 @@ test.describe('Issue 100 responsive geometry', () => {
           expect(control.bounds?.left).toBeGreaterThanOrEqual(mainBounds?.left ?? 0);
           expect(control.bounds?.right).toBeLessThanOrEqual(mainBounds?.right ?? 0);
         }
+        await expectUiInvariants(page, {
+          step: 'after measuring the mobile Notes layout',
+          allowBodyFocus: true,
+        });
 
         const removeButton = page.getByRole('button', {
           name: `Remove ${note.filename}`,
@@ -389,6 +403,7 @@ test.describe('Issue 100 responsive geometry', () => {
         await removeButton.click();
         const dialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
         await expect(dialog).toBeVisible();
+        await expectUiInvariants(page, { step: 'after opening the attachment removal guard' });
         const modalGeometry = await dialog.evaluate((element) => {
           const bounds = (target: Element) => {
             const rect = target.getBoundingClientRect();
@@ -444,6 +459,7 @@ test.describe('Issue 100 responsive geometry', () => {
         await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
         await expect(dialog).not.toBeVisible();
         await expect(removeButton).toBeEnabled();
+        await expectUiInvariants(page, { step: 'after cancelling attachment removal' });
       }
     );
 
@@ -472,6 +488,10 @@ test.describe('Issue 100 responsive geometry', () => {
         await expect(
           page.getByRole('button', { name: `More actions for ${title}`, exact: true })
         ).toBeVisible();
+        await expectUiInvariants(page, {
+          step: 'after opening the mobile attachment Note',
+          allowBodyFocus: true,
+        });
 
         const scrolled = await main.evaluate((element) => {
           const before = element.scrollTop;
@@ -528,11 +548,17 @@ test.describe('Issue 100 responsive geometry', () => {
 
         await editor.scrollIntoViewIfNeeded();
         await editor.click();
-        await page.keyboard.press('Control+A');
+        await pressAndExpectFocus(
+          page,
+          'Control+A',
+          page.locator('[contenteditable="true"][aria-label="Note content editor"]')
+        );
+        await expectUiInvariants(page, { step: 'after selecting mobile Note content' });
         const bold = page.getByRole('button', { name: 'Bold', exact: true });
         await bold.click();
         await expect(bold).toBeEnabled();
         await expect(bold).toHaveAttribute('aria-pressed', 'true');
+        await expectUiInvariants(page, { step: 'after applying Bold to the mobile Note content' });
         const formattingState = await editor.evaluate((element) => {
           const selection = document.getSelection();
           const strongText = Array.from(element.querySelectorAll('strong'))
@@ -570,6 +596,7 @@ test.describe('Issue 100 responsive geometry', () => {
         await expect(linkDialog).toBeVisible();
         await expect(linkDialog).not.toHaveAttribute('aria-modal', 'true');
         await expect(linkInput).toBeFocused();
+        await expectUiInvariants(page, { step: 'after opening the mobile link popover' });
         const routeBeforeDrawer = page.url();
         const contentBeforeDrawer = await editor.evaluate((element) => ({
           text: element.textContent ?? '',
@@ -589,6 +616,9 @@ test.describe('Issue 100 responsive geometry', () => {
             navigationDrawer.evaluate((element) => element.contains(document.activeElement))
           )
           .toBe(true);
+        await expectUiInvariants(page, {
+          step: 'after opening the navigation drawer over the link popover',
+        });
         await navigationDrawer
           .getByRole('button', { name: 'Close navigation', exact: true })
           .click();
@@ -606,6 +636,9 @@ test.describe('Issue 100 responsive geometry', () => {
               .join(''),
           }))
         ).toEqual(contentBeforeDrawer);
+        await expectUiInvariants(page, {
+          step: 'after closing the navigation drawer over the link popover',
+        });
 
         await navigationTrigger.click();
         await expect(navigationDrawer).toBeVisible();
@@ -614,7 +647,10 @@ test.describe('Issue 100 responsive geometry', () => {
             navigationDrawer.evaluate((element) => element.contains(document.activeElement))
           )
           .toBe(true);
-        await page.keyboard.press('Escape');
+        await expectUiInvariants(page, {
+          step: 'after reopening the navigation drawer over the link popover',
+        });
+        await pressAndExpectFocus(page, 'Escape', navigationTrigger);
         await expect(navigationDrawer).toHaveCount(0);
         await expect(linkDialog).toBeVisible();
         await expect(navigationTrigger).toBeFocused();
@@ -629,6 +665,9 @@ test.describe('Issue 100 responsive geometry', () => {
               .join(''),
           }))
         ).toEqual(contentBeforeDrawer);
+        await expectUiInvariants(page, {
+          step: 'after dismissing the navigation drawer over the link popover',
+        });
         const popoverGeometry = await linkDialog.evaluate((element) => {
           const bounds = (target: Element) => {
             const rect = target.getBoundingClientRect();
@@ -692,6 +731,7 @@ test.describe('Issue 100 responsive geometry', () => {
         await linkDialog.getByRole('button', { name: 'Apply link', exact: true }).click();
         await expect(linkDialog).not.toBeVisible();
         await expect(editor.locator('a[href="https://example.test/mobile"]')).toBeVisible();
+        await expectUiInvariants(page, { step: 'after applying the mobile Note link' });
       }
     );
 
@@ -711,10 +751,16 @@ test.describe('Issue 100 responsive geometry', () => {
         const editor = page.locator('[contenteditable="true"]').first();
         const insertTable = toolbar.getByRole('button', { name: 'Insert table', exact: true });
         await expect(toolbar).toBeVisible();
+        await expectUiInvariants(page, {
+          step: 'after opening the toolbar reachability Note',
+          allowBodyFocus: true,
+        });
         await insertTable.scrollIntoViewIfNeeded();
         await insertTable.click();
         await expect(editor.locator('table')).toBeVisible();
+        await expectUiInvariants(page, { step: 'after inserting a Note table' });
         await editor.locator('table td, table th').first().click();
+        await expectUiInvariants(page, { step: 'after focusing a cell in the Note table' });
 
         const commandNames = [
           'Bold',
@@ -796,10 +842,13 @@ test.describe('Issue 100 responsive geometry', () => {
         }
 
         await editor.focus();
+        // g4-exempt: reachability scan
         await page.keyboard.press('Shift+Tab');
         for (const name of [...commandNames].reverse()) {
           const button = toolbar.getByRole('button', { name, exact: true });
           await expect(button, `${name} is reachable by the toolbar Tab sequence`).toBeFocused();
+          await expectUiInvariants(page, { step: `after reaching ${name} in the toolbar scan` });
+          // g4-exempt: reachability scan
           await page.keyboard.press('Shift+Tab');
         }
       }
@@ -819,6 +868,10 @@ test.describe('Issue 100 responsive geometry', () => {
         await expect(
           page.getByRole('heading', { name: 'Notes', exact: true, level: 1 })
         ).toBeVisible();
+        await expectUiInvariants(page, {
+          step: 'after opening the long-content Notes list',
+          allowBodyFocus: true,
+        });
 
         const samples = [];
         for (const view of ['Cards', 'List'] as const) {
@@ -828,6 +881,7 @@ test.describe('Issue 100 responsive geometry', () => {
           const noteLink = collection.getByRole('link', { name: new RegExp(title) });
           await expect(noteLink).toBeVisible();
           await expect(noteLink).toHaveAttribute('href', `/notes/${created.id}`);
+          await expectUiInvariants(page, { step: `after selecting the ${view} Notes view` });
           const geometry = await noteLink.evaluate((element) => {
             const rect = (target: Element) => {
               const bounds = target.getBoundingClientRect();
@@ -908,6 +962,10 @@ test.describe('Issue 100 responsive geometry', () => {
           `issue-100-after-note-files-${width}x900`
         );
         samples.push(await measureResponsiveGeometry(page, width, note.filename, 900));
+        await expectUiInvariants(page, {
+          step: `after measuring the ${width}px Notes layout`,
+          allowBodyFocus: true,
+        });
       }
       for (const sample of samples) {
         expect(
@@ -982,6 +1040,10 @@ test(
     const created = await api.createNote({ title });
     await page.goto(`/notes/${created.id}`);
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
+    await expectUiInvariants(page, {
+      step: 'after opening the Note for two attachments',
+      allowBodyFocus: true,
+    });
 
     await page
       .getByLabel('Choose note files')
@@ -989,10 +1051,18 @@ test(
     await expect(page.getByRole('heading', { name: 'Files 2' })).toBeVisible();
     const attachedFiles = page.getByRole('list', { name: 'Attached files' });
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(2);
+    await expectUiInvariants(page, {
+      step: 'after attaching two files to the Note',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expect(page.getByRole('heading', { name: 'Files 2' })).toBeVisible();
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(2);
+    await expectUiInvariants(page, {
+      step: 'after reloading the two attached files',
+      allowBodyFocus: true,
+    });
 
     const attachments = await api.listAttachments(created.id);
     expect(attachments.items.map((item) => item.originalFilename).sort()).toEqual(
@@ -1014,6 +1084,55 @@ test(
   }
 );
 
+// Known defect #144 (GitHub issue #144): attachment-row removal can leave focus on body.
+test.fail('moves focus off body after removing an attachment row', async ({ api, page }) => {
+  const title = uniqueTitle('Attachment row focus');
+  const created = await api.createNote({ title });
+  await api.uploadAttachment(created.id, TEXT_FILE, created.version);
+
+  await page.goto(`/notes/${created.id}`);
+  const attachedFiles = page.getByRole('list', { name: 'Attached files' });
+  await expect(attachedFiles.getByRole('listitem')).toHaveCount(1);
+  await page.getByRole('button', { name: `Remove ${TEXT_FILE.name}`, exact: true }).click();
+  const dialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Remove file', exact: true }).click();
+  await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.activeElement === document.body || document.activeElement === null
+    )
+  ).toBe(false);
+});
+
+// Known defect #144 (GitHub issue #144): disabling Download can leave focus on body.
+test.fail(
+  'moves focus off body after downloading an attachment from its row',
+  async ({ api, page }) => {
+    const created = await api.createNote({ title: uniqueTitle('Attachment download focus') });
+    await api.uploadAttachment(created.id, TEXT_FILE, created.version);
+
+    await page.goto(`/notes/${created.id}`);
+    const downloadButton = page.getByRole('button', {
+      name: `Download ${TEXT_FILE.name}`,
+      exact: true,
+    });
+    await expect(downloadButton).toBeVisible();
+    const downloadPromise = page.waitForEvent('download');
+    await downloadButton.click();
+    const download = await downloadPromise;
+    const downloadPath = await download.path();
+    if (!downloadPath) throw new Error('The attachment download did not produce a file');
+    expect(await readFile(downloadPath)).toEqual(TEXT_FILE.buffer);
+    expect(
+      await page.evaluate(
+        () => document.activeElement === document.body || document.activeElement === null
+      )
+    ).toBe(false);
+  }
+);
+
 test(
   'cancels attachment removal without a DELETE, then confirms one persisted removal',
   { tag: ['@AC-78.4'] },
@@ -1031,12 +1150,18 @@ test(
     const attachedFiles = page.getByRole('list', { name: 'Attached files' });
     const remove = page.getByRole('button', { name: `Remove ${TEXT_FILE.name}`, exact: true });
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(1);
+    await expectUiInvariants(page, {
+      step: 'after opening the Note with one attached file',
+      allowBodyFocus: true,
+    });
     await remove.click();
     const dialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
     await expect(dialog).toBeVisible();
+    await expectUiInvariants(page, { step: 'after opening the attachment removal guard' });
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(dialog).not.toBeVisible();
     await expect(remove).toBeVisible();
+    await expectUiInvariants(page, { step: 'after cancelling attachment removal' });
     expect(deleteRequests).toEqual([]);
     expect((await api.listAttachments(created.id)).items.map((file) => file.fileId)).toEqual([
       attached.fileId,
@@ -1044,8 +1169,14 @@ test(
 
     await remove.click();
     await expect(dialog).toBeVisible();
+    await expectUiInvariants(page, { step: 'after reopening the attachment removal guard' });
     await dialog.getByRole('button', { name: 'Remove file', exact: true }).click();
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
+    // known defect #144: removing an attachment row can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after confirming attachment removal',
+      allowBodyFocus: true,
+    });
     expect(deleteRequests).toEqual([`/api/v1/notes/${created.id}/files/${attached.fileId}`]);
 
     const removed = await requireNote(api, created.id);
@@ -1057,6 +1188,10 @@ test(
     await page.reload();
     await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after reloading the Note without attachments',
+      allowBodyFocus: true,
+    });
     const afterReload = await requireNote(api, created.id);
     expect(afterReload.version).toBe(removed.version);
     expect(afterReload.attachmentCount).toBe(0);
@@ -1082,6 +1217,10 @@ test(
     const attachedFiles = page.getByRole('list', { name: 'Attached files' });
     const remove = page.getByRole('button', { name: `Remove ${TEXT_FILE.name}`, exact: true });
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(1);
+    await expectUiInvariants(page, {
+      step: 'after opening the Note before removal and title edit',
+      allowBodyFocus: true,
+    });
 
     page.on('request', (request) => {
       const pathname = new URL(request.url()).pathname;
@@ -1110,6 +1249,9 @@ test(
     await remove.click();
     const dialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
     await expect(dialog).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after requesting removal while a title edit is pending',
+    });
     const deleteResponsePromise = page.waitForResponse(
       (response) =>
         response.request().method() === 'DELETE' &&
@@ -1136,11 +1278,20 @@ test(
     expect(removedNote.version).toBe(attached.note.version + 2);
 
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
+    // known defect #144: removing an attachment row can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after saving the title and removing its attachment',
+      allowBodyFocus: true,
+    });
     await page.reload();
     await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
     await expect(titleInput).toHaveValue(updatedTitle);
     await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after reloading the saved Note without attachments',
+      allowBodyFocus: true,
+    });
 
     const persisted = await requireNote(api, created.id);
     expect(persisted.title).toBe(updatedTitle);
@@ -1174,20 +1325,35 @@ test(
     await expect(
       page.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
     ).toHaveCount(1);
+    await expectUiInvariants(page, {
+      step: 'after attaching the indicator file to its Note',
+      allowBodyFocus: true,
+    });
 
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
+    // known defect #144: Back to Notes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after returning to Notes from the attachment detail',
+      allowBodyFocus: true,
+    });
     await page.reload();
     await expect(page).toHaveURL(/\/notes\/?$/);
+    await expectUiInvariants(page, {
+      step: 'after reloading the attachment Notes list',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: 'Cards', exact: true }).click();
     const cards = page.getByRole('list', { name: 'Notes cards' });
     const cardLink = cards.getByRole('link', { name: title });
     await expect(cardLink.locator('[aria-label="1 attached files"]')).toBeVisible();
+    await expectUiInvariants(page, { step: 'after selecting Cards for attachment indicators' });
 
     await page.getByRole('button', { name: 'List', exact: true }).click();
     const notesList = page.getByRole('list', { name: 'Notes list' });
     const listLink = notesList.getByRole('link', { name: title });
     await expect(listLink.locator('[aria-label="1 attached files"]')).toBeVisible();
+    await expectUiInvariants(page, { step: 'after selecting List for attachment indicators' });
     expect((await requireNote(api, created.id)).attachmentCount).toBe(1);
     const attachedAfterIndicators = await api.listAttachments(created.id);
     expect(attachedAfterIndicators.items).toHaveLength(1);
@@ -1196,12 +1362,22 @@ test(
 
     await listLink.click();
     await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
+    // known defect #144: the activated Note link unmounts after route change.
+    await expectUiInvariants(page, {
+      step: 'after reopening the Note from the attachment list',
+      allowBodyFocus: true,
+    });
     const downloadEvent = page.waitForEvent('download');
     await page.getByRole('button', { name: `Download ${TEXT_FILE.name}`, exact: true }).click();
     const download = await downloadEvent;
     const downloadPath = await download.path();
     if (!downloadPath) throw new Error('The attachment download did not produce a file');
     expect(await readFile(downloadPath)).toEqual(TEXT_FILE.buffer);
+    // known defect #144: disabling Download can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after downloading the attached original',
+      allowBodyFocus: true,
+    });
     expect(downloadRequests).toEqual([
       {
         origin: appOrigin,
@@ -1212,17 +1388,32 @@ test(
     await page.getByRole('button', { name: `Remove ${TEXT_FILE.name}`, exact: true }).click();
     const dialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
     await expect(dialog).toBeVisible();
+    await expectUiInvariants(page, { step: 'after opening the attachment removal guard' });
     await dialog.getByRole('button', { name: 'Remove file', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
+    // known defect #144: removing an attachment row can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after removing the attachment from its Note',
+      allowBodyFocus: true,
+    });
     expect((await requireNote(api, created.id)).attachmentCount).toBe(0);
 
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
+    // known defect #144: Back to Notes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after returning to Notes after attachment removal',
+      allowBodyFocus: true,
+    });
     await page.reload();
     const afterRemovalList = page.getByRole('list', { name: 'Notes list' });
     const afterRemovalLink = afterRemovalList.getByRole('link', { name: title });
     await expect(afterRemovalLink).toBeVisible();
     await expect(afterRemovalLink.locator('[aria-label="1 attached files"]')).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after reloading the Notes list without the attachment indicator',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: 'Cards', exact: true }).click();
     const afterRemovalCards = page.getByRole('list', { name: 'Notes cards' });
     await expect(
@@ -1230,6 +1421,7 @@ test(
         .getByRole('link', { name: title })
         .locator('[aria-label="1 attached files"]')
     ).toHaveCount(0);
+    await expectUiInvariants(page, { step: 'after checking the removed attachment in Cards view' });
     expect((await api.listAttachments(created.id)).items).toEqual([]);
     expect(externalRequests).toEqual([]);
   }
@@ -1267,6 +1459,10 @@ test(
     await page.goto(`/notes/${created.id}`);
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
     await expect(page.getByText(body, { exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after opening the Note for partial attachment failure',
+      allowBodyFocus: true,
+    });
     await page.getByLabel('Choose note files').setInputFiles([fileInput(TEXT_FILE), spoofedFile]);
 
     await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
@@ -1279,12 +1475,20 @@ test(
     await expect
       .poll(() => [...transferStatuses].sort((left, right) => left - right))
       .toEqual([200, 400]);
+    await expectUiInvariants(page, {
+      step: 'after one selected attachment fails validation',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
     await expect(page.getByText(body, { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
     await expect(page.getByRole('list', { name: 'Uploads in progress' })).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after reloading the partially uploaded Note',
+      allowBodyFocus: true,
+    });
 
     const persisted = await requireNote(api, created.id);
     expect(persisted.title).toBe(title);
@@ -1323,10 +1527,18 @@ test(
 
     await page.goto('/notes/new');
     await expect(page.getByRole('button', { name: 'Attach file', exact: true })).toBeEnabled();
+    await expectUiInvariants(page, {
+      step: 'after opening a new Note for file-first attachment',
+      allowBodyFocus: true,
+    });
     await page.getByLabel('Choose note files').setInputFiles(fileInput(TEXT_FILE));
 
     await expect(page).toHaveURL(/\/notes\/\d+$/);
     await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after creating a file-first Note',
+      allowBodyFocus: true,
+    });
     const createIndex = noteFileRequests.findIndex(
       (request) => request.method === 'POST' && request.pathname === '/api/v1/notes'
     );
@@ -1346,6 +1558,10 @@ test(
     const attachedFiles = page.getByRole('list', { name: 'Attached files' });
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(1);
     await expect(attachedFiles.getByText(TEXT_FILE.name, { exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the file-first Note',
+      allowBodyFocus: true,
+    });
 
     expect((await requireNote(api, noteId)).attachmentCount).toBe(1);
     expect((await api.listAttachments(noteId)).items.map((file) => file.originalFilename)).toEqual([
@@ -1399,6 +1615,10 @@ test(
     const contentEditor = page.getByLabel('Note content editor', { exact: true });
     await expect(titleInput).toHaveValue('');
     await expect(contentEditor).toHaveText('');
+    await expectUiInvariants(page, {
+      step: 'after opening the mobile file-first Note editor',
+      allowBodyFocus: true,
+    });
     const originalTitleInput = await titleInput.elementHandle();
     const originalContentEditor = await contentEditor.elementHandle();
     if (!originalTitleInput || !originalContentEditor) {
@@ -1424,6 +1644,10 @@ test(
         exact: true,
       })
     ).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after promoting the mobile file-first Note',
+      allowBodyFocus: true,
+    });
 
     expect(
       await originalTitleInput.evaluate((original) => {
@@ -1517,6 +1741,7 @@ test(
     await contentEditor.fill(body);
     expect((await savedPatchPromise).status()).toBe(200);
     await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+    await expectUiInvariants(page, { step: 'after saving the promoted mobile Note content' });
 
     const persistedBeforeReload = await requireNote(api, noteId);
     expect(persistedBeforeReload.title).toBe(title);
@@ -1537,6 +1762,10 @@ test(
     await expect(titleInput).toHaveValue(title);
     await expect(contentEditor).toHaveText(body);
     await expect(page.getByRole('heading', { name: 'Files 1' })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the promoted mobile Note',
+      allowBodyFocus: true,
+    });
     const downloadPromise = page.waitForEvent('download');
     await page
       .getByRole('button', { name: `Download ${MOBILE_GEOMETRY_FILENAME}`, exact: true })
@@ -1546,6 +1775,11 @@ test(
     if (!downloadPath) throw new Error('The mobile attachment download did not produce a file');
     expect(download.suggestedFilename()).toBe(MOBILE_GEOMETRY_FILENAME);
     expect(await readFile(downloadPath)).toEqual(TEXT_FILE.buffer);
+    // known defect #144: disabling Download can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after downloading the promoted mobile Note attachment',
+      allowBodyFocus: true,
+    });
 
     const remove = page.getByRole('button', {
       name: `Remove ${MOBILE_GEOMETRY_FILENAME}`,
@@ -1559,9 +1793,11 @@ test(
     await remove.click();
     const removalDialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
     await expect(removalDialog).toBeVisible();
+    await expectUiInvariants(page, { step: 'after opening the mobile attachment removal guard' });
     await removalDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(removalDialog).not.toBeVisible();
     await expect(remove).toBeVisible();
+    await expectUiInvariants(page, { step: 'after cancelling mobile attachment removal' });
     expect(deleteRequests).toEqual([]);
     expect((await api.listAttachments(noteId)).items).toEqual(attachedBeforeCancel.items);
     expect((await requireNote(api, noteId)).attachmentCount).toBe(1);
@@ -1576,6 +1812,7 @@ test(
     });
     await remove.click();
     await expect(removalDialog).toBeVisible();
+    await expectUiInvariants(page, { step: 'after reopening the mobile attachment removal guard' });
     await removalDialog.getByRole('button', { name: 'Remove file', exact: true }).click();
     const detachResponse = await detachResponsePromise;
     expect(detachResponse.status()).toBe(200);
@@ -1587,6 +1824,11 @@ test(
       },
     ]);
     await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
+    // known defect #144: removing an attachment row can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after detaching the mobile Note attachment',
+      allowBodyFocus: true,
+    });
     const removedNote = await requireNote(api, noteId);
     expect(removedNote.attachmentCount).toBe(0);
     expect((await api.listAttachments(noteId)).items).toEqual([]);
@@ -1598,6 +1840,10 @@ test(
     await expect(
       page.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
     ).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after reloading the detached mobile Note',
+      allowBodyFocus: true,
+    });
     const notesAfterReload = await api.listNotes({ page: 0, size: 50 });
     const matchingNotes = notesAfterReload.items.filter((note) => note.id === noteId);
     expect(notesAfterReload.items).toHaveLength(1);
@@ -1607,5 +1853,10 @@ test(
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
     await expect(page.getByRole('link', { name: title })).toBeVisible();
+    // known defect #144: Back to Notes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after returning to Notes from the mobile Note',
+      allowBodyFocus: true,
+    });
   }
 );

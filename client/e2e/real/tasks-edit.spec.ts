@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { createApi, type CreatedTask, type TaskDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { pressAndExpectFocus } from '../support/keyboard';
+import { expectUiInvariants } from '../support/ui-invariants';
 
 type TaskApi = ReturnType<typeof createApi>;
 
@@ -49,10 +51,15 @@ test.describe('AC-20.2 per-field save and cancel', { tag: ['@AC-20.2'] }, () => 
     const updatedTitle = uniqueTitle('Task title after save');
 
     await page.goto(`/tasks?task=${task.id}`);
-    await page
-      .getByRole('button', { name: `Task title: ${task.title}`, exact: true })
-      .press('Enter');
+    await pressAndExpectFocus(page, 'Enter', page.locator('textarea[aria-label="Title"]'), {
+      target: page.getByRole('button', { name: `Task title: ${task.title}`, exact: true }),
+      step: 'after Enter opens the Task title editor',
+    });
     await page.getByRole('textbox', { name: 'Title', exact: true }).fill(updatedTitle);
+    await expectUiInvariants(page, {
+      step: 'after entering the updated Task title',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: 'Save', exact: true }).click();
 
     await expect(page.getByRole('heading', { name: updatedTitle, exact: true })).toBeVisible();
@@ -63,6 +70,11 @@ test.describe('AC-20.2 per-field save and cancel', { tag: ['@AC-20.2'] }, () => 
         exact: true,
       })
     ).toBeVisible();
+    // known defect #144: saving the Task title can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after saving the updated Task title',
+      allowBodyFocus: true,
+    });
 
     const after = await requireTask(api, task.id);
     expect(after.title).toBe(updatedTitle);
@@ -81,6 +93,10 @@ test.describe('AC-20.2 per-field save and cancel', { tag: ['@AC-20.2'] }, () => 
         exact: true,
       })
     ).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the updated Task title',
+      allowBodyFocus: true,
+    });
   });
 
   test('cancels a priority draft without writing and retains the original after reload', async ({
@@ -97,12 +113,22 @@ test.describe('AC-20.2 per-field save and cancel', { tag: ['@AC-20.2'] }, () => 
 
     await page.goto(`/tasks?task=${task.id}`);
     await page.getByRole('button', { name: 'Priority: High', exact: true }).dblclick();
+    await expectUiInvariants(page, {
+      step: 'after opening the Task priority editor',
+      allowBodyFocus: true,
+    });
     await page.getByRole('combobox', { name: 'Priority', exact: true }).selectOption('MEDIUM');
+    await expectUiInvariants(page, { step: 'after selecting the Task priority draft' });
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
     await expect(page.getByRole('button', { name: 'Priority: High', exact: true })).toBeVisible();
     await expect(page.getByRole('combobox', { name: 'Priority', exact: true })).toHaveCount(0);
     expect(await requireTask(api, task.id)).toEqual(before);
+    // known defect #144: cancelling the Task priority draft can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after cancelling the Task priority draft',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expect(page.getByRole('heading', { name: task.title, exact: true })).toBeVisible();
@@ -114,5 +140,9 @@ test.describe('AC-20.2 per-field save and cancel', { tag: ['@AC-20.2'] }, () => 
       })
     ).toBeVisible();
     expect(await requireTask(api, task.id)).toEqual(before);
+    await expectUiInvariants(page, {
+      step: 'after reloading the unchanged Task priority',
+      allowBodyFocus: true,
+    });
   });
 });

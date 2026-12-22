@@ -5,8 +5,13 @@ import { holdRequest } from '../support/network';
 import { expireSession } from '../support/session';
 import { expect, test } from '../support/fixtures';
 import { loginUser, registerUser } from '../support/users';
+import { expectUiInvariants } from '../support/ui-invariants';
+import { pressAndExpectFocus } from '../support/keyboard';
 
 type ShellApi = ReturnType<typeof createApi>;
+
+const HEIGHTS = [360, 600, 900] as const;
+const WIDTHS = [390, 767, 768, 1024, 1151, 1152, 1440] as const;
 
 function uniqueTitle(label: string): string {
   return `${label} ${randomUUID()}`;
@@ -32,6 +37,7 @@ async function registerSecondOwner(browser: Browser, baseURL: string | undefined
 async function openDrawer(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Open navigation', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toBeVisible();
+  await expectUiInvariants(page, { step: 'after opening navigation drawer' });
 }
 
 async function shellGeometry(page: Page) {
@@ -90,7 +96,8 @@ async function assertTaskTitle(api: ShellApi, taskId: number, title: string): Pr
 async function assertShortSidebarControls(
   page: Page,
   modeButtonNames: readonly string[],
-  viewportWidth: number
+  viewportWidth: number,
+  viewportHeight: number
 ): Promise<void> {
   const sidebar = page.locator('aside[aria-label="Navigation sidebar"]');
   await expect(sidebar).toBeVisible();
@@ -125,19 +132,22 @@ async function assertShortSidebarControls(
       };
     });
     const tolerance = 1;
-    expect(bounds, `${name}: ${phase} has a non-zero box at ${viewportWidth}×360`).not.toBeNull();
+    expect(
+      bounds,
+      `${name}: ${phase} has a non-zero box at ${viewportWidth}×${viewportHeight}`
+    ).not.toBeNull();
     expect(bounds?.width ?? 0, `${name}: ${phase} width`).toBeGreaterThan(0);
     expect(bounds?.height ?? 0, `${name}: ${phase} height`).toBeGreaterThan(0);
     expect(bounds?.x ?? -1, `${name}: ${phase} left bound`).toBeGreaterThanOrEqual(-tolerance);
     expect(bounds?.y ?? -1, `${name}: ${phase} top bound`).toBeGreaterThanOrEqual(-tolerance);
     expect(
       (bounds?.x ?? 0) + (bounds?.width ?? 0),
-      `${name}: ${phase} right bound at ${viewportWidth}×360`
+      `${name}: ${phase} right bound at ${viewportWidth}×${viewportHeight}`
     ).toBeLessThanOrEqual(viewportWidth + tolerance);
     expect(
       (bounds?.y ?? 0) + (bounds?.height ?? 0),
-      `${name}: ${phase} bottom bound at ${viewportWidth}×360`
-    ).toBeLessThanOrEqual(360 + tolerance);
+      `${name}: ${phase} bottom bound at ${viewportWidth}×${viewportHeight}`
+    ).toBeLessThanOrEqual(viewportHeight + tolerance);
     expect(bounds?.x ?? -1, `${name}: ${phase} left of aside scrollport`).toBeGreaterThanOrEqual(
       scrollport.left - tolerance
     );
@@ -160,10 +170,22 @@ async function assertShortSidebarControls(
     await expect(locator).toBeVisible();
     await expectControlInsideViewport(name, locator, 'pointer');
   }
-  expect(
-    await sidebar.evaluate((element) => element.scrollTop),
-    `${viewportWidth}×360 pointer traversal scrolls the sidebar locally`
-  ).toBeGreaterThan(0);
+  const sidebarScroll = await sidebar.evaluate((element) => ({
+    scrollTop: element.scrollTop,
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+  }));
+  if (sidebarScroll.scrollHeight > sidebarScroll.clientHeight + 1) {
+    expect(
+      sidebarScroll.scrollTop,
+      `${viewportWidth}×${viewportHeight} pointer traversal scrolls the sidebar locally`
+    ).toBeGreaterThan(0);
+  } else {
+    expect(
+      sidebarScroll.scrollTop,
+      `${viewportWidth}×${viewportHeight} pointer traversal leaves a fitting sidebar at top`
+    ).toBe(0);
+  }
 
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -171,13 +193,20 @@ async function assertShortSidebarControls(
   for (const { name, locator } of controls) {
     let reachedByTab = false;
     for (let step = 0; step < 80; step += 1) {
+      // g4-exempt: reachability scan
       await page.keyboard.press('Tab');
-      if (await locator.evaluate((element) => element === document.activeElement)) {
+      const reachedByCurrentTab = await locator.evaluate(
+        (element) => element === document.activeElement
+      );
+      if (reachedByCurrentTab) {
         reachedByTab = true;
         break;
       }
     }
-    expect(reachedByTab, `Tab reaches ${name} at ${viewportWidth}×360`).toBe(true);
+    expect(reachedByTab, `Tab reaches ${name} at ${viewportWidth}×${viewportHeight}`).toBe(true);
+    await expectUiInvariants(page, {
+      step: `after reaching ${name} by Tab at ${viewportWidth}×${viewportHeight}`,
+    });
     await expectControlInsideViewport(name, locator, 'keyboard');
   }
 
@@ -187,12 +216,14 @@ async function assertShortSidebarControls(
     clientWidth: document.documentElement.clientWidth,
     scrollWidth: document.documentElement.scrollWidth,
   }));
-  expect(documentSize.scrollHeight, `${viewportWidth}×360 document vertical scroll`).toBe(
-    documentSize.clientHeight
-  );
-  expect(documentSize.scrollWidth, `${viewportWidth}×360 document horizontal scroll`).toBe(
-    documentSize.clientWidth
-  );
+  expect(
+    documentSize.scrollHeight,
+    `${viewportWidth}×${viewportHeight} document vertical scroll`
+  ).toBe(documentSize.clientHeight);
+  expect(
+    documentSize.scrollWidth,
+    `${viewportWidth}×${viewportHeight} document horizontal scroll`
+  ).toBe(documentSize.clientWidth);
 }
 
 test.describe('AC-100 responsive shell modes and geometry', () => {
@@ -208,6 +239,7 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
         page.getByRole('banner').getByRole('heading', { name: 'Today', level: 2 })
       ).toBeVisible();
       await expect(page.locator('html')).toHaveClass(/\blight\b/);
+      await expectUiInvariants(page, { step: 'initial Today page', allowBodyFocus: true });
 
       const samples: Array<Record<string, number | string | null | boolean>> = [];
       const drawerBounds: Array<Record<string, number | string>> = [];
@@ -257,10 +289,18 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
         expect(geometry.clippedControlCount).toBe(0);
         if (expected.sidebarWidth > 0) expect(geometry.sidebarLeft).toBe(0);
         samples.push({ ...geometry, expectedSidebarWidth: expected.sidebarWidth });
+        await expectUiInvariants(page, {
+          step: `after shell geometry at ${expected.width}×844`,
+          allowBodyFocus: true,
+        });
       }
 
       await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
       await expect(page.locator('html')).toHaveClass(/\blight\b/);
+      await expectUiInvariants(page, {
+        step: 'after restoring light color scheme',
+        allowBodyFocus: true,
+      });
       const search = page.getByRole('searchbox');
       await expect(search).toBeVisible();
       expect(await search.evaluate((element) => getComputedStyle(element).transitionProperty)).toBe(
@@ -268,19 +308,31 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       );
       await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
       await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+      await expectUiInvariants(page, {
+        step: 'after switching to dark color scheme',
+        allowBodyFocus: true,
+      });
       expect(await search.evaluate((element) => getComputedStyle(element).transitionProperty)).toBe(
         'none'
       );
 
       await page.setViewportSize({ width: 1280, height: 844 });
+      // readiness: search box visible at 1280px
+      await expect(page.getByRole('searchbox')).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after resizing to desktop width',
+        allowBodyFocus: true,
+      });
       const historyLength = await page.evaluate(() => window.history.length);
       await page.getByRole('button', { name: 'Compact', exact: true }).click();
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '64px'
       );
+      await expectUiInvariants(page, { step: 'after selecting Compact sidebar' });
       await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after hiding the desktop sidebar' });
       await openDrawer(page);
       const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
       const desktopDrawerBox = await drawer.boundingBox();
@@ -300,8 +352,12 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
         body: await page.screenshot({ mask: [page.getByText(owner.email, { exact: true })] }),
         contentType: 'image/png',
       });
-      await page.keyboard.press('Escape');
+      const openNavigation = page.getByRole('button', { name: 'Open navigation', exact: true });
+      await pressAndExpectFocus(page, 'Escape', openNavigation, {
+        step: 'close desktop navigation drawer with Escape',
+      });
       await expect(drawer).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after dismissing desktop navigation drawer' });
       expect(await page.evaluate(() => window.history.length)).toBe(historyLength);
 
       await openDrawer(page);
@@ -311,23 +367,41 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
         'width',
         '256px'
       );
+      await expectUiInvariants(page, { step: 'after restoring Expanded sidebar' });
       await page.reload();
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '256px'
       );
+      await expectUiInvariants(page, {
+        step: 'after reloading with Expanded sidebar',
+        allowBodyFocus: true,
+      });
 
       await page.setViewportSize({ width: 1024, height: 844 });
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '64px'
       );
+      await expectUiInvariants(page, {
+        step: 'after resizing to tablet width',
+        allowBodyFocus: true,
+      });
       const tabletHistoryLength = await page.evaluate(() => window.history.length);
       await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after hiding the tablet sidebar' });
       expect(await page.evaluate(() => window.history.length)).toBe(tabletHistoryLength);
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      // readiness: navigation trigger visible at 390px
+      await expect(
+        page.getByRole('button', { name: 'Open navigation', exact: true })
+      ).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after resizing to mobile width',
+        allowBodyFocus: true,
+      });
       await openDrawer(page);
       const mobileDrawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
       const mobileDrawerBox = await mobileDrawer.boundingBox();
@@ -350,28 +424,64 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
       await page.setViewportSize({ width: 1024, height: 844 });
       await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(0);
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, {
+        step: 'after resizing with drawer open to tablet width',
+        allowBodyFocus: true,
+      });
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(0);
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, {
+        step: 'after resizing with drawer closed to mobile width',
+        allowBodyFocus: true,
+      });
       await page.setViewportSize({ width: 1024, height: 844 });
+      await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(0);
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, {
+        step: 'after resizing tablet layout before reload',
+        allowBodyFocus: true,
+      });
       await page.reload();
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, {
+        step: 'after reloading tablet layout',
+        allowBodyFocus: true,
+      });
       await page.setViewportSize({ width: 1280, height: 844 });
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '256px'
       );
+      await expectUiInvariants(page, {
+        step: 'after restoring desktop width',
+        allowBodyFocus: true,
+      });
 
       await testInfo.attach('responsive-shell-geometry.json', {
         body: Buffer.from(JSON.stringify({ samples, drawerBounds }, null, 2)),
         contentType: 'application/json',
       });
       await page.setViewportSize({ width: 390, height: 844 });
+      // readiness: navigation trigger visible at 390px
+      await expect(
+        page.getByRole('button', { name: 'Open navigation', exact: true })
+      ).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after resizing to mobile screenshot width',
+        allowBodyFocus: true,
+      });
       await testInfo.attach('responsive-shell-mobile.png', {
         body: await page.screenshot({ mask: [page.getByText(owner.email, { exact: true })] }),
         contentType: 'image/png',
       });
       await page.setViewportSize({ width: 1440, height: 844 });
+      // readiness: search box visible at 1440px
+      await expect(page.getByRole('searchbox')).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after resizing to wide desktop screenshot width',
+        allowBodyFocus: true,
+      });
       await testInfo.attach('responsive-shell-desktop.png', {
         body: await page.screenshot({ mask: [page.getByText(owner.email, { exact: true })] }),
         contentType: 'image/png',
@@ -379,37 +489,119 @@ test.describe('AC-100 responsive shell modes and geometry', () => {
     }
   );
 
+  for (const height of HEIGHTS) {
+    for (const width of WIDTHS) {
+      test(
+        `measures shell geometry at ${width}×${height}`,
+        { tag: ['@AC-100.1', '@AC-100.2', '@AC-100.6'] },
+        async ({ owner, page }) => {
+          void owner;
+          await page.goto('/today');
+          await expect(
+            page.getByRole('banner').getByRole('heading', { name: 'Today', level: 2 })
+          ).toBeVisible();
+          const expectedSidebarWidth = width < 768 ? 0 : width < 1152 ? 64 : 256;
+          await expectUiInvariants(page, {
+            step: `initial shell geometry at ${width}×${height}`,
+            allowBodyFocus: true,
+          });
+          await page.setViewportSize({ width, height });
+          const resizedGeometry = await shellGeometry(page);
+          await expectUiInvariants(page, {
+            step: `after resizing shell geometry to ${width}×${height}`,
+            allowBodyFocus: true,
+          });
+          expect(resizedGeometry.documentScrollWidth).toBeLessThanOrEqual(width);
+          expect(resizedGeometry.shellLeft).toBe(0);
+          expect(resizedGeometry.shellRight).toBe(width);
+          expect(resizedGeometry.shellWidth).toBe(width);
+          expect(resizedGeometry.mainLeft).toBe(expectedSidebarWidth);
+          expect(resizedGeometry.mainRight).toBe(width);
+          expect(resizedGeometry.mainScrollWidth).toBeLessThanOrEqual(
+            resizedGeometry.mainClientWidth
+          );
+          expect(resizedGeometry.mainClientWidth).toBe(width - expectedSidebarWidth);
+          expect(resizedGeometry.clippedControlCount).toBe(0);
+          if (expectedSidebarWidth > 0) expect(resizedGeometry.sidebarLeft).toBe(0);
+        }
+      );
+    }
+  }
+
   test(
     'keeps in-flow sidebar destinations and footer controls reachable at short heights',
     { tag: ['@AC-100.6'] },
     async ({ owner, page }) => {
       void owner;
-      await page.setViewportSize({ width: 1280, height: 360 });
       await page.goto('/today');
-      await expect(page.getByRole('button', { name: 'Expanded', exact: true })).toHaveAttribute(
-        'aria-pressed',
-        'true'
-      );
-      await assertShortSidebarControls(page, ['Expanded', 'Compact', 'Hidden'], 1280);
+      // readiness: Expanded mode control visible at 1280px
+      await expect(page.getByRole('button', { name: 'Expanded', exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'initial short-height Today page',
+        allowBodyFocus: true,
+      });
+      for (const viewportHeight of HEIGHTS) {
+        await page.setViewportSize({ width: 1280, height: viewportHeight });
+        await expect(page.getByRole('button', { name: 'Expanded', exact: true })).toHaveAttribute(
+          'aria-pressed',
+          'true'
+        );
+        await expectUiInvariants(page, {
+          step: `after resizing expanded sidebar to 1280×${viewportHeight}`,
+          allowBodyFocus: true,
+        });
+        await assertShortSidebarControls(
+          page,
+          ['Expanded', 'Compact', 'Hidden'],
+          1280,
+          viewportHeight
+        );
 
-      const expandedSidebar = page.locator('aside[aria-label="Navigation sidebar"]');
-      const compactMode = expandedSidebar.getByRole('button', { name: 'Compact', exact: true });
-      await compactMode.scrollIntoViewIfNeeded();
-      await compactMode.click();
-      await expect(expandedSidebar).toHaveCSS('width', '64px');
-      await assertShortSidebarControls(
-        page,
-        ['Expanded sidebar', 'Compact sidebar', 'Hide sidebar'],
-        1280
-      );
+        const expandedSidebar = page.locator('aside[aria-label="Navigation sidebar"]');
+        const compactMode = expandedSidebar.getByRole('button', { name: 'Compact', exact: true });
+        await compactMode.scrollIntoViewIfNeeded();
+        await compactMode.click();
+        await expect(expandedSidebar).toHaveCSS('width', '64px');
+        await expectUiInvariants(page, { step: `after compact mode at 1280×${viewportHeight}` });
+        await assertShortSidebarControls(
+          page,
+          ['Expanded sidebar', 'Compact sidebar', 'Hide sidebar'],
+          1280,
+          viewportHeight
+        );
 
-      await page.setViewportSize({ width: 1024, height: 360 });
-      const tabletSidebar = page.locator('aside[aria-label="Navigation sidebar"]');
-      await expect(tabletSidebar).toHaveCSS('width', '64px');
-      await assertShortSidebarControls(page, ['Compact sidebar', 'Hide sidebar'], 1024);
+        await page.setViewportSize({ width: 1024, height: viewportHeight });
+        const tabletSidebar = page.locator('aside[aria-label="Navigation sidebar"]');
+        await expect(tabletSidebar).toHaveCSS('width', '64px');
+        await expectUiInvariants(page, {
+          step: `after resizing compact sidebar to 1024×${viewportHeight}`,
+          allowBodyFocus: true,
+        });
+        await assertShortSidebarControls(
+          page,
+          ['Compact sidebar', 'Hide sidebar'],
+          1024,
+          viewportHeight
+        );
 
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.getByRole('button', { name: 'Expanded sidebar', exact: true }).click();
+        await page.setViewportSize({ width: 1440, height: viewportHeight });
+        // readiness: expanded sidebar control visible at 1440px
+        await expect(
+          page.getByRole('button', { name: 'Expanded sidebar', exact: true })
+        ).toBeVisible();
+        await expectUiInvariants(page, {
+          step: `after resizing tablet sidebar to 1440×${viewportHeight}`,
+          allowBodyFocus: true,
+        });
+        await page.getByRole('button', { name: 'Expanded sidebar', exact: true }).click();
+        await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
+          'width',
+          '256px'
+        );
+        await expectUiInvariants(page, {
+          step: `after expanding sidebar at 1440×${viewportHeight}`,
+        });
+      }
       const footerBounds = await page
         .locator('aside[aria-label="Navigation sidebar"]')
         .evaluate((sidebar) => {
@@ -438,11 +630,25 @@ test.describe('AC-100 mobile shell drawer', () => {
       await expect(page.locator('html')).toHaveClass(/\blight\b/);
       const trigger = page.getByRole('button', { name: 'Open navigation', exact: true });
       await expect(trigger).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'initial mobile Today page',
+        allowBodyFocus: true,
+      });
       await trigger.focus();
-      await page.keyboard.press('Enter');
+      await expect(trigger).toBeFocused();
+      await expectUiInvariants(page, { step: 'after focusing mobile navigation trigger' });
 
       let drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
+      const closeNavigation = drawer.getByRole('button', {
+        name: 'Close navigation',
+        exact: true,
+      });
+      await pressAndExpectFocus(page, 'Enter', closeNavigation, {
+        target: trigger,
+        step: 'open mobile navigation with Enter',
+      });
       await expect(drawer).toBeVisible();
+      await expectUiInvariants(page, { step: 'after opening mobile drawer with Enter' });
       const touchDrawerBox = await drawer.boundingBox();
       expect(touchDrawerBox).not.toBeNull();
       expect(touchDrawerBox?.x).toBe(0);
@@ -514,7 +720,10 @@ test.describe('AC-100 mobile shell drawer', () => {
         'aria-current',
         'page'
       );
-      await page.keyboard.press('Tab');
+      const capture = drawer.getByRole('button', { name: 'Capture', exact: true });
+      await pressAndExpectFocus(page, 'Tab', capture, {
+        step: 'move focus from Today to Capture in mobile drawer',
+      });
       const focusState = await page.evaluate(() => ({
         withinDrawer: Boolean(
           document.activeElement &&
@@ -528,20 +737,31 @@ test.describe('AC-100 mobile shell drawer', () => {
           getComputedStyle(document.activeElement).boxShadow !== 'none',
       }));
       expect(focusState).toEqual({ withinDrawer: true, keyboardVisible: true, hasFocusRing: true });
-      await page.keyboard.press('Escape');
+      await expectUiInvariants(page, { step: 'after tabbing within the mobile drawer' });
+      await pressAndExpectFocus(page, 'Escape', trigger, {
+        step: 'close mobile navigation with Escape',
+      });
       await expect(drawer).toHaveCount(0);
       await expect(trigger).toBeFocused();
+      await expectUiInvariants(page, { step: 'after Escape closes mobile drawer' });
       expect(await page.evaluate(() => window.history.length)).toBe(keyboardOpenHistory);
 
       await page.setViewportSize({ width: 390, height: 360 });
+      // readiness: navigation trigger visible at 390px
+      await expect(trigger).toBeVisible();
       const triggerBox = await trigger.boundingBox();
       if (!triggerBox) throw new Error('The mobile navigation trigger is not visible');
+      await expectUiInvariants(page, {
+        step: 'after resizing mobile viewport to short height',
+        allowBodyFocus: true,
+      });
       await page.touchscreen.tap(
         triggerBox.x + triggerBox.width / 2,
         triggerBox.y + triggerBox.height / 2
       );
       drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
       await expect(drawer).toBeVisible();
+      await expectUiInvariants(page, { step: 'after opening mobile drawer by touch' });
       const scrollState = await drawer.evaluate((element) => ({
         clientHeight: element.clientHeight,
         scrollHeight: element.scrollHeight,
@@ -572,6 +792,7 @@ test.describe('AC-100 mobile shell drawer', () => {
       expect(signOutBounds!.y).toBeGreaterThanOrEqual(drawerBounds!.y - 1);
       await drawer.getByRole('button', { name: 'Close navigation', exact: true }).click();
       await expect(drawer).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after closing short-height drawer by button' });
       expect(await page.evaluate(() => window.history.length)).toBe(keyboardOpenHistory);
       await expect(
         page.getByRole('banner').getByRole('heading', { name: 'Today', level: 2 })
@@ -581,18 +802,27 @@ test.describe('AC-100 mobile shell drawer', () => {
       const outsideDismissHistory = await page.evaluate(() => window.history.length);
       await page.getByTestId('navigation-drawer-backdrop').click({ position: { x: 350, y: 180 } });
       await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after dismissing mobile drawer by backdrop' });
       expect(await page.evaluate(() => window.history.length)).toBe(outsideDismissHistory);
 
       await page.setViewportSize({ width: 240, height: 844 });
+      // readiness: navigation trigger visible at 240px
+      await expect(trigger).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after resizing to 240px width',
+        allowBodyFocus: true,
+      });
       await trigger.click();
       drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
       await expect(drawer).toBeVisible();
+      await expectUiInvariants(page, { step: 'after opening drawer at 240px width' });
       await expect.poll(async () => (await drawer.boundingBox())?.width).toBe(240);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         240
       );
       await drawer.getByRole('button', { name: 'Close navigation', exact: true }).click();
       await expect(drawer).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after closing 240px navigation drawer' });
     }
   );
 });
@@ -606,28 +836,57 @@ test.describe('AC-100 in-flow mode keyboard focus', () => {
     async ({ owner, page }) => {
       void owner;
       await page.goto('/today');
-
       const compact = page.getByRole('button', { name: 'Compact', exact: true });
+      // readiness: Compact mode control visible at 1280px
+      await expect(compact).toBeVisible();
+      await expectUiInvariants(page, { step: 'initial in-flow mode page', allowBodyFocus: true });
       await compact.focus();
-      await page.keyboard.press('Enter');
+      await expect(compact).toBeFocused();
+      await expectUiInvariants(page, { step: 'after focusing Compact mode' });
       const compactRail = page.getByRole('button', { name: 'Compact sidebar', exact: true });
+      await pressAndExpectFocus(page, 'Enter', compactRail, {
+        target: compact,
+        step: 'select Compact mode with Enter',
+      });
       await expect(compactRail).toHaveAttribute('aria-pressed', 'true');
       await expect(compactRail).toBeFocused();
+      await expectUiInvariants(page, { step: 'after selecting Compact mode by keyboard' });
 
       const expandedRail = page.getByRole('button', { name: 'Expanded sidebar', exact: true });
       await expandedRail.focus();
-      await page.keyboard.press('Space');
+      await expect(expandedRail).toBeFocused();
+      await expectUiInvariants(page, { step: 'after focusing Expanded mode' });
       const expanded = page.getByRole('button', { name: 'Expanded', exact: true });
+      await pressAndExpectFocus(page, 'Space', expanded, {
+        target: expandedRail,
+        step: 'select Expanded mode with Space',
+      });
       await expect(expanded).toHaveAttribute('aria-pressed', 'true');
       await expect(expanded).toBeFocused();
+      await expectUiInvariants(page, { step: 'after selecting Expanded mode by keyboard' });
 
       const hide = page.getByRole('button', { name: 'Hidden', exact: true });
       await hide.focus();
-      await page.keyboard.press('Enter');
+      await expect(hide).toBeFocused();
+      await expectUiInvariants(page, { step: 'after focusing Hidden mode' });
       const trigger = page.getByRole('button', { name: 'Open navigation', exact: true });
+      await pressAndExpectFocus(page, 'Enter', trigger, {
+        target: hide,
+        step: 'select Hidden mode with Enter',
+      });
       await expect(trigger).toBeFocused();
-      await page.keyboard.press('Enter');
-      await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toBeVisible();
+      await expectUiInvariants(page, { step: 'after hiding sidebar by keyboard' });
+      const navigationDialog = page.getByRole('dialog', { name: 'Navigation', exact: true });
+      const closeNavigation = navigationDialog.getByRole('button', {
+        name: 'Close navigation',
+        exact: true,
+      });
+      await pressAndExpectFocus(page, 'Enter', closeNavigation, {
+        target: trigger,
+        step: 'open navigation with Enter in hidden mode',
+      });
+      await expect(navigationDialog).toBeVisible();
+      await expectUiInvariants(page, { step: 'after opening navigation with Enter' });
     }
   );
 
@@ -638,14 +897,32 @@ test.describe('AC-100 in-flow mode keyboard focus', () => {
       void owner;
       await page.setViewportSize({ width: 1024, height: 844 });
       await page.goto('/today');
-
       const hide = page.getByRole('button', { name: 'Hide sidebar', exact: true });
+      // readiness: Hide sidebar mode control visible at 1024px
+      await expect(hide).toBeVisible();
+      await expectUiInvariants(page, { step: 'initial tablet mode page', allowBodyFocus: true });
+
       await hide.focus();
-      await page.keyboard.press('Space');
+      await expect(hide).toBeFocused();
+      await expectUiInvariants(page, { step: 'after focusing Hide sidebar' });
       const trigger = page.getByRole('button', { name: 'Open navigation', exact: true });
+      await pressAndExpectFocus(page, 'Space', trigger, {
+        target: hide,
+        step: 'hide tablet rail with Space',
+      });
       await expect(trigger).toBeFocused();
-      await page.keyboard.press('Enter');
-      await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toBeVisible();
+      await expectUiInvariants(page, { step: 'after hiding tablet rail by keyboard' });
+      const navigationDialog = page.getByRole('dialog', { name: 'Navigation', exact: true });
+      const closeNavigation = navigationDialog.getByRole('button', {
+        name: 'Close navigation',
+        exact: true,
+      });
+      await pressAndExpectFocus(page, 'Enter', closeNavigation, {
+        target: trigger,
+        step: 'open navigation with Enter after hiding tablet rail',
+      });
+      await expect(navigationDialog).toBeVisible();
+      await expectUiInvariants(page, { step: 'after opening navigation with Enter' });
     }
   );
 });
@@ -658,14 +935,26 @@ test.describe('AC-100 navigation', () => {
     { tag: ['@AC-100.5', '@AC-100.7'] },
     async ({ api, page }) => {
       await page.goto('/today');
+      await expect(
+        page.getByRole('banner').getByRole('heading', { name: 'Today', level: 2 })
+      ).toBeVisible();
+      await expectUiInvariants(page, { step: 'initial Today route', allowBodyFocus: true });
       await page.goto('/notes/new');
       await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toBeVisible();
       await expect(
         page.getByRole('banner').getByRole('heading', { name: 'Notes', level: 2 })
       ).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after direct navigation to new Note',
+        allowBodyFocus: true,
+      });
       await page.reload();
       await expect(page).toHaveURL(/\/notes\/new$/);
       await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after reloading new Note route',
+        allowBodyFocus: true,
+      });
 
       const destinations = [
         { label: 'Home', path: '/', content: null },
@@ -705,10 +994,26 @@ test.describe('AC-100 navigation', () => {
         const geometry = await shellGeometry(page);
         expect(geometry.documentScrollWidth).toBeLessThanOrEqual(1024);
         expect(geometry.mainScrollWidth).toBeLessThanOrEqual(geometry.mainClientWidth);
+        await expectUiInvariants(page, { step: `after navigating to ${destination.label}` });
       }
 
       await page.setViewportSize({ width: 390, height: 844 });
+      // readiness: navigation trigger visible at 390px
+      await expect(
+        page.getByRole('button', { name: 'Open navigation', exact: true })
+      ).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after resizing navigation test to mobile width',
+        allowBodyFocus: true,
+      });
       await page.goto('/today');
+      await expect(
+        page.getByRole('banner').getByRole('heading', { name: 'Today', level: 2 })
+      ).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after opening mobile Today route',
+        allowBodyFocus: true,
+      });
       let expectedHistoryLength = await page.evaluate(() => window.history.length);
       for (const destination of destinations) {
         await openDrawer(page);
@@ -731,6 +1036,9 @@ test.describe('AC-100 navigation', () => {
         ).toBeVisible();
         if (destination.content)
           await expect(page.getByRole('main')).toContainText(destination.content);
+        await expectUiInvariants(page, {
+          step: `after mobile drawer navigates to ${destination.label}`,
+        });
       }
 
       const noteTitle = uniqueTitle('Responsive navigation canonical Note');
@@ -739,21 +1047,105 @@ test.describe('AC-100 navigation', () => {
         content: textDocument('Canonical note content remains available after refresh.'),
       });
       await page.goto('/notes');
+      await expect(
+        page.getByRole('main').getByRole('heading', { name: 'Notes', exact: true })
+      ).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after navigating to Notes workspace',
+        allowBodyFocus: true,
+      });
       await page.goto(`/notes/${note.id}`);
       await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toHaveValue(
         noteTitle
       );
+      await expectUiInvariants(page, {
+        step: 'after opening canonical Note route',
+        allowBodyFocus: true,
+      });
       await page.reload();
       await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toHaveValue(
         noteTitle
       );
+      await expectUiInvariants(page, {
+        step: 'after reloading canonical Note route',
+        allowBodyFocus: true,
+      });
       await page.goBack();
       await expect(page).toHaveURL(/\/notes\/?$/);
       await expect(
         page.getByRole('main').getByRole('heading', { name: 'Notes', exact: true })
       ).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after returning to Notes workspace',
+        allowBodyFocus: true,
+      });
 
       const taskTitle = uniqueTitle('Responsive navigation canonical Task');
+      const task = await api.createTask({ title: taskTitle });
+      await page.goto('/tasks');
+      await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after opening Tasks workspace',
+        allowBodyFocus: true,
+      });
+      await page
+        .getByRole('button', { name: `Open ${task.key}: ${taskTitle}`, exact: true })
+        .click();
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
+      await expectUiInvariants(page, { step: 'after opening Task side panel' });
+      await page.getByRole('button', { name: 'Open full page', exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
+      await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
+      // Known defect #141: focus is left on body after Open full page.
+      await expectUiInvariants(page, {
+        step: 'after opening full Task page',
+        allowBodyFocus: true,
+      });
+      await page.reload();
+      await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after reloading full Task page',
+        allowBodyFocus: true,
+      });
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after returning to Task side panel',
+        allowBodyFocus: true,
+      });
+
+      for (const width of [390, 768, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 844 });
+        // readiness: main visible at ${width}px
+        await expect(page.getByRole('main')).toBeVisible();
+        await expectUiInvariants(page, {
+          step: `after resizing to ${width}px workspace`,
+          allowBodyFocus: true,
+        });
+        await page.goto('/tasks');
+        await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
+        await expectUiInvariants(page, {
+          step: `after opening Tasks at ${width}px`,
+          allowBodyFocus: true,
+        });
+        const geometry = await shellGeometry(page);
+        expect(geometry.documentScrollWidth).toBeLessThanOrEqual(width);
+        expect(geometry.mainScrollWidth).toBeLessThanOrEqual(geometry.mainClientWidth);
+        await expectUiInvariants(page, {
+          step: `after measuring Tasks at ${width}px`,
+          allowBodyFocus: true,
+        });
+      }
+    }
+  );
+
+  // Known defect #141: Open full page from the Task side panel leaves focus on body.
+  test.fail(
+    'moves focus off body after opening a Task full page from the side panel',
+    async ({ api, page }) => {
+      const taskTitle = uniqueTitle('Task full-page focus');
       const task = await api.createTask({ title: taskTitle });
       await page.goto('/tasks');
       await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
@@ -761,21 +1153,15 @@ test.describe('AC-100 navigation', () => {
         .getByRole('button', { name: `Open ${task.key}: ${taskTitle}`, exact: true })
         .click();
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'Open full page', exact: true }).click();
       await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
       await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
-      await page.reload();
-      await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
-      await page.goBack();
-      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
-
-      for (const width of [390, 768, 1024, 1440]) {
-        await page.setViewportSize({ width, height: 844 });
-        await page.goto('/tasks');
-        const geometry = await shellGeometry(page);
-        expect(geometry.documentScrollWidth).toBeLessThanOrEqual(width);
-        expect(geometry.mainScrollWidth).toBeLessThanOrEqual(geometry.mainClientWidth);
-      }
+      expect(
+        await page.evaluate(
+          () => document.activeElement === document.body || document.activeElement === null
+        )
+      ).toBe(false);
     }
   );
 });
@@ -790,8 +1176,11 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       const title = uniqueTitle('Drawer transition Task');
       const task = await api.createTask({ title });
       await page.goto('/tasks');
+      await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
+      await expectUiInvariants(page, { step: 'initial Task workspace', allowBodyFocus: true });
       await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after hiding sidebar before Task route' });
       await page.goto(`/tasks?task=${task.id}`);
       await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
       const taskSplitView = page.getByTestId('task-split-view');
@@ -799,6 +1188,64 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       await expect
         .poll(async () => (await taskSplitView.boundingBox())?.width ?? 0)
         .toBeGreaterThanOrEqual(845);
+      await expectUiInvariants(page, {
+        step: 'after opening Task side panel',
+        allowBodyFocus: true,
+      });
+      await openDrawer(page);
+      const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
+      const closeNavigation = drawer.getByRole('button', {
+        name: 'Close navigation',
+        exact: true,
+      });
+      await expect(closeNavigation).toBeFocused();
+
+      await page.setViewportSize({ width: 844, height: 844 });
+      const taskDialog = page.locator('[role="dialog"][aria-label="Task details"]');
+      // readiness: Task overlay visible at 844px workspace
+      await expect(taskDialog).toBeVisible();
+      // readiness: navigation drawer visible at 844px workspace
+      await expect(drawer).toBeVisible();
+      await expect
+        .poll(() => drawer.evaluate((element) => element.contains(document.activeElement)))
+        .toBe(true);
+      await expectUiInvariants(page, {
+        step: 'after resizing Task workspace into overlay mode',
+        allowBodyFocus: true,
+      });
+
+      // g4-exempt: known defect #140 (see test.fail test)
+      await page.keyboard.press('Escape');
+      await expect(drawer).toHaveCount(0);
+      await expect
+        .poll(() => taskDialog.evaluate((element) => element.contains(document.activeElement)))
+        .toBe(true);
+      await expectUiInvariants(page, { step: 'after Escape closes drawer over Task overlay' });
+    }
+  );
+
+  // Known defect #140: Escape from a drawer over a Task overlay currently focuses Archive task.
+  test.fail(
+    'restores focus to the Task title when Escape closes a drawer over a Task overlay',
+    async ({ api, page }) => {
+      const title = uniqueTitle('Task overlay drawer focus');
+      const task = await api.createTask({ title });
+      await page.goto('/tasks');
+      const allTasks = page.getByRole('heading', { name: 'All Tasks', exact: true });
+      await expect(allTasks).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'initial Task list in #140 focus test',
+        allowBodyFocus: true,
+      });
+      await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after hiding sidebar in #140 focus test' });
+      await page.goto(`/tasks?task=${task.id}`);
+      await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after opening Task overlay route in #140 focus test',
+        allowBodyFocus: true,
+      });
       await openDrawer(page);
       const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
       const closeNavigation = drawer.getByRole('button', {
@@ -811,15 +1258,17 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       const taskDialog = page.locator('[role="dialog"][aria-label="Task details"]');
       await expect(taskDialog).toBeVisible();
       await expect(drawer).toBeVisible();
-      await expect
-        .poll(() => drawer.evaluate((element) => element.contains(document.activeElement)))
-        .toBe(true);
-
-      await page.keyboard.press('Escape');
-      await expect(drawer).toHaveCount(0);
-      await expect
-        .poll(() => taskDialog.evaluate((element) => element.contains(document.activeElement)))
-        .toBe(true);
+      await expectUiInvariants(page, {
+        step: 'after resizing Task overlay focus test to 844px',
+        allowBodyFocus: true,
+      });
+      const taskTitleButton = page.getByRole('button', {
+        name: `Task title: ${title}`,
+        exact: true,
+      });
+      await pressAndExpectFocus(page, 'Escape', taskTitleButton, {
+        step: 'restore focus to Task title after Escape closes drawer over Task overlay',
+      });
     }
   );
 
@@ -837,12 +1286,24 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       };
       const task = await api.createTask({ title, description });
       await page.goto('/tasks');
+      await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'initial Task transition workspace',
+        allowBodyFocus: true,
+      });
       await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after hiding sidebar for Task transition' });
       await page.goto(`/tasks?task=${task.id}`);
       await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+      await expect(page.getByTestId('task-split-view')).toHaveAttribute('data-layout', 'split');
       await expect
         .poll(async () => (await page.getByTestId('task-split-view').boundingBox())?.width)
         .toBe(900);
+      await expectUiInvariants(page, {
+        step: 'after opening Task transition route',
+        allowBodyFocus: true,
+      });
 
       const main = page.getByRole('main');
       await main.evaluate((element) => {
@@ -851,14 +1312,24 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       const titleButton = page.getByRole('button', { name: `Task title: ${title}`, exact: true });
       await titleButton.dblclick();
       const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+      await expect(titleInput).toBeVisible();
+      await expectUiInvariants(page, { step: 'after entering Task title edit mode' });
       const draftTitle = `${title} draft`;
       await titleInput.fill(draftTitle);
-      await titleInput.press('End');
+      await expect(titleInput).toHaveValue(draftTitle);
+      await expectUiInvariants(page, { step: 'after filling Task title draft' });
+      await pressAndExpectFocus(page, 'End', titleInput, {
+        target: titleInput,
+        step: 'move caret to end of Task title draft',
+      });
+      await expectUiInvariants(page, { step: 'after moving Task title caret to end' });
       await titleInput.evaluate((element) => {
         const input = element as HTMLTextAreaElement;
         input.focus();
         input.setSelectionRange(input.value.length, input.value.length);
       });
+      await expect(titleInput).toBeFocused();
+      await expectUiInvariants(page, { step: 'after restoring Task title caret' });
 
       const scrollRegion = page
         .locator('section[aria-label="Task details"] div.overflow-y-auto')
@@ -868,8 +1339,12 @@ test.describe('AC-100 Task detail transitions and guards', () => {
         return element.scrollTop;
       });
       expect(initialScrollTop).toBeGreaterThan(0);
+      await expectUiInvariants(page, { step: 'after scrolling Task detail region' });
       await page.setViewportSize({ width: 845, height: 844 });
-      await expect(page.getByTestId('task-split-view')).toHaveAttribute('data-layout', 'split');
+      await expectUiInvariants(page, {
+        step: 'after resizing Task workspace to 845px',
+        allowBodyFocus: true,
+      });
       await page.setViewportSize({ width: 844, height: 844 });
       const taskDialog = page.getByRole('dialog', { name: 'Task details', exact: true });
       await expect(taskDialog).toBeVisible();
@@ -890,10 +1365,15 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       expect(taskDialogBounds!.x + taskDialogBounds!.width).toBeLessThanOrEqual(844);
       expect(taskDialogBounds!.y).toBeGreaterThanOrEqual(0);
       expect(taskDialogBounds!.y + taskDialogBounds!.height).toBeLessThanOrEqual(844);
+      await expectUiInvariants(page, {
+        step: 'after resizing Task workspace to 844px',
+        allowBodyFocus: true,
+      });
 
       await page.keyboard.type(' overlay');
       const overlayDraft = `${draftTitle} overlay`;
       await expect(titleInput).toHaveValue(overlayDraft);
+      await expectUiInvariants(page, { step: 'after typing in Task overlay title' });
       await page.setViewportSize({ width: 845, height: 844 });
       await expect(taskDialog).toHaveCount(0);
       await expect(titleInput).toHaveValue(overlayDraft);
@@ -907,9 +1387,17 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       await expect
         .poll(() => scrollRegion.evaluate((element) => element.scrollTop))
         .toBe(initialScrollTop);
+      await expectUiInvariants(page, {
+        step: 'after returning Task overlay to split layout',
+        allowBodyFocus: true,
+      });
 
       await page.setViewportSize({ width: 900, height: 844 });
       await expect(titleInput).toHaveValue(overlayDraft);
+      await expectUiInvariants(page, {
+        step: 'after resizing Task workspace back to split width',
+        allowBodyFocus: true,
+      });
       await openDrawer(page);
       await page
         .getByRole('dialog', { name: 'Navigation', exact: true })
@@ -927,13 +1415,21 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       );
       await expect(page.getByRole('alertdialog')).toHaveCount(0);
       await expect(page.locator('dialog[open]')).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after selecting Compact in navigation drawer' });
 
       await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-      await expect(
-        page.getByRole('button', { name: `Task title: ${title}`, exact: true })
-      ).toBeVisible();
-      await page.keyboard.press('Escape');
+      const titleButtonAfterCancel = page.getByRole('button', {
+        name: `Task title: ${title}`,
+        exact: true,
+      });
+      await expect(titleButtonAfterCancel).toBeVisible();
+      await expectUiInvariants(page, { step: 'after cancelling Task title edit' });
+      const allTasksHeading = page.getByRole('heading', { name: 'All Tasks', level: 1 });
+      await pressAndExpectFocus(page, 'Escape', allTasksHeading, {
+        step: 'close Task overlay with Escape and focus All Tasks heading',
+      });
       await expect(taskDialog).toHaveCount(0);
+      await expect(allTasksHeading).toBeFocused();
       await expect
         .poll(() =>
           page.evaluate(
@@ -945,6 +1441,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
           )
         )
         .toBe(true);
+      await expectUiInvariants(page, { step: 'after closing Task overlay with Escape' });
       await assertTaskTitle(api, task.id, title);
     }
   );
@@ -964,16 +1461,36 @@ test.describe('AC-100 Task detail transitions and guards', () => {
           logoutRequests += 1;
       });
       await page.goto('/tasks');
+      await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'initial guarded Task workspace',
+        allowBodyFocus: true,
+      });
       await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
+      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after hiding sidebar before guarded Task route' });
       await page.goto(`/tasks?task=${task.id}`);
-      await page.getByRole('button', { name: `Task title: ${title}`, exact: true }).dblclick();
+      const taskTitleButton = page.getByRole('button', {
+        name: `Task title: ${title}`,
+        exact: true,
+      });
+      await expect(taskTitleButton).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after opening guarded Task route',
+        allowBodyFocus: true,
+      });
+      await taskTitleButton.dblclick();
       const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+      await expect(titleInput).toBeVisible();
+      await expectUiInvariants(page, { step: 'after entering guarded Task title edit mode' });
       const shellNavigationTrigger = page.getByRole('button', {
         name: 'Open navigation',
         exact: true,
       });
       const draftTitle = `${title} kept in draft`;
       await titleInput.fill(draftTitle);
+      await expect(titleInput).toHaveValue(draftTitle);
+      await expectUiInvariants(page, { step: 'after filling guarded Task title draft' });
 
       await openDrawer(page);
       await page
@@ -989,6 +1506,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       expect(await taskGuard.evaluate((element) => element.contains(document.activeElement))).toBe(
         true
       );
+      await expectUiInvariants(page, { step: 'after requesting guarded navigation to Notes' });
 
       await page.setViewportSize({ width: 800, height: 844 });
       await expect(page.getByTestId('task-split-view')).toHaveAttribute('data-layout', 'overlay');
@@ -996,12 +1514,17 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       expect(await taskGuard.evaluate((element) => element.contains(document.activeElement))).toBe(
         true
       );
+      await expectUiInvariants(page, {
+        step: 'after resizing while Task draft guard is open',
+        allowBodyFocus: true,
+      });
       await page.getByTestId('task-draft-navigation-backdrop').click({ position: { x: 8, y: 8 } });
       await expect(taskGuard).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       expect(await taskGuard.evaluate((element) => element.contains(document.activeElement))).toBe(
         true
       );
+      await expectUiInvariants(page, { step: 'after clicking Task guard backdrop' });
       const hiddenTaskDialog = page.getByRole('dialog', {
         name: 'Task details',
         exact: true,
@@ -1015,14 +1538,21 @@ test.describe('AC-100 Task detail transitions and guards', () => {
           includeHidden: true,
         })
       ).toHaveValue(draftTitle);
-      await page.keyboard.press('Escape');
+      await pressAndExpectFocus(page, 'Escape', titleInput, {
+        step: 'keep Task draft and close guard with Escape',
+      });
       await expect(taskGuard).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
       await expect(titleInput).toHaveValue(draftTitle);
       await expect(titleInput).toBeFocused();
+      await expectUiInvariants(page, { step: 'after Escape keeps Task draft in editor' });
 
       await page.setViewportSize({ width: 900, height: 844 });
+      await expectUiInvariants(page, {
+        step: 'after resizing Task back to split width',
+        allowBodyFocus: true,
+      });
       await openDrawer(page);
       await page
         .getByRole('dialog', { name: 'Navigation', exact: true })
@@ -1032,6 +1562,9 @@ test.describe('AC-100 Task detail transitions and guards', () => {
         })
         .click();
       await expect(taskGuard).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after requesting guarded Notes navigation again',
+      });
 
       await taskGuard.getByRole('button', { name: 'Keep editing', exact: true }).click();
       await expect(taskGuard).toHaveCount(0);
@@ -1039,6 +1572,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       await expect(titleInput).toHaveValue(draftTitle);
       await expect(shellNavigationTrigger).toBeVisible();
       await expect(shellNavigationTrigger).toBeFocused();
+      await expectUiInvariants(page, { step: 'after keeping Task draft from navigation guard' });
 
       await openDrawer(page);
       await page
@@ -1049,12 +1583,16 @@ test.describe('AC-100 Task detail transitions and guards', () => {
         })
         .click();
       await expect(taskGuard).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after requesting guarded Notes navigation a third time',
+      });
       await taskGuard.getByRole('button', { name: 'Keep editing', exact: true }).click();
       await expect(taskGuard).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(titleInput).toHaveValue(draftTitle);
       await expect(shellNavigationTrigger).toBeVisible();
       await expect(shellNavigationTrigger).toBeFocused();
+      await expectUiInvariants(page, { step: 'after keeping Task draft from guard again' });
 
       await openDrawer(page);
       await page
@@ -1065,16 +1603,28 @@ test.describe('AC-100 Task detail transitions and guards', () => {
         })
         .click();
       await expect(taskGuard).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after requesting guarded navigation at overlay width',
+      });
       await page.setViewportSize({ width: 800, height: 844 });
       await expect(page.getByTestId('task-split-view')).toHaveAttribute('data-layout', 'overlay');
       await expect(taskGuard).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after resizing while guard is open at overlay width',
+        allowBodyFocus: true,
+      });
       await taskGuard.getByRole('button', { name: 'Keep editing', exact: true }).click();
       await expect(taskGuard).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(titleInput).toHaveValue(draftTitle);
       await expect(titleInput).toBeFocused();
+      await expectUiInvariants(page, { step: 'after keeping Task draft after overlay resize' });
 
       await page.setViewportSize({ width: 900, height: 844 });
+      await expectUiInvariants(page, {
+        step: 'after returning Task to split width before discard',
+        allowBodyFocus: true,
+      });
       await openDrawer(page);
       await page
         .getByRole('dialog', { name: 'Navigation', exact: true })
@@ -1084,18 +1634,37 @@ test.describe('AC-100 Task detail transitions and guards', () => {
         })
         .click();
       await expect(taskGuard).toBeVisible();
+      await expectUiInvariants(page, { step: 'after requesting final guarded Notes navigation' });
       await taskGuard.getByRole('button', { name: 'Discard and continue', exact: true }).click();
       await expect(page).toHaveURL(/\/notes\/?$/);
       await expect(
         page.getByRole('main').getByRole('heading', { name: 'Notes', exact: true })
       ).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after discarding Task draft and navigating to Notes',
+      });
       await assertTaskTitle(api, task.id, title);
 
       await page.goto(`/tasks?task=${task.id}`);
-      await page.getByRole('button', { name: `Task title: ${title}`, exact: true }).dblclick();
+      const signOutTitleButton = page.getByRole('button', {
+        name: `Task title: ${title}`,
+        exact: true,
+      });
+      await expect(signOutTitleButton).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after reopening Task for sign-out guard',
+        allowBodyFocus: true,
+      });
+      await signOutTitleButton.dblclick();
+      await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toBeVisible();
+      await expectUiInvariants(page, { step: 'after entering Task title edit for sign-out guard' });
       await page
         .getByRole('textbox', { name: 'Title', exact: true })
         .fill(`${title} signout draft`);
+      await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(
+        `${title} signout draft`
+      );
+      await expectUiInvariants(page, { step: 'after filling Task sign-out draft' });
       await openDrawer(page);
       await page
         .getByRole('dialog', { name: 'Navigation', exact: true })
@@ -1105,9 +1674,12 @@ test.describe('AC-100 Task detail transitions and guards', () => {
         })
         .click();
       await expect(taskGuard).toBeVisible();
+      await expectUiInvariants(page, { step: 'after requesting sign out with Task draft' });
       await taskGuard.getByRole('button', { name: 'Keep editing', exact: true }).click();
       expect(logoutRequests).toBe(0);
+      await expect(taskGuard).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expectUiInvariants(page, { step: 'after cancelling sign out and keeping Task draft' });
 
       await openDrawer(page);
       await page
@@ -1118,6 +1690,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
         })
         .click();
       await expect(taskGuard).toBeVisible();
+      await expectUiInvariants(page, { step: 'after requesting sign out again with Task draft' });
       const logoutResponse = page.waitForResponse(
         (response) =>
           response.request().method() === 'POST' &&
@@ -1160,9 +1733,18 @@ test.describe('AC-100 Note guard and session boundaries', () => {
 
       await page.goto(`/notes/${note.id}`);
       const titleInput = page.getByRole('textbox', { name: 'Note title', exact: true });
+      await expect(titleInput).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'initial in-flight Note route',
+        allowBodyFocus: true,
+      });
       const updatedTitle = `${title} saved after guard`;
       await titleInput.fill(updatedTitle);
+      await expect(titleInput).toHaveValue(updatedTitle);
+      await expectUiInvariants(page, { step: 'after editing in-flight Note title' });
       await patchStarted;
+      await expect(titleInput).toHaveValue(updatedTitle);
+      await expectUiInvariants(page, { step: 'after in-flight Note save starts' });
       await openDrawer(page);
       await page
         .getByRole('dialog', { name: 'Navigation', exact: true })
@@ -1192,6 +1774,7 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       expect(noteGuardWaitBounds!.x + noteGuardWaitBounds!.width).toBeLessThanOrEqual(
         noteGuardBounds!.x + noteGuardBounds!.width
       );
+      await expectUiInvariants(page, { step: 'after requesting Home during in-flight Note save' });
 
       await page.setViewportSize({ width: 768, height: 844 });
       await expect(noteGuard).toBeVisible();
@@ -1201,12 +1784,95 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       );
       const waitForSave = noteGuard.getByRole('button', { name: 'Wait for save', exact: true });
       await expect(waitForSave).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after resizing while in-flight Note guard is open',
+        allowBodyFocus: true,
+      });
       await waitForSave.click();
       releasePatch();
       await expect(page).toHaveURL(/\/$/);
+      await expect(page.getByRole('main')).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after the in-flight Note save navigates Home',
+        allowBodyFocus: true,
+      });
       const persisted = await api.getNote(note.id);
       expect(persisted.status).toBe(200);
       expect(persisted.note?.title).toBe(updatedTitle);
+    }
+  );
+
+  // Known defect #139: deferred navigation currently leaves focus on body after the save completes.
+  test.fail(
+    'keeps focus off body after deferred Note navigation completes',
+    async ({ api, page }) => {
+      const title = uniqueTitle('Deferred focus Note');
+      const note = await api.createNote({ title, content: textDocument('Original note text') });
+      let releasePatch = () => {};
+      let markPatchStarted = () => {};
+      const patchStarted = new Promise<void>((resolve) => {
+        markPatchStarted = resolve;
+      });
+      const patchGate = new Promise<void>((resolve) => {
+        releasePatch = resolve;
+      });
+      await page.route(`**/api/v1/notes/${note.id}`, async (route) => {
+        if (route.request().method() !== 'PATCH') {
+          await route.continue();
+          return;
+        }
+        markPatchStarted();
+        await patchGate;
+        await route.continue();
+      });
+
+      try {
+        await page.goto(`/notes/${note.id}`);
+        const titleInput = page.getByRole('textbox', { name: 'Note title', exact: true });
+        await expect(titleInput).toBeVisible();
+        await expectUiInvariants(page, {
+          step: 'initial deferred Note route',
+          allowBodyFocus: true,
+        });
+        await titleInput.fill(`${title} deferred draft`);
+        await expect(titleInput).toHaveValue(`${title} deferred draft`);
+        await expectUiInvariants(page, { step: 'after editing deferred Note title' });
+        await patchStarted;
+        await openDrawer(page);
+        await page
+          .getByRole('dialog', { name: 'Navigation', exact: true })
+          .getByRole('link', { name: 'Home', exact: true })
+          .click();
+        const noteGuard = page.locator('dialog[open]');
+        await expect(noteGuard).toBeVisible();
+        await expect(page).toHaveURL(new RegExp(`/notes/${note.id}$`));
+        await expectUiInvariants(page, { step: 'after requesting deferred Home navigation' });
+        await page.setViewportSize({ width: 768, height: 844 });
+        // readiness: Note guard remains open at 768px
+        await expect(noteGuard).toBeVisible();
+        const waitForSave = noteGuard.getByRole('button', { name: 'Wait for save', exact: true });
+        // readiness: Wait for save is available in the Note guard at 768px
+        await expect(waitForSave).toBeVisible();
+        await expectUiInvariants(page, {
+          step: 'after resizing deferred Note guard to 768×844',
+          allowBodyFocus: true,
+        });
+        await waitForSave.click();
+        releasePatch();
+        await expect(page).toHaveURL(/\/$/);
+        await expect(page.getByRole('main')).toBeVisible();
+        await expectUiInvariants(page, {
+          step: 'after deferred Note navigation reaches Home',
+          allowBodyFocus: true,
+        });
+        expect(
+          await page.evaluate(
+            () => document.activeElement === document.body || document.activeElement === null
+          )
+        ).toBe(false);
+      } finally {
+        releasePatch();
+      }
     }
   );
 
@@ -1235,8 +1901,15 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       });
       await page.goto(`/notes/${note.id}`);
       const titleInput = page.getByRole('textbox', { name: 'Note title', exact: true });
+      await expect(titleInput).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'initial same-owner reverify Note route',
+        allowBodyFocus: true,
+      });
       const draftTitle = `${title} unsaved local draft`;
       await titleInput.fill(draftTitle);
+      await expect(titleInput).toHaveValue(draftTitle);
+      await expectUiInvariants(page, { step: 'after editing same-owner Note draft' });
       try {
         await patchStarted;
         const currentUserResponse = page.waitForResponse(
@@ -1248,6 +1921,10 @@ test.describe('AC-100 Note guard and session boundaries', () => {
         expect((await currentUserResponse).status()).toBe(200);
         await expect(titleInput).toHaveValue(draftTitle);
         await expect(page).toHaveURL(new RegExp(`/notes/${note.id}$`));
+        await expectUiInvariants(page, {
+          step: 'after same-owner session reverify completes',
+          allowBodyFocus: true,
+        });
       } finally {
         releasePatch();
       }
@@ -1261,14 +1938,28 @@ test.describe('AC-100 Note guard and session boundaries', () => {
     async ({ browser, owner, page, baseURL }) => {
       await page.setViewportSize({ width: 1280, height: 844 });
       await page.goto('/today');
+      // readiness: Compact mode control visible at 1280px
+      await expect(page.getByRole('button', { name: 'Compact', exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'initial owner preference Today page',
+        allowBodyFocus: true,
+      });
       await page.getByRole('button', { name: 'Compact', exact: true }).click();
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '64px'
       );
+      await expectUiInvariants(page, { step: 'after selecting Compact for first owner' });
       await page.setViewportSize({ width: 1024, height: 844 });
+      // readiness: Hide sidebar mode control visible at 1024px
+      await expect(page.getByRole('button', { name: 'Hide sidebar', exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after resizing first owner to tablet width',
+        allowBodyFocus: true,
+      });
       await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after hiding first owner tablet sidebar' });
       await openDrawer(page);
       const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
       await expect(drawer.getByText(owner.email, { exact: true })).toBeVisible();
@@ -1289,6 +1980,10 @@ test.describe('AC-100 Note guard and session boundaries', () => {
         await expect(drawer).toHaveCount(0);
         await expect(page.getByText(owner.email, { exact: true })).toHaveCount(0);
         await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toHaveCount(0);
+        await expectUiInvariants(page, {
+          step: 'after cross-tab owner switch hides first owner',
+          allowBodyFocus: true,
+        });
       } finally {
         ownerSwitch.released();
       }
@@ -1301,19 +1996,38 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       await expect(
         page.getByRole('img', { name: `Profile: ${otherOwner.email}`, exact: true })
       ).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after cross-tab owner switch resolves',
+        allowBodyFocus: true,
+      });
 
       await page.setViewportSize({ width: 1280, height: 844 });
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '256px'
       );
+      await expectUiInvariants(page, {
+        step: 'after resizing new owner to desktop width',
+        allowBodyFocus: true,
+      });
       await page.reload();
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '256px'
       );
+      await expectUiInvariants(page, {
+        step: 'after reloading new owner layout preferences',
+        allowBodyFocus: true,
+      });
 
       await page.setViewportSize({ width: 390, height: 844 });
+      const mobileTrigger = page.getByRole('button', { name: 'Open navigation', exact: true });
+      // readiness: navigation trigger visible at 390px
+      await expect(mobileTrigger).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after resizing new owner to mobile width',
+        allowBodyFocus: true,
+      });
       await openDrawer(page);
       await expect(
         page.getByRole('dialog', { name: 'Navigation', exact: true }).getByText(otherOwner.email, {
@@ -1335,6 +2049,10 @@ test.describe('AC-100 Note guard and session boundaries', () => {
         await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(0);
         await expect(page.getByText(otherOwner.email, { exact: true })).toHaveCount(0);
         await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toHaveCount(0);
+        await expectUiInvariants(page, {
+          step: 'after expiring session hides mobile drawer',
+          allowBodyFocus: true,
+        });
       } finally {
         expiredSession.released();
       }

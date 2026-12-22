@@ -5,6 +5,7 @@ import { expect, test } from '../support/fixtures';
 import { holdRequest } from '../support/network';
 import { nextEmail, registerUser } from '../support/users';
 import { expireSession } from '../support/session';
+import { expectUiInvariants } from '../support/ui-invariants';
 
 test(
   'registration authenticates the new account; duplicate or invalid sign-up keeps the current identity',
@@ -30,6 +31,10 @@ test(
     await page.goto('/tasks');
     await expect(page).toHaveURL(/\/tasks$/);
     await expect(page.getByRole('heading', { name: 'Active' })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'initial authenticated Tasks page',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -63,6 +68,10 @@ async function signInAs(page: Page, user: { email: string; password: string }) {
   await page.getByRole('textbox', { name: 'Password' }).fill(user.password);
   await page.getByRole('button', { name: 'Sign In' }).click();
   await expect(page).not.toHaveURL(/\/login$/);
+  await expectUiInvariants(page, {
+    step: 'after signing in on the second tab',
+    allowBodyFocus: true,
+  });
 }
 
 async function registerAs(page: Page, email: string, password: string) {
@@ -73,6 +82,10 @@ async function registerAs(page: Page, email: string, password: string) {
   await page.locator('#agreeTerms-checkbox').check();
   await page.getByRole('button', { name: 'Create Account' }).click();
   await expect(page).not.toHaveURL(/\/register$/);
+  await expectUiInvariants(page, {
+    step: 'after registering on the second tab',
+    allowBodyFocus: true,
+  });
 }
 
 test.describe('cross-tab account switch hides the previous owner', { tag: ['@AC-43.2'] }, () => {
@@ -85,6 +98,10 @@ test.describe('cross-tab account switch hides the previous owner', { tag: ['@AC-
     const other = await seedOtherOwner(baseURL, 'cross-tab-login');
     await tabA.goto('/tasks');
     await expect(tabA.getByText('A private task').first()).toBeVisible();
+    await expectUiInvariants(tabA, {
+      step: 'initial Tasks page before account switch',
+      allowBodyFocus: true,
+    });
     const tabB = await tabA.context().newPage();
 
     const hold = await holdRequest(tabA, '**/api/v1/users/me');
@@ -94,11 +111,19 @@ test.describe('cross-tab account switch hides the previous owner', { tag: ['@AC-
       // While verifying, the app keeps the old tree mounted but hidden (same contract as the faked suite).
       await expect(tabA.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'true');
       await expect(tabA.getByText('A private task').first()).toBeHidden();
+      await expectUiInvariants(tabA, {
+        step: 'after hiding the previous owner during login verification',
+        allowBodyFocus: true,
+      });
     } finally {
       hold.released();
     }
     await expect(tabA.getByText('B task').first()).toBeVisible();
     await expect(tabA.getByText('A private task')).toHaveCount(0);
+    await expectUiInvariants(tabA, {
+      step: 'after showing the new owner after login',
+      allowBodyFocus: true,
+    });
   });
 
   test('registration in another tab hides A before /users/me resolves, then shows only the new account', async ({
@@ -108,6 +133,10 @@ test.describe('cross-tab account switch hides the previous owner', { tag: ['@AC-
     await api.createTask({ title: 'A private task' });
     await tabA.goto('/tasks');
     await expect(tabA.getByText('A private task').first()).toBeVisible();
+    await expectUiInvariants(tabA, {
+      step: 'initial Tasks page before registration switch',
+      allowBodyFocus: true,
+    });
     const tabB = await tabA.context().newPage();
     const email = nextEmail('cross-tab-register');
 
@@ -118,20 +147,36 @@ test.describe('cross-tab account switch hides the previous owner', { tag: ['@AC-
       // While verifying, the app keeps the old tree mounted but hidden (same contract as the faked suite).
       await expect(tabA.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'true');
       await expect(tabA.getByText('A private task').first()).toBeHidden();
+      await expectUiInvariants(tabA, {
+        step: 'after hiding the previous owner during registration verification',
+        allowBodyFocus: true,
+      });
     } finally {
       hold.released();
     }
     await expect(tabA.getByText(email).first()).toBeVisible();
     await expect(tabA.getByText('A private task')).toHaveCount(0);
+    await expectUiInvariants(tabA, {
+      step: 'after showing the new account after registration',
+      allowBodyFocus: true,
+    });
   });
 
   test('logout in another tab hides A and shows Login', async ({ page: tabA, api }) => {
     await api.createTask({ title: 'A private task' });
     await tabA.goto('/tasks');
     await expect(tabA.getByText('A private task').first()).toBeVisible();
+    await expectUiInvariants(tabA, {
+      step: 'initial Tasks page before cross-tab logout',
+      allowBodyFocus: true,
+    });
     const tabB = await tabA.context().newPage();
     await tabB.goto('/tasks');
     await expect(tabB.getByRole('button', { name: 'Sign out' })).toBeVisible();
+    await expectUiInvariants(tabB, {
+      step: 'initial Tasks page in logout tab',
+      allowBodyFocus: true,
+    });
 
     await tabB.getByRole('button', { name: 'Sign out' }).click();
     await expect(tabA).toHaveURL(/\/login$/);
@@ -150,11 +195,19 @@ test.describe('routes after a cross-tab account switch', { tag: ['@AC-43.7'] }, 
       const other = await seedOtherOwner(baseURL, `cross-tab-${shape}`);
       await tabA.goto(shape === 'full-page' ? `/tasks/${task.id}` : `/tasks?task=${task.id}`);
       await expect(tabA.getByText('A private task').first()).toBeVisible();
+      await expectUiInvariants(tabA, {
+        step: `initial inaccessible ${shape} Task route`,
+        allowBodyFocus: true,
+      });
 
       await signInAs(await tabA.context().newPage(), other);
       await expect(tabA).toHaveURL(/\/tasks$/);
       await expect(tabA.getByText('B task').first()).toBeVisible();
       await expect(tabA.getByText('A private task')).toHaveCount(0);
+      await expectUiInvariants(tabA, {
+        step: `after switching owner on ${shape} Task route`,
+        allowBodyFocus: true,
+      });
     });
   }
 
@@ -165,11 +218,19 @@ test.describe('routes after a cross-tab account switch', { tag: ['@AC-43.7'] }, 
     await expect(
       tabA.getByRole('main').getByRole('heading', { name: 'Notes', exact: true })
     ).toBeVisible();
+    await expectUiInvariants(tabA, {
+      step: 'initial Notes route before account switch',
+      allowBodyFocus: true,
+    });
 
     const tabB = await tabA.context().newPage();
     await signInAs(tabB, other);
     await expect(tabB.getByText(other.email).first()).toBeVisible();
     await expect(tabA.getByText(other.email).first()).toBeVisible();
     await expect(tabA).toHaveURL(/\/notes$/);
+    await expectUiInvariants(tabA, {
+      step: 'after switching owner on an accessible Notes route',
+      allowBodyFocus: true,
+    });
   });
 });

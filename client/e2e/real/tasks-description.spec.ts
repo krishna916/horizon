@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { Locator, Page } from '@playwright/test';
 import { createApi, type CreatedTask, type TaskDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { pressAndExpectFocus } from '../support/keyboard';
+import { expectUiInvariants } from '../support/ui-invariants';
 
 type TaskApi = ReturnType<typeof createApi>;
 
@@ -39,6 +41,10 @@ async function openPanel(page: Page, task: CreatedTask): Promise<void> {
   await page.goto(`/tasks?task=${task.id}`);
   await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
   await expect(page.getByRole('heading', { name: task.title, exact: true })).toBeVisible();
+  await expectUiInvariants(page, {
+    step: 'after opening the Task description panel',
+    allowBodyFocus: true,
+  });
 }
 
 async function expectRichViewer(page: Page): Promise<Locator> {
@@ -51,12 +57,27 @@ async function editDescriptionWithMarkdown(page: Page, markdown: string): Promis
   await page.getByRole('button', { name: 'Edit task description', exact: true }).click();
   const editor = page.getByLabel('Task description editor', { exact: true });
   await expect(editor).toBeVisible();
-  await editor.press('Control+a');
+  // known defect #144: opening the description editor can leave focus on body.
+  await expectUiInvariants(page, {
+    step: 'after opening the Task description editor',
+    allowBodyFocus: true,
+  });
+  await pressAndExpectFocus(page, 'Control+a', editor, {
+    target: editor,
+    step: 'after Control+A in the Task description editor',
+  });
+  await expectUiInvariants(page, { step: 'after selecting Task description text' });
   await pastePlainText(editor, markdown);
+  await expectUiInvariants(page, { step: 'after replacing Task description text' });
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(
     page.getByRole('button', { name: 'Edit task description', exact: true })
   ).toBeVisible();
+  // known defect #144: saving closes the editor and can leave focus on body.
+  await expectUiInvariants(page, {
+    step: 'after saving the Task description',
+    allowBodyFocus: true,
+  });
 }
 
 const validDescription = {
@@ -238,6 +259,25 @@ async function expectAllFormats(page: Page): Promise<void> {
   await expect(content.locator('a[href^="javascript:"]')).toHaveCount(0);
 }
 
+// Known defect #144: opening the description editor can leave focus on body.
+test.fail('focuses the Task description editor after opening it', async ({ api, page }) => {
+  const title = uniqueTitle('Description editor focus');
+  const task = await api.createTask({
+    title,
+    description: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Task description' }] }],
+    },
+  });
+  await page.goto(`/tasks?task=${task.id}`);
+  await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit task description', exact: true }).click();
+  const editor = page.getByLabel('Task description editor', { exact: true });
+  await expect(editor).toBeVisible();
+  expect(await editor.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+});
+
 test(
   'creates a description in the create surface and edits it in the panel and full page',
   { tag: ['@AC-24.1'] },
@@ -251,16 +291,29 @@ test(
     await expect(
       createEditor.getByRole('heading', { name: 'Created in the form', exact: true })
     ).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after entering the initial Task description',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: 'Create', exact: true }).click();
 
     const task = await taskForTitle(api, title);
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+    // known defect #144: the route-changing Create action can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after creating a Task with a description',
+      allowBodyFocus: true,
+    });
     await page.reload();
     let viewer = await expectRichViewer(page);
     await expect(
       viewer.getByRole('heading', { name: 'Created in the form', level: 2, exact: true })
     ).toBeVisible();
     await expect(viewer.locator('strong')).toContainText('bold');
+    await expectUiInvariants(page, {
+      step: 'after reloading the created Task description',
+      allowBodyFocus: true,
+    });
 
     await editDescriptionWithMarkdown(
       page,
@@ -275,10 +328,19 @@ test(
     ).toBeVisible();
     await expect(viewer.getByRole('list')).toContainText('Panel bullet with');
     await expect(viewer.locator('em')).toContainText('italic');
+    await expectUiInvariants(page, {
+      step: 'after reloading the edited Task description',
+      allowBodyFocus: true,
+    });
 
     await page.getByRole('button', { name: 'Open full page', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
     await expectRichViewer(page);
+    // Known defect #141: focus is left on body after Open full page.
+    await expectUiInvariants(page, {
+      step: 'after opening the Task description full page',
+      allowBodyFocus: true,
+    });
     await editDescriptionWithMarkdown(
       page,
       '### Full page edit\n\nLatest copy with **bold** and [reference](https://example.com/final).'
@@ -295,14 +357,27 @@ test(
       'href',
       'https://example.com/final'
     );
+    await expectUiInvariants(page, {
+      step: 'after reloading the full-page Task description',
+      allowBodyFocus: true,
+    });
 
     await page.getByRole('button', { name: 'Back to Tasks', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+    // known defect #144: route changes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after returning to the Task description panel',
+      allowBodyFocus: true,
+    });
     await page.reload();
     viewer = await expectRichViewer(page);
     await expect(
       viewer.getByRole('heading', { name: 'Full page edit', level: 3, exact: true })
     ).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the Task description panel',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -320,21 +395,49 @@ test(
     await openPanel(page, task);
     await page.reload();
     await expectAllFormats(page);
+    await expectUiInvariants(page, {
+      step: 'after reloading the rich Task description panel',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: 'Open full page', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
+    // Known defect #141: focus is left on body after Open full page.
+    await expectUiInvariants(page, {
+      step: 'after opening the rich Task description full page',
+      allowBodyFocus: true,
+    });
     await page.reload();
     await expectAllFormats(page);
+    await expectUiInvariants(page, {
+      step: 'after reloading the rich Task description full page',
+      allowBodyFocus: true,
+    });
 
     await page.getByRole('button', { name: 'Edit task description', exact: true }).click();
+    // known defect #144: opening the description editor can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after opening the rich Task description editor',
+      allowBodyFocus: true,
+    });
     const editor = page.getByLabel('Task description editor', { exact: true });
     const finalParagraph = editor.locator('p').filter({ hasText: 'Final paragraph' });
     await finalParagraph.click();
-    await page.keyboard.press('End');
+    await expectUiInvariants(page, { step: 'after focusing the final Task description paragraph' });
+    await pressAndExpectFocus(page, 'End', editor, {
+      step: 'after End in the Task description editor',
+    });
+    await expectUiInvariants(page, { step: 'after moving to the end of the Task description' });
     await page.keyboard.type(' saved');
+    await expectUiInvariants(page, { step: 'after typing at the end of the Task description' });
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(
       page.getByRole('button', { name: 'Edit task description', exact: true })
     ).toBeVisible();
+    // known defect #144: saving closes the editor and can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after saving all Task description formats',
+      allowBodyFocus: true,
+    });
 
     const stored = await requireTask(api, task.id);
     const types = collectRichTextTypes(stored.description);
@@ -373,11 +476,24 @@ test(
     await page.reload();
     await expectAllFormats(page);
     await expect(page.getByTestId('rich-text-viewer')).toContainText('Final paragraph saved');
+    await expectUiInvariants(page, {
+      step: 'after reloading all Task description formats',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: 'Back to Tasks', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+    // known defect #144: route changes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after returning from the rich Task description full page',
+      allowBodyFocus: true,
+    });
     await page.reload();
     await expectAllFormats(page);
     await expect(page.getByTestId('rich-text-viewer')).toContainText('Final paragraph saved');
+    await expectUiInvariants(page, {
+      step: 'after reloading the rich Task description panel',
+      allowBodyFocus: true,
+    });
   }
 );
 

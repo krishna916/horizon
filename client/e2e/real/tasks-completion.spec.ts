@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { createApi, type CreatedTask, type TaskDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { registerUser } from '../support/users';
+import { expectUiInvariants } from '../support/ui-invariants';
 
 type TaskApi = ReturnType<typeof createApi>;
 
@@ -57,9 +58,18 @@ test.describe('AC-21.1 task completion and reopening', { tag: ['@AC-21.1'] }, ()
     await expect(
       page.getByRole('button', { name: taskOpenerName(task), exact: true })
     ).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the task completion row',
+      allowBodyFocus: true,
+    });
 
     await completionControl(page, 'Complete', task).click();
     await waitForCompletionTimestamp(api, task.id);
+    // known defect #144: completing the Task moves its row and can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after completing the task from its row',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     const completedSection = page.getByRole('region', { name: 'Completed' });
@@ -68,9 +78,18 @@ test.describe('AC-21.1 task completion and reopening', { tag: ['@AC-21.1'] }, ()
       completedSection.getByRole('button', { name: taskOpenerName(task), exact: true })
     ).toBeVisible();
     await expect(reopenControl).toHaveAttribute('aria-checked', 'true');
+    await expectUiInvariants(page, {
+      step: 'after reloading the completed task row',
+      allowBodyFocus: true,
+    });
 
     await reopenControl.click();
     await expect.poll(async () => (await requireTask(api, task.id)).completedAt).toBeNull();
+    // known defect #144: reopening the Task moves its row and can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after reopening the task from its row',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     const activeSection = page.getByRole('region', { name: 'Active' });
@@ -81,6 +100,10 @@ test.describe('AC-21.1 task completion and reopening', { tag: ['@AC-21.1'] }, ()
       'aria-checked',
       'false'
     );
+    await expectUiInvariants(page, {
+      step: 'after reloading the reopened task row',
+      allowBodyFocus: true,
+    });
   });
 });
 
@@ -111,10 +134,19 @@ test.describe(
         name: `Complete ${cancelledTask.key} with unfinished items?`,
       });
       await expect(cancelDialog).toContainText('2 checklist items are unfinished');
+      await expectUiInvariants(page, {
+        step: 'after opening the cancelled task completion warning',
+        allowBodyFocus: true,
+      });
       await cancelDialog.getByRole('button', { name: 'Cancel completion', exact: true }).click();
       await expect
         .poll(async () => (await requireTask(api, cancelledTask.id)).completedAt)
         .toBeNull();
+      // known defect #144: Cancel completion can leave focus on body.
+      await expectUiInvariants(page, {
+        step: 'after cancelling task completion',
+        allowBodyFocus: true,
+      });
 
       await page.reload();
       const activeSection = page.getByRole('region', { name: 'Active' });
@@ -128,16 +160,28 @@ test.describe(
         'aria-checked',
         'false'
       );
+      await expectUiInvariants(page, {
+        step: 'after reloading the cancelled task completion state',
+        allowBodyFocus: true,
+      });
 
       await completionControl(page, 'Complete', completedTask).click();
       const confirmDialog = page.getByRole('alertdialog', {
         name: `Complete ${completedTask.key} with unfinished items?`,
       });
       await expect(confirmDialog).toContainText('2 checklist items are unfinished');
+      await expectUiInvariants(page, {
+        step: 'after opening the confirmed task completion warning',
+      });
       await confirmDialog.getByRole('button', { name: 'Complete Anyway', exact: true }).click();
       await expect
         .poll(async () => (await requireTask(api, completedTask.id)).completedAt)
         .not.toBeNull();
+      // known defect #144: confirming the dialog can leave focus on body.
+      await expectUiInvariants(page, {
+        step: 'after confirming task completion',
+        allowBodyFocus: true,
+      });
 
       const completed = await requireTask(api, completedTask.id);
       expect(completed.checklist.map(({ title }) => title)).toEqual(['Step A', 'Step B']);
@@ -155,6 +199,10 @@ test.describe(
         'aria-checked',
         'true'
       );
+      await expectUiInvariants(page, {
+        step: 'after reloading the confirmed task completion state',
+        allowBodyFocus: true,
+      });
       await page.getByRole('button', { name: taskOpenerName(completedTask), exact: true }).click();
 
       const detail = page.getByTestId('task-detail-pane');
@@ -167,6 +215,11 @@ test.describe(
       await expect(
         detail.getByRole('checkbox', { name: `Reopen ${completedTask.key}`, exact: true })
       ).toBeChecked();
+      // known defect #144: opening a Task row re-renders its opener and can leave focus on body.
+      await expectUiInvariants(page, {
+        step: 'after opening the completed task detail',
+        allowBodyFocus: true,
+      });
     });
   }
 );
@@ -203,9 +256,18 @@ test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] 
         exact: true,
       })
     ).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after loading the current task completion sections',
+      allowBodyFocus: true,
+    });
 
     await page.getByRole('link', { name: 'Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes$/);
+    // known defect #144: route changes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after navigating to Notes from Tasks',
+      allowBodyFocus: true,
+    });
     await page.getByRole('link', { name: 'Tasks', exact: true }).click();
     await expect(page).toHaveURL(/\/tasks$/);
     await expect(
@@ -218,6 +280,11 @@ test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] 
         .getByRole('region', { name: 'Active' })
         .getByRole('button', { name: taskOpenerName(completedToday), exact: true })
     ).toHaveCount(0);
+    // known defect #144: route changes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after returning to Tasks from Notes',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expect(
@@ -230,6 +297,10 @@ test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] 
         .getByRole('region', { name: 'Active' })
         .getByRole('button', { name: taskOpenerName(completedToday), exact: true })
     ).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after reloading current task completion sections',
+      allowBodyFocus: true,
+    });
 
     const historyPage = await page.context().newPage();
     try {
@@ -255,6 +326,11 @@ test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] 
           exact: true,
         })
       ).toHaveCount(0);
+      await expectUiInvariants(historyPage, {
+        step: 'after loading the task completion history page',
+        allowBodyFocus: true,
+        clockControlled: true,
+      });
 
       await historySwitch.check();
       await expect(
@@ -263,6 +339,10 @@ test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] 
           exact: true,
         })
       ).toBeVisible();
+      await expectUiInvariants(historyPage, {
+        step: 'after enabling completed task history',
+        clockControlled: true,
+      });
       expect((await requireTask(api, completedBeforeToday.id)).completedAt).toBe(oldCompletedAt);
 
       await historyPage.reload();
@@ -280,6 +360,11 @@ test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] 
           exact: true,
         })
       ).toHaveCount(0);
+      await expectUiInvariants(historyPage, {
+        step: 'after reloading task completion history',
+        allowBodyFocus: true,
+        clockControlled: true,
+      });
     } finally {
       await historyPage.close();
     }

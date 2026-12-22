@@ -70,6 +70,91 @@ async function settleInitialVerification() {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+const AUTH_INITIAL_PHASES = [
+  'verified',
+  'verifying',
+  'retryable-error',
+  'unauthenticated',
+] as const;
+const AUTH_VERIFICATION_RESULTS = [
+  '200 same user',
+  '200 other user',
+  '401',
+  'network error',
+] as const;
+
+type AuthInitialPhase = (typeof AUTH_INITIAL_PHASES)[number];
+type AuthVerificationResult = (typeof AUTH_VERIFICATION_RESULTS)[number];
+
+interface AuthTransitionRow {
+  readonly initialPhase: AuthInitialPhase;
+  readonly result: AuthVerificationResult;
+  readonly expectedPhase: 'verified' | 'unauthenticated' | 'retryable-error';
+  readonly expectedUserId: number | null;
+  readonly expectedRevision: number;
+  readonly expectedEpoch: number;
+  readonly name: string;
+}
+
+function authTransitionOutcome(
+  initialPhase: AuthInitialPhase,
+  result: AuthVerificationResult
+): Pick<
+  AuthTransitionRow,
+  'expectedPhase' | 'expectedUserId' | 'expectedRevision' | 'expectedEpoch'
+> {
+  const initialRevision = initialPhase === 'unauthenticated' ? 1 : 0;
+  const hadCurrentVerifiedUser = initialPhase === 'verified' || initialPhase === 'retryable-error';
+
+  if (result === '200 same user' || result === '200 other user') {
+    const expectedUserId = result === '200 same user' ? 1 : 2;
+    return {
+      expectedPhase: 'verified',
+      expectedUserId,
+      expectedRevision: initialRevision + (hadCurrentVerifiedUser && expectedUserId !== 1 ? 1 : 0),
+      expectedEpoch:
+        initialPhase === 'retryable-error' || initialPhase === 'unauthenticated' ? 3 : 2,
+    };
+  }
+
+  return {
+    expectedPhase: result === '401' ? 'unauthenticated' : 'retryable-error',
+    expectedUserId: null,
+    expectedRevision: initialRevision + (result === '401' && hadCurrentVerifiedUser ? 1 : 0),
+    expectedEpoch: initialPhase === 'retryable-error' || initialPhase === 'unauthenticated' ? 3 : 2,
+  };
+}
+
+const AUTH_TRANSITION_ROWS: readonly AuthTransitionRow[] = AUTH_INITIAL_PHASES.flatMap(
+  (initialPhase) =>
+    AUTH_VERIFICATION_RESULTS.flatMap((result) => {
+      // With no verified user in this phase, “same” and “other” have no comparison target.
+      if (initialPhase === 'verifying' && result.startsWith('200')) return [];
+
+      const outcome = authTransitionOutcome(initialPhase, result);
+      return [
+        {
+          initialPhase,
+          result,
+          ...outcome,
+          name: `From ${initialPhase}, a second-tab marker resolves with ${result} → ${outcome.expectedPhase}, user ${outcome.expectedUserId ?? 'none'}, revision ${outcome.expectedRevision}.`,
+        },
+      ];
+    })
+);
+
+function queueAuthVerificationResult(result: AuthVerificationResult) {
+  if (result === '200 same user') {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValueOnce(user(1));
+  } else if (result === '200 other user') {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValueOnce(user(2));
+  } else if (result === '401') {
+    vi.mocked(userApi.getCurrentUser).mockRejectedValueOnce({ response: { status: 401 } });
+  } else {
+    vi.mocked(userApi.getCurrentUser).mockRejectedValueOnce(new Error('network'));
+  }
+}
+
 function focusIntoFrame(tagName: 'iframe' | 'embed' | 'object') {
   const frame = document.createElement(tagName);
   document.body.append(frame);
@@ -642,5 +727,66 @@ describe('AuthSessionProvider', () => {
     focused.restore();
 
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+  });
+
+  describe('AuthSessionProvider transition table', () => {
+    it.each(AUTH_TRANSITION_ROWS)('$name', async (row) => {
+      const initialVerification = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+      if (row.initialPhase === 'verifying') {
+        vi.mocked(userApi.getCurrentUser).mockReturnValueOnce(initialVerification.promise);
+      } else {
+        vi.mocked(userApi.getCurrentUser).mockResolvedValueOnce(user(1));
+        if (row.initialPhase === 'retryable-error') {
+          vi.mocked(userApi.getCurrentUser).mockRejectedValueOnce(new Error('setup network error'));
+        } else if (row.initialPhase === 'unauthenticated') {
+          vi.mocked(userApi.getCurrentUser).mockRejectedValueOnce({ response: { status: 401 } });
+        }
+      }
+
+      renderSession();
+
+      if (row.initialPhase === 'verifying') {
+        await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+        expect(screen.getByTestId('phase')).toHaveTextContent('verifying');
+
+        queueAuthVerificationResult(row.result);
+        act(() => changeMarker(`transition-${row.initialPhase}-${row.result}`));
+        await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+        await waitFor(() => {
+          expect(screen.getByTestId('phase')).toHaveTextContent(row.expectedPhase);
+          expect(screen.getByTestId('user')).toHaveTextContent(
+            String(row.expectedUserId ?? 'none')
+          );
+        });
+
+        await act(async () => initialVerification.resolve(user(1)));
+      } else {
+        await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+
+        if (row.initialPhase !== 'verified') {
+          act(() => changeMarker(`setup-${row.initialPhase}`));
+          await waitFor(() =>
+            expect(screen.getByTestId('phase')).toHaveTextContent(row.initialPhase)
+          );
+        }
+
+        queueAuthVerificationResult(row.result);
+        act(() => changeMarker(`transition-${row.initialPhase}-${row.result}`));
+        await waitFor(() =>
+          expect(userApi.getCurrentUser).toHaveBeenCalledTimes(
+            row.initialPhase === 'verified' ? 2 : 3
+          )
+        );
+        await waitFor(() => {
+          expect(screen.getByTestId('phase')).toHaveTextContent(row.expectedPhase);
+          expect(screen.getByTestId('user')).toHaveTextContent(
+            String(row.expectedUserId ?? 'none')
+          );
+        });
+      }
+
+      expect(screen.getByTestId('revision')).toHaveTextContent(String(row.expectedRevision));
+      expect(screen.getByTestId('epoch')).toHaveTextContent(String(row.expectedEpoch));
+    });
   });
 });

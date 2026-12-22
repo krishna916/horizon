@@ -160,7 +160,9 @@ describe('NoteFilesSection', () => {
     expect(screen.getByText(/2 MB per file/)).toBeInTheDocument();
     expect(screen.getByText(/Images.*PDF.*Office.*Text/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Attach files' })).toBeEnabled();
-    expect(screen.getByLabelText('Choose note files')).toHaveAttribute('multiple');
+    const fileInput = screen.getByLabelText('Choose note files');
+    expect(fileInput).toHaveAttribute('multiple');
+    expect(fileInput.closest('section')).toHaveClass('relative');
     expect(screen.getByText('itinerary.pdf')).toBeInTheDocument();
   });
 

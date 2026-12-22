@@ -3,6 +3,7 @@ import type { Browser, Page } from '@playwright/test';
 import { expect, test } from '../support/fixtures';
 import { holdRequest } from '../support/network';
 import { loginUser, registerUser } from '../support/users';
+import { expectUiInvariants } from '../support/ui-invariants';
 import type { Owner } from '../support/fixtures';
 
 type LoginCredentials = Pick<Owner, 'email' | 'password'>;
@@ -56,6 +57,10 @@ async function signOutFromSidebar(page: Page): Promise<void> {
   );
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page).toHaveURL(/\/login\/?$/);
+  await expectUiInvariants(page, {
+    step: 'after signing out from the Notes sidebar',
+    allowBodyFocus: true,
+  });
   expect((await logoutResponse).ok()).toBe(true);
   expect((await page.request.get('/api/v1/users/me')).status()).toBe(401);
 }
@@ -63,7 +68,12 @@ async function signOutFromSidebar(page: Page): Promise<void> {
 async function signInOnSameContext(page: Page, user: LoginCredentials): Promise<CurrentUser> {
   const sessionCookie = await loginUser(page.request, user.email, user.password);
   await page.context().addCookies([sessionCookie]);
-  return readCurrentUser(page, user.email);
+  const currentUser = await readCurrentUser(page, user.email);
+  await expectUiInvariants(page, {
+    step: 'after verifying the replacement Notes session',
+    allowBodyFocus: true,
+  });
+  return currentUser;
 }
 
 async function expectNoteVisible(page: Page, title: string, body: string): Promise<void> {
@@ -82,9 +92,17 @@ test(
     await page.goto(`/notes/${created.id}`);
     await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
     await expectNoteVisible(page, title, body);
+    await expectUiInvariants(page, {
+      step: 'after opening an owned Note directly',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expectNoteVisible(page, title, body);
+    await expectUiInvariants(page, {
+      step: 'after reloading the owned Note',
+      allowBodyFocus: true,
+    });
     const persisted = await api.getNote(created.id);
     expect(persisted.status).toBe(200);
     expect(persisted.note?.title).toBe(title);
@@ -96,15 +114,30 @@ test(
       .getByRole('list', { name: 'Notes cards' })
       .getByRole('link', { name: title });
     await expect(cardLink).toBeVisible();
+    // known defect #144: Back to Notes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after returning to the Notes cards list',
+      allowBodyFocus: true,
+    });
 
     await cardLink.click();
     await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
     await expectNoteVisible(page, title, body);
+    // known defect #144: the activated Note link unmounts after route change.
+    await expectUiInvariants(page, {
+      step: 'after opening the owned Note from its card',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
     await expect(
       page.getByRole('list', { name: 'Notes cards' }).getByRole('link', { name: title })
     ).toBeVisible();
+    // known defect #144: Back to Notes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after returning to the owned Note card list',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -117,6 +150,10 @@ test(
     const note = await api.createNote({ title, content: textDocument(body) });
     await page.goto(`/notes/${note.id}`);
     await expectNoteVisible(page, title, body);
+    await expectUiInvariants(page, {
+      step: 'after opening the private Note as its owner',
+      allowBodyFocus: true,
+    });
 
     const other = await registerOtherUser(browser, baseURL, 'notes-browsing-owner-b');
     await signOutFromSidebar(page);
@@ -133,6 +170,10 @@ test(
       await expect(page).toHaveURL(new RegExp(`/notes/${note.id}$`));
       await hold.seen;
       await expect(page.getByText('Loading note…')).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'while the other owner Note request is held',
+        allowBodyFocus: true,
+      });
       await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveCount(0);
       await expect(page.getByText(title, { exact: true })).toHaveCount(0);
       await expect(page.getByText(body, { exact: true })).toHaveCount(0);
@@ -147,6 +188,10 @@ test(
     await expect(page.getByText('This note is unavailable.', { exact: true })).toBeVisible();
     await expect(page.getByText(title, { exact: true })).toHaveCount(0);
     await expect(page.getByText(body, { exact: true })).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after the other owner Note request returns 404',
+      allowBodyFocus: true,
+    });
 
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
@@ -154,8 +199,34 @@ test(
     await expect(page.getByText('Your notes will appear here.')).toBeVisible();
     await expect(page.getByText(title, { exact: true })).toHaveCount(0);
     await expect(page.getByText(body, { exact: true })).toHaveCount(0);
+    // known defect #144: Back to Notes can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after returning to the empty Notes list',
+      allowBodyFocus: true,
+    });
   }
 );
+
+// Known defect #144: opening a Note from its card can leave focus on body after the route changes.
+test.fail('moves focus off body after opening a Note from its card', async ({ api, page }) => {
+  const title = uniqueTitle('Note link focus');
+  const body = 'The Note opened from a card.';
+  const created = await api.createNote({ title, content: textDocument(body) });
+
+  await page.goto('/notes');
+  const cardLink = page
+    .getByRole('list', { name: 'Notes cards' })
+    .getByRole('link', { name: title });
+  await expect(cardLink).toBeVisible();
+  await cardLink.click();
+  await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
+  await expectNoteVisible(page, title, body);
+  expect(
+    await page.evaluate(
+      () => document.activeElement === document.body || document.activeElement === null
+    )
+  ).toBe(false);
+});
 
 test(
   'keeps the Notes view preference per user across reload, navigation, and account switch',
@@ -169,6 +240,10 @@ test(
     const listButton = page.getByRole('button', { name: 'List', exact: true });
     await expect(cardsButton).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('list', { name: 'Notes cards' })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after opening the Cards Notes view',
+      allowBodyFocus: true,
+    });
 
     await listButton.click();
     await expect(listButton).toHaveAttribute('aria-pressed', 'true');
@@ -176,21 +251,28 @@ test(
     await expect(
       page.getByRole('list', { name: 'Notes list' }).getByRole('link', { name: title })
     ).toBeVisible();
+    await expectUiInvariants(page, { step: 'after selecting the List Notes view' });
     await page.reload();
     await expect(page.getByRole('button', { name: 'List', exact: true })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
     await expect(page.getByRole('list', { name: 'Notes list' })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the List Notes view',
+      allowBodyFocus: true,
+    });
 
     await page.getByRole('link', { name: 'Tasks', exact: true }).click();
     await expect(page).toHaveURL(/\/tasks\/?$/);
+    await expectUiInvariants(page, { step: 'after opening Tasks from Notes' });
     await page.getByRole('link', { name: 'Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
     await expect(page.getByRole('button', { name: 'List', exact: true })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
+    await expectUiInvariants(page, { step: 'after returning to the List Notes view' });
 
     const other = await registerOtherUser(browser, baseURL, 'notes-view-preference-owner-b');
     await signOutFromSidebar(page);
@@ -208,6 +290,10 @@ test(
     );
     await expect(page.getByRole('heading', { name: 'No active notes yet' })).toBeVisible();
     await expect(page.getByText(title, { exact: true })).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after opening Notes as the replacement owner',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -247,6 +333,10 @@ test(
     const listButton = page.getByRole('button', { name: 'List', exact: true });
     await expect(cardsButton).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('list', { name: 'Notes cards' })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after opening Notes with blocked localStorage',
+      allowBodyFocus: true,
+    });
 
     await listButton.click();
     await expect(listButton).toHaveAttribute('aria-pressed', 'true');
@@ -255,6 +345,7 @@ test(
     await expect(
       page.getByRole('list', { name: 'Notes list' }).getByRole('link', { name: title })
     ).toBeVisible();
+    await expectUiInvariants(page, { step: 'after selecting List with blocked localStorage' });
     expect(pageErrors).toEqual([]);
   }
 );

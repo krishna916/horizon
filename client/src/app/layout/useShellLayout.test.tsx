@@ -498,3 +498,238 @@ describe('useShellLayout drawer state and mode restrictions', () => {
     expect(result.current.mode).toBe('expanded');
   });
 });
+
+const PHASE_SEQUENCES = [
+  'verified→verifying→verified',
+  'verified→unauthenticated→verified',
+  'verified→retryable-error→verified',
+] as const;
+const OWNER_CHANGES = ['none', 'ownerRevision bump with different userId'] as const;
+const STORAGE_BEHAVIOURS = ['normal', 'getItem throws', 'setItem throws', 'both throw'] as const;
+const SECOND_TAB_TIMINGS = ['none', 'before local setMode', 'after local setMode'] as const;
+
+type ShellTransitionRow = {
+  readonly phaseSequence: (typeof PHASE_SEQUENCES)[number];
+  readonly ownerChange: (typeof OWNER_CHANGES)[number];
+  readonly storage: (typeof STORAGE_BEHAVIOURS)[number];
+  readonly secondTab: (typeof SECOND_TAB_TIMINGS)[number];
+  readonly expectedDesktop: 'expanded' | 'compact' | 'hidden';
+  readonly name: string;
+};
+
+function expectedDesktopMode(
+  phaseSequence: ShellTransitionRow['phaseSequence'],
+  ownerChange: ShellTransitionRow['ownerChange'],
+  storage: ShellTransitionRow['storage'],
+  secondTab: ShellTransitionRow['secondTab']
+): ShellTransitionRow['expectedDesktop'] {
+  if (secondTab !== 'none') return 'hidden';
+  if (ownerChange === 'ownerRevision bump with different userId') {
+    return storage === 'getItem throws' || storage === 'both throw' ? 'expanded' : 'compact';
+  }
+  if (phaseSequence === 'verified→unauthenticated→verified') {
+    return storage === 'normal' ? 'hidden' : 'expanded';
+  }
+  return 'hidden';
+}
+
+const SHELL_TRANSITION_ROWS: readonly ShellTransitionRow[] = PHASE_SEQUENCES.flatMap(
+  (phaseSequence) =>
+    OWNER_CHANGES.flatMap((ownerChange) =>
+      STORAGE_BEHAVIOURS.flatMap((storage) =>
+        SECOND_TAB_TIMINGS.flatMap((secondTab) => {
+          const expectedDesktop = expectedDesktopMode(
+            phaseSequence,
+            ownerChange,
+            storage,
+            secondTab
+          );
+          return [
+            {
+              phaseSequence,
+              ownerChange,
+              storage,
+              secondTab,
+              expectedDesktop,
+              name: `After ${phaseSequence}, with ${ownerChange}, ${storage}, and second-tab write ${secondTab}, desktop mode is ${expectedDesktop}.`,
+            },
+          ];
+        })
+      )
+    )
+);
+
+describe('useShellLayout transition table', () => {
+  // @covers AC-100.6
+  it.each(SHELL_TRANSITION_ROWS)('$name', (row) => {
+    localStorage.setItem(
+      'horizon:shell:layout:1',
+      JSON.stringify({ desktop: 'expanded', tablet: 'compact' })
+    );
+    localStorage.setItem(
+      'horizon:shell:layout:2',
+      JSON.stringify({ desktop: 'compact', tablet: 'hidden' })
+    );
+
+    const getItem =
+      row.storage === 'getItem throws' || row.storage === 'both throw'
+        ? vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+            throw new DOMException('Blocked', 'SecurityError');
+          })
+        : null;
+    const setItem =
+      row.storage === 'setItem throws' || row.storage === 'both throw'
+        ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new DOMException('Blocked', 'SecurityError');
+          })
+        : null;
+
+    setVerifiedOwner(1, 0, 1);
+    const { result, rerender } = renderHook(() => useShellLayout());
+    if (row.secondTab === 'none') {
+      act(() => result.current.setMode('hidden'));
+      expect(result.current.mode).toBe('hidden');
+    }
+
+    if (row.ownerChange === 'ownerRevision bump with different userId') {
+      act(() => media.setWidth(390));
+      act(() => result.current.openDrawer());
+      expect(result.current.drawerOpen).toBe(true);
+    }
+
+    act(() => {
+      if (row.phaseSequence === 'verified→verifying→verified') {
+        authState.phase = 'verifying';
+        authState.verifiedUserId = null;
+        authState.ownerRevision = 0;
+        authState.epoch = 2;
+      } else if (row.phaseSequence === 'verified→unauthenticated→verified') {
+        authState.phase = 'unauthenticated';
+        authState.verifiedUserId = null;
+        authState.ownerRevision = 1;
+        authState.epoch = 2;
+      } else {
+        authState.phase = 'retryable-error';
+        authState.verifiedUserId = null;
+        authState.ownerRevision = 0;
+        authState.epoch = 2;
+      }
+      rerender();
+    });
+
+    const finalUserId = row.ownerChange === 'none' ? 1 : 2;
+    const finalOwnerRevision =
+      row.phaseSequence === 'verified→unauthenticated→verified' ||
+      row.ownerChange === 'ownerRevision bump with different userId'
+        ? 1
+        : 0;
+    act(() => {
+      setVerifiedOwner(finalUserId, finalOwnerRevision, 3);
+      rerender();
+    });
+
+    if (row.ownerChange === 'ownerRevision bump with different userId') {
+      expect(result.current.drawerOpen).toBe(false);
+      act(() => media.setWidth(1440));
+    }
+
+    if (row.secondTab === 'before local setMode') {
+      const userId = row.ownerChange === 'none' ? 1 : 2;
+      const storageKey = `horizon:shell:layout:${userId}`;
+      const otherTabValue = JSON.stringify({ desktop: 'expanded', tablet: 'hidden' });
+      const inMemoryBeforeLocalSetMode = { ...result.current.preferences };
+      setItem?.mockRestore();
+      localStorage.setItem(storageKey, otherTabValue);
+      if (row.storage === 'setItem throws' || row.storage === 'both throw') {
+        vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+          throw new DOMException('Blocked', 'SecurityError');
+        });
+      }
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: storageKey,
+            newValue: otherTabValue,
+          })
+        );
+      });
+      act(() => result.current.setMode('hidden'));
+      const readsBlocked = row.storage === 'getItem throws' || row.storage === 'both throw';
+      const expectedMemoryPreferences = {
+        desktop: 'hidden' as const,
+        tablet: readsBlocked ? inMemoryBeforeLocalSetMode.tablet : 'hidden',
+      };
+      expect(result.current.preferences).toEqual(expectedMemoryPreferences);
+      getItem?.mockRestore();
+      expect(JSON.parse(localStorage.getItem(storageKey) ?? '{}')).toEqual(
+        row.storage === 'setItem throws' || row.storage === 'both throw'
+          ? { desktop: 'expanded', tablet: 'hidden' }
+          : expectedMemoryPreferences
+      );
+      return;
+    }
+
+    if (row.secondTab === 'after local setMode') {
+      const userId = row.ownerChange === 'none' ? 1 : 2;
+      const storageKey = `horizon:shell:layout:${userId}`;
+      act(() => result.current.setMode('hidden'));
+      const inMemoryAfterLocalChoice = { ...result.current.preferences };
+      expect(result.current.mode).toBe('hidden');
+
+      const otherTabValue = JSON.stringify({ desktop: 'expanded', tablet: 'hidden' });
+      setItem?.mockRestore();
+      localStorage.setItem(storageKey, otherTabValue);
+      if (row.storage === 'setItem throws' || row.storage === 'both throw') {
+        vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+          throw new DOMException('Blocked', 'SecurityError');
+        });
+      }
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: storageKey,
+            newValue: otherTabValue,
+          })
+        );
+      });
+
+      expect(result.current.preferences).toEqual(inMemoryAfterLocalChoice);
+      expect(result.current.mode).toBe('hidden');
+      if (row.storage === 'normal' || row.storage === 'setItem throws') {
+        act(() => result.current.setMode('compact'));
+        expect(result.current.preferences).toEqual({ desktop: 'compact', tablet: 'hidden' });
+        expect(result.current.mode).toBe('compact');
+        expect(JSON.parse(localStorage.getItem(storageKey) ?? '{}')).toEqual(
+          row.storage === 'setItem throws'
+            ? { desktop: 'expanded', tablet: 'hidden' }
+            : { desktop: 'compact', tablet: 'hidden' }
+        );
+      } else {
+        getItem?.mockRestore();
+        expect(JSON.parse(localStorage.getItem(storageKey) ?? '{}')).toEqual({
+          desktop: 'expanded',
+          tablet: 'hidden',
+        });
+      }
+      return;
+    }
+
+    expect(result.current.preferences.desktop).toBe(row.expectedDesktop);
+    expect(result.current.mode).toBe(row.expectedDesktop);
+
+    if (
+      setItem &&
+      row.ownerChange === 'none' &&
+      row.phaseSequence !== 'verified→unauthenticated→verified'
+    ) {
+      setItem.mockRestore();
+      getItem?.mockRestore();
+      act(() => result.current.setMode('compact'));
+      expect(result.current.preferences).toEqual({ desktop: 'compact', tablet: 'compact' });
+      expect(JSON.parse(localStorage.getItem('horizon:shell:layout:1') ?? '{}')).toEqual({
+        desktop: 'compact',
+        tablet: 'compact',
+      });
+    }
+  });
+});

@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { createApi, type CreatedTask, type TaskDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { expectUiInvariants } from '../support/ui-invariants';
 import { createOtherOwnerContext, onlyTag, uniqueTagName } from '../support/tag-test-helpers';
 import { openTaskCreateForm } from '../support/task-create';
 import { requireTask, taskRow, uniqueTitle } from '../support/task-visibility';
@@ -9,7 +10,12 @@ type TaskApi = ReturnType<typeof createApi>;
 
 async function openCreateTaskForm(page: Page, title: string) {
   const createForm = await openTaskCreateForm(page);
+  await expectUiInvariants(page, {
+    step: 'after opening the Task form for tag entry',
+    allowBodyFocus: true,
+  });
   await createForm.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
+  await expectUiInvariants(page, { step: 'after entering the tagged Task title' });
   return createForm;
 }
 
@@ -21,6 +27,11 @@ async function submitCreateTaskForm(
 ): Promise<TaskDetail> {
   await createForm.getByRole('button', { name: 'Create', exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\?task=\d+$/);
+  // known defect #144: the route-changing Create action can leave focus on body.
+  await expectUiInvariants(page, {
+    step: 'after creating a Task with tags',
+    allowBodyFocus: true,
+  });
   const taskId = new URL(page.url()).searchParams.get('task');
   if (!taskId) throw new Error('The create form did not navigate to the created task');
 
@@ -29,6 +40,11 @@ async function submitCreateTaskForm(
   await expect(
     page.getByTestId('task-detail-pane').getByRole('heading', { name: title, exact: true })
   ).toBeVisible();
+  // known defect #144: the Create action's route change can leave focus on body.
+  await expectUiInvariants(page, {
+    step: 'after opening the created tagged Task detail',
+    allowBodyFocus: true,
+  });
   return created;
 }
 
@@ -47,7 +63,9 @@ async function createTaskThroughUi(
       exact: true,
     });
     await expect(createOption).toBeVisible();
+    await expectUiInvariants(page, { step: `after finding the tag suggestion ${name}` });
     await createOption.click();
+    await expectUiInvariants(page, { step: `after selecting the new tag ${name}` });
   }
   return submitCreateTaskForm(page, api, createForm, title);
 }
@@ -56,11 +74,20 @@ async function openTaskDetail(page: Page, task: CreatedTask): Promise<void> {
   await page.goto('/tasks');
   const opener = taskRow(page, 'Active', task);
   await expect(opener).toBeVisible();
+  await expectUiInvariants(page, {
+    step: 'after loading the Task row for tag editing',
+    allowBodyFocus: true,
+  });
   await opener.click();
   await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
   await expect(
     page.getByTestId('task-detail-pane').getByRole('heading', { name: task.title, exact: true })
   ).toBeVisible();
+  // known defect #144: opening a Task row re-renders its opener and can leave focus on body.
+  await expectUiInvariants(page, {
+    step: 'after opening the Task for tag editing',
+    allowBodyFocus: true,
+  });
 }
 
 function detailPane(page: Page) {
@@ -71,6 +98,11 @@ function detailPane(page: Page) {
 async function saveTags(detail: Locator): Promise<void> {
   await detail.getByRole('button', { name: 'Save tags' }).click();
   await expect(detail.getByRole('button', { name: 'Edit tags' })).toBeVisible();
+  // known defect #144: saving tags closes the editor and can leave focus on body.
+  await expectUiInvariants(detail.page(), {
+    step: 'after saving Task tag changes',
+    allowBodyFocus: true,
+  });
 }
 
 async function addTagThroughDetail(
@@ -83,12 +115,23 @@ async function addTagThroughDetail(
   await openTaskDetail(page, task);
   const detail = page.getByTestId('task-detail-pane');
   await detail.getByRole('button', { name: 'Edit tags' }).click();
+  // known defect #144: opening the Task tag editor can leave focus on body.
+  await expectUiInvariants(page, {
+    step: 'after opening the Task tag editor',
+    allowBodyFocus: true,
+  });
 
   const tagInput = detail.getByRole('combobox', { name: 'Add tags' });
   await tagInput.fill(inputValue);
   const option = detail.getByRole('option', { name: optionName, exact: true });
   await expect(option).toBeVisible();
+  await expectUiInvariants(page, { step: 'after finding the Task tag option' });
   await option.click();
+  // known defect #144: selecting an Edit tags suggestion can leave focus on body.
+  await expectUiInvariants(page, {
+    step: 'after selecting the Task tag option',
+    allowBodyFocus: true,
+  });
   await saveTags(detail);
   await expect(detail.getByText(displayName, { exact: true })).toBeVisible();
 }
@@ -107,6 +150,10 @@ test(
     const tag = onlyTag(firstAfterReload);
     expect(tag.name).toBe(name);
     await expect(detailPane(page).getByText(name, { exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the first tagged Task',
+      allowBodyFocus: true,
+    });
 
     const lowercaseName = name.toLowerCase();
     await addTagThroughDetail(page, secondTask, lowercaseName, name, name);
@@ -117,6 +164,10 @@ test(
     expect(onlyTag(firstFinal)).toEqual(tag);
     expect(secondFinal.tags).toEqual([tag]);
     await expect(detailPane(page).getByText(name, { exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the reused Task tag',
+      allowBodyFocus: true,
+    });
     expect(await api.suggestTags(name)).toEqual([tag]);
   }
 );
@@ -136,12 +187,20 @@ test(
     const createdAfterReload = await requireTask(api, created.id);
     const tag = onlyTag(createdAfterReload);
     await expect(detailPane(page).getByText(name, { exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the Task created with a tag',
+      allowBodyFocus: true,
+    });
     expect(await api.suggestTags(prefix)).toEqual([tag]);
 
     await addTagThroughDetail(page, otherTask, prefix, name, name);
     await page.reload();
     expect(onlyTag(await requireTask(api, otherTask.id))).toEqual(tag);
     await expect(detailPane(page).getByText(name, { exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the reused Task tag suggestion',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -161,18 +220,36 @@ test(
     await openTaskDetail(page, firstTask);
     const detail = detailPane(page);
     await detail.getByRole('button', { name: 'Edit tags' }).click();
+    // known defect #144: reopening the Task tag editor can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after reopening the Task tag editor',
+      allowBodyFocus: true,
+    });
     await detail.getByRole('button', { name: `Remove tag ${name}`, exact: true }).click();
+    // known defect #144: removing a tag chip can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after removing the last Task tag',
+      allowBodyFocus: true,
+    });
     await saveTags(detail);
 
     await page.reload();
     await expect(detail.getByText('No tags yet', { exact: true })).toBeVisible();
     expect((await requireTask(api, firstTask.id)).tags).toEqual([]);
     expect(await api.suggestTags(prefix)).toEqual([originalTag]);
+    await expectUiInvariants(page, {
+      step: 'after reloading the Task with no tags',
+      allowBodyFocus: true,
+    });
 
     await addTagThroughDetail(page, secondTask, prefix, name, name);
     await page.reload();
     expect(onlyTag(await requireTask(api, secondTask.id))).toEqual(originalTag);
     await expect(detailPane(page).getByText(name, { exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the reused removed Task tag',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -194,11 +271,25 @@ test(
       await expect(detailPane(page).getByText(name, { exact: true })).toBeVisible();
       await expect(taskRow(page, 'Active', created).getByText(name, { exact: true })).toBeVisible();
     }
+    await expectUiInvariants(page, {
+      step: 'after reloading the initial Task tags',
+      allowBodyFocus: true,
+    });
 
     await detailPane(page).getByRole('button', { name: 'Edit tags' }).click();
+    // known defect #144: opening the replacement Task tag editor can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after opening the Task tag editor for replacement',
+      allowBodyFocus: true,
+    });
     await detailPane(page)
       .getByRole('button', { name: `Remove tag ${removedName}`, exact: true })
       .click();
+    // known defect #144: removing a tag chip can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after removing a Task tag before replacement',
+      allowBodyFocus: true,
+    });
     const tagInput = detailPane(page).getByRole('combobox', { name: 'Add tags' });
     await tagInput.fill(addedName);
     const createOption = detailPane(page).getByRole('option', {
@@ -206,7 +297,13 @@ test(
       exact: true,
     });
     await expect(createOption).toBeVisible();
+    await expectUiInvariants(page, { step: 'after finding the replacement Task tag' });
     await createOption.click();
+    // known defect #144: selecting an Edit tags suggestion can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after selecting the replacement Task tag',
+      allowBodyFocus: true,
+    });
     await saveTags(detailPane(page));
 
     await page.reload();
@@ -222,6 +319,10 @@ test(
       await expect(detailPane(page).getByText(name, { exact: true })).toBeVisible();
       await expect(updatedRow.getByText(name, { exact: true })).toBeVisible();
     }
+    await expectUiInvariants(page, {
+      step: 'after reloading the updated Task tag set',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -253,7 +354,13 @@ test(
         exact: true,
       });
       await expect(createOption).toBeVisible();
+      await expectUiInvariants(otherPage, {
+        step: 'after finding the other owner tag option',
+      });
       await createOption.click();
+      await expectUiInvariants(otherPage, {
+        step: 'after selecting the other owner tag option',
+      });
       const otherTask = await submitCreateTaskForm(otherPage, otherApi, createForm, otherTaskTitle);
       const otherTag = onlyTag(otherTask);
       expect(otherTag.id).not.toBe(ownerTag.id);
@@ -261,6 +368,10 @@ test(
       await otherPage.reload();
       expect(onlyTag(await requireTask(otherApi, otherTask.id))).toEqual(otherTag);
       await expect(detailPane(otherPage).getByText(name, { exact: true })).toBeVisible();
+      await expectUiInvariants(otherPage, {
+        step: 'after reloading the other owner Task tag',
+        allowBodyFocus: true,
+      });
       expect(await otherApi.suggestTags(name)).toEqual([otherTag]);
 
       const otherTasksBeforeAttack = await otherApi.listTasks();
@@ -287,6 +398,10 @@ test(
       expect(await otherApi.suggestTags(name)).toEqual([otherTag]);
       await otherPage.reload();
       await expect(detailPane(otherPage).getByText(name, { exact: true })).toBeVisible();
+      await expectUiInvariants(otherPage, {
+        step: 'after reloading the other owner Task after rejected tag updates',
+        allowBodyFocus: true,
+      });
     } finally {
       await otherContext.close();
     }

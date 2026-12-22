@@ -8,6 +8,7 @@ import {
 } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { registerUser } from '../support/users';
+import { expectUiInvariants } from '../support/ui-invariants';
 
 type TaskApi = ReturnType<typeof createApi>;
 
@@ -35,9 +36,18 @@ async function openTask(
     .getByRole('region', { name: section })
     .getByRole('button', { name: taskOpenerName(task), exact: true });
   await expect(opener).toBeVisible();
+  await expectUiInvariants(page, {
+    step: `after loading ${section} checklist tasks`,
+    allowBodyFocus: true,
+  });
   await opener.click();
   await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
   await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+  // known defect #144: opening a Task row re-renders its opener and can leave focus on body.
+  await expectUiInvariants(page, {
+    step: 'after opening Task checklist detail',
+    allowBodyFocus: true,
+  });
 }
 
 async function requireTask(api: TaskApi, id: number): Promise<TaskDetail> {
@@ -81,14 +91,32 @@ test(
 
     const addItem = page.getByRole('textbox', { name: 'Add checklist item' });
     await addItem.fill(firstTitle);
+    await expectUiInvariants(page, { step: 'after entering the first checklist title' });
+    // g4-exempt: known defect #144 drops focus to body after adding a checklist item.
     await addItem.press('Enter');
     await expect(checklistRows(page).getByText(firstTitle)).toBeVisible();
+    // known defect #144: adding a checklist item can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after adding the first checklist item',
+      allowBodyFocus: true,
+    });
     await addItem.fill(secondTitle);
+    await expectUiInvariants(page, { step: 'after entering the second checklist title' });
+    // g4-exempt: known defect #144 drops focus to body after adding a checklist item.
     await addItem.press('Enter');
     await expectChecklistTitles(page, [firstTitle, secondTitle]);
+    // known defect #144: adding a checklist item can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after adding the second checklist item',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expectChecklistTitles(page, [firstTitle, secondTitle]);
+    await expectUiInvariants(page, {
+      step: 'after reloading ordered checklist items',
+      allowBodyFocus: true,
+    });
     const persisted = await requireTask(api, task.id);
     expect(persisted.checklist.map(({ title }) => title)).toEqual([firstTitle, secondTitle]);
     expect(persisted.checklist.map(({ position }) => position)).toEqual([0, 1]);
@@ -118,16 +146,28 @@ test(
     await openTask(page, taskA);
 
     await page.getByRole('button', { name: `Edit checklist item ${firstTitle}` }).click();
+    await expectUiInvariants(page, { step: 'after opening the checklist item title editor' });
     await page.getByRole('textbox', { name: 'Checklist item title' }).fill(renamedTitle);
+    await expectUiInvariants(page, { step: 'after entering a renamed checklist item title' });
     await page.getByRole('button', { name: 'Save checklist item title' }).click();
     await expect(
       page.getByRole('button', { name: `Edit checklist item ${renamedTitle}` })
     ).toBeVisible();
+    // known defect #144: saving the checklist item title can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after saving the renamed checklist item title',
+      allowBodyFocus: true,
+    });
 
     const undoButton = page.getByRole('button', { name: `Undo removing ${secondTitle}` });
     await page.getByRole('button', { name: `Remove checklist item ${secondTitle}` }).click();
     await expect(checklistRows(page).getByText(secondTitle)).toHaveCount(0);
     await expect(undoButton).toBeVisible();
+    // known defect #144: removing a checklist row can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after removing the checklist item',
+      allowBodyFocus: true,
+    });
     await expect
       .poll(async () => (await requireTask(api, taskA.id)).checklist.map(({ title }) => title), {
         timeout: 5_000,
@@ -138,14 +178,37 @@ test(
 
     await page.reload();
     await expectChecklistTitles(page, [renamedTitle, thirdTitle]);
+    await expectUiInvariants(page, {
+      step: 'after reloading the remaining checklist items',
+      allowBodyFocus: true,
+    });
 
     await page.getByRole('button', { name: 'Reorder checklist' }).click();
+    // known defect #144: the Reorder checklist button is replaced by reorder mode.
+    await expectUiInvariants(page, {
+      step: 'after entering checklist reorder mode',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: `Move ${thirdTitle} up` }).click();
+    // known defect #144: the moved item's Move up control re-renders at its new position.
+    await expectUiInvariants(page, {
+      step: 'after moving the checklist item up',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: 'Save checklist order' }).click();
     await expectChecklistTitles(page, [thirdTitle, renamedTitle]);
+    // known defect #144: Save checklist order leaves reorder mode and its button unmounts.
+    await expectUiInvariants(page, {
+      step: 'after saving the checklist order',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expectChecklistTitles(page, [thirdTitle, renamedTitle]);
+    await expectUiInvariants(page, {
+      step: 'after reloading the reordered checklist items',
+      allowBodyFocus: true,
+    });
     const afterA = await requireTask(api, taskA.id);
     expect(afterA.checklist.map(({ title }) => title)).toEqual([thirdTitle, renamedTitle]);
     expect(afterA.checklist.map(({ position }) => position)).toEqual([0, 1]);
@@ -176,6 +239,11 @@ test(
       .poll(async () => (await requireChecklistItem(api, task.id, itemId)).completedAt)
       .not.toBeNull();
     await expect.poll(async () => (await requireTask(api, task.id)).completedAt).toBeNull();
+    // known defect #144: completing a checklist item can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after completing the checklist item',
+      allowBodyFocus: true,
+    });
     const completedAt = (await requireChecklistItem(api, task.id, itemId)).completedAt;
     if (!completedAt) throw new Error('The checklist completion timestamp was not returned');
 
@@ -184,6 +252,10 @@ test(
       page.getByRole('checkbox', { name: `Reopen checklist item ${itemTitle}` })
     ).toBeChecked();
     expect((await requireTask(api, task.id)).completedAt).toBeNull();
+    await expectUiInvariants(page, {
+      step: 'after reloading the completed checklist item',
+      allowBodyFocus: true,
+    });
 
     await page.getByRole('checkbox', { name: `Reopen checklist item ${itemTitle}` }).click();
     await expect(
@@ -193,11 +265,20 @@ test(
       .poll(async () => (await requireChecklistItem(api, task.id, itemId)).completedAt)
       .toBeNull();
     await expect.poll(async () => (await requireTask(api, task.id)).completedAt).toBeNull();
+    // known defect #144: reopening a checklist item can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after reopening the checklist item',
+      allowBodyFocus: true,
+    });
     await page.reload();
     await expect(
       page.getByRole('checkbox', { name: `Complete checklist item ${itemTitle}` })
     ).not.toBeChecked();
     expect((await requireTask(api, task.id)).completedAt).toBeNull();
+    await expectUiInvariants(page, {
+      step: 'after reloading the reopened checklist item',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -223,16 +304,26 @@ test(
 
     const itemDateButton = page.getByRole('button', { name: `Set due date for ${itemTitle}` });
     await itemDateButton.click();
+    await expectUiInvariants(page, { step: 'after opening the checklist due-date picker' });
     await page.getByRole('textbox', { name: `Due date for ${itemTitle}` }).fill(itemDueDate);
     await expect(itemDateButton).toContainText(itemDueDate);
     await expect
       .poll(async () => (await requireChecklistItem(api, task.id, itemId)).dueDate)
       .toBe(itemDueDate);
     expect((await requireTask(api, task.id)).dueDate).toBe(parentDueDateBefore);
+    // known defect #144: setting a checklist due date can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after setting the checklist item due date',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expect(itemDateButton).toContainText(itemDueDate);
     expect((await requireTask(api, task.id)).checklist[0]?.dueDate).toBe(itemDueDate);
+    await expectUiInvariants(page, {
+      step: 'after reloading the checklist item due date',
+      allowBodyFocus: true,
+    });
 
     await api.updateTask(task.id, { dueDate: parentDueDateAfter });
     await page.reload();
@@ -240,17 +331,31 @@ test(
     expect(afterParentChange.dueDate).toBe(parentDueDateAfter);
     expect(afterParentChange.checklist[0]?.dueDate).toBe(itemDueDate);
     await expect(itemDateButton).toContainText(itemDueDate);
+    await expectUiInvariants(page, {
+      step: 'after reloading the checklist item after the parent due-date change',
+      allowBodyFocus: true,
+    });
 
     await itemDateButton.click();
+    await expectUiInvariants(page, { step: 'after reopening the checklist due-date picker' });
     await page.getByRole('button', { name: `Clear due date for ${itemTitle}` }).click();
     await expect
       .poll(async () => (await requireChecklistItem(api, task.id, itemId)).dueDate)
       .toBeNull();
+    // known defect #144: clearing a checklist due date can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after clearing the checklist item due date',
+      allowBodyFocus: true,
+    });
     await page.reload();
     await expect(itemDateButton).toContainText('Add date');
     const afterClear = await requireTask(api, task.id);
     expect(afterClear.dueDate).toBe(parentDueDateAfter);
     expect(afterClear.checklist[0]?.dueDate).toBeNull();
+    await expectUiInvariants(page, {
+      step: 'after reloading the cleared checklist item due date',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -288,11 +393,17 @@ test(
     const warning = page.getByRole('alertdialog');
     await expect(warning).toContainText(`Complete ${task.key} with unfinished items?`);
     await expect(warning).toContainText('1 checklist item is unfinished.');
+    await expectUiInvariants(page, { step: 'after opening the parent completion warning' });
     await warning.getByRole('button', { name: 'Complete Anyway', exact: true }).click();
     await expect(
       detail.getByRole('checkbox', { name: `Reopen ${task.key}`, exact: true })
     ).toBeChecked();
     await expect.poll(async () => (await requireTask(api, task.id)).completedAt).not.toBeNull();
+    // known defect #144: confirming the dialog can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after confirming parent completion',
+      allowBodyFocus: true,
+    });
 
     const afterParentComplete = await requireTask(api, task.id);
     expect(afterParentComplete.checklist[0]?.completedAt).toBe(recordedCompletedAt);
@@ -307,12 +418,21 @@ test(
     await expect(
       detail.getByRole('checkbox', { name: `Complete checklist item ${openTitle}`, exact: true })
     ).not.toBeChecked();
+    await expectUiInvariants(page, {
+      step: 'after reloading the completed parent task',
+      allowBodyFocus: true,
+    });
 
     await detail.getByRole('checkbox', { name: `Reopen ${task.key}`, exact: true }).click();
     await expect(
       detail.getByRole('checkbox', { name: `Complete ${task.key}`, exact: true })
     ).not.toBeChecked();
     await expect.poll(async () => (await requireTask(api, task.id)).completedAt).toBeNull();
+    // known defect #144: reopening the Task moves its row and can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after reopening the parent task',
+      allowBodyFocus: true,
+    });
     const afterParentReopen = await requireTask(api, task.id);
     expect(afterParentReopen.checklist).toEqual(afterParentComplete.checklist);
     expect(afterParentReopen.checklist[0]?.completedAt).toBe(recordedCompletedAt);
@@ -328,6 +448,10 @@ test(
     await expect(
       detail.getByRole('checkbox', { name: `Complete checklist item ${openTitle}`, exact: true })
     ).not.toBeChecked();
+    await expectUiInvariants(page, {
+      step: 'after reloading the reopened parent task',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -368,11 +492,20 @@ test(
     await expect
       .poll(async () => (await requireChecklistItem(api, task.id, openItemId)).completedAt)
       .not.toBeNull();
+    // known defect #144: completing an archived checklist item can leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after completing an archived checklist item',
+      allowBodyFocus: true,
+    });
     await page.reload();
     await expectChecklistTitles(page, [completedTitle, openTitle]);
     await expect(
       page.getByRole('checkbox', { name: `Reopen checklist item ${openTitle}`, exact: true })
     ).toBeChecked();
+    await expectUiInvariants(page, {
+      step: 'after reloading the archived checklist item',
+      allowBodyFocus: true,
+    });
 
     const beforeRestore = await requireTask(api, task.id);
     expect(beforeRestore.checklist[0]?.completedAt).toBe(beforeArchive.checklist[0]?.completedAt);

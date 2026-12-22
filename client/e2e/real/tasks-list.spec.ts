@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import type { CreatedTask } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { expectUiInvariants } from '../support/ui-invariants';
 
 function uniqueTitle(label: string): string {
   return `${label} ${randomUUID()}`;
@@ -19,6 +20,22 @@ function taskRow(page: Page, task: CreatedTask) {
   });
 }
 
+// Known defect #144: opening a Task row re-renders its opener and leaves focus on body.
+test.fail(
+  'moves focus off body after opening a Task from its row at split width',
+  async ({ api, page }) => {
+    const title = uniqueTitle('Task row opener focus');
+    const task = await api.createTask({ title });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/tasks');
+    await taskRow(page, task).click();
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+    // readiness: Task detail content visible in split mode at 1280px
+    await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+  }
+);
+
 test.describe('AC-17.1 authenticated task list', { tag: ['@AC-17.1'] }, () => {
   test('shows API tasks and retains them after reload', async ({ api, page }) => {
     const first = await api.createTask({ title: uniqueTitle('First list task') });
@@ -27,10 +44,18 @@ test.describe('AC-17.1 authenticated task list', { tag: ['@AC-17.1'] }, () => {
     await page.goto('/tasks');
     await expect(taskRow(page, first)).toBeVisible();
     await expect(taskRow(page, second)).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the authenticated Task list',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expect(taskRow(page, first)).toBeVisible();
     await expect(taskRow(page, second)).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading the authenticated Task list',
+      allowBodyFocus: true,
+    });
   });
 });
 
@@ -66,6 +91,10 @@ test.describe('AC-17.2 persisted task lifecycle sections', { tag: ['@AC-17.2'] }
     ).toBeVisible();
     await expect(page.getByText(archived.title, { exact: true })).toHaveCount(0);
     await expect(page.getByText(deleted.title, { exact: true })).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after loading Task lifecycle sections',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expect(page.getByRole('switch', { name: 'Completed history' })).not.toBeChecked();
@@ -86,6 +115,10 @@ test.describe('AC-17.2 persisted task lifecycle sections', { tag: ['@AC-17.2'] }
     ).toBeVisible();
     await expect(page.getByText(archived.title, { exact: true })).toHaveCount(0);
     await expect(page.getByText(deleted.title, { exact: true })).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after reloading Task lifecycle sections',
+      allowBodyFocus: true,
+    });
   });
 });
 
@@ -97,5 +130,9 @@ test.describe('AC-17.4 new-user empty task list', { tag: ['@AC-17.4'] }, () => {
     await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
     await expect(page.getByText('No active tasks.', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /^Open TASK-\d+:/ })).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after loading the empty Task list',
+      allowBodyFocus: true,
+    });
   });
 });

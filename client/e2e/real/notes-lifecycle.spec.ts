@@ -4,6 +4,8 @@ import { expect, test } from '../support/fixtures';
 import { createApi } from '../support/api';
 import type { NoteDetail } from '../support/api';
 import { createOtherOwnerContext, uniqueTagName } from '../support/tag-test-helpers';
+import { pressAndExpectFocus } from '../support/keyboard';
+import { expectUiInvariants } from '../support/ui-invariants';
 
 // A positive id that no test user can own, so the lookup reaches the ownership check.
 const MISSING_NOTE_ID = Number.MAX_SAFE_INTEGER;
@@ -57,12 +59,20 @@ async function expectNoteDeletedEventually(
 async function selectCollection(
   page: Page,
   collection: 'Active' | 'Archived',
-  count: number
+  count: number,
+  options: { allowBodyFocus?: boolean } = {}
 ): Promise<void> {
   const button = page.getByRole('button', { name: `${collection} ${count}`, exact: true });
   await expect(button).toBeVisible();
+  if (options.allowBodyFocus) {
+    await expectUiInvariants(page, {
+      step: `after reload before selecting ${collection}`,
+      allowBodyFocus: true,
+    });
+  }
   await button.click();
   await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await expectUiInvariants(page, { step: `after selecting ${collection} Notes` });
 }
 
 async function openCardActions(page: Page, title: string): Promise<void> {
@@ -74,6 +84,7 @@ async function confirmMoveToTrash(page: Page, title: string): Promise<void> {
   await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
   const dialog = page.getByRole('alertdialog');
   await expect(dialog).toBeVisible();
+  await expectUiInvariants(page, { step: `after opening Note trash guard for ${title}` });
   await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
 }
 
@@ -82,6 +93,7 @@ async function expectNoNoteInCardAndListCollections(page: Page, title: string): 
   const cardsButton = page.getByRole('button', { name: 'Cards', exact: true });
   await cardsButton.click();
   await expect(cardsButton).toHaveAttribute('aria-pressed', 'true');
+  await expectUiInvariants(page, { step: 'after selecting Cards while verifying removed Note' });
 
   await selectCollection(page, 'Active', 0);
   await expect(page.getByRole('heading', { name: 'No active notes yet' })).toBeVisible();
@@ -93,6 +105,7 @@ async function expectNoNoteInCardAndListCollections(page: Page, title: string): 
   const listButton = page.getByRole('button', { name: 'List', exact: true });
   await listButton.click();
   await expect(listButton).toHaveAttribute('aria-pressed', 'true');
+  await expectUiInvariants(page, { step: 'after selecting List while verifying removed Note' });
   await selectCollection(page, 'Active', 0);
   await expect(page.getByRole('heading', { name: 'No active notes yet' })).toBeVisible();
   await expect(noteLinkInList(page, 'Notes list', title)).toHaveCount(0);
@@ -113,6 +126,7 @@ test(
     await cardsButton.click();
     await expect(cardsButton).toHaveAttribute('aria-pressed', 'true');
     await expect(noteLinkInList(page, 'Notes cards', title)).toBeVisible();
+    await expectUiInvariants(page, { step: 'after opening lifecycle Note Card list' });
     await openCardActions(page, title);
     await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
     await expect
@@ -122,15 +136,20 @@ test(
       })
       .toEqual(expect.any(String));
     await expect(page.getByRole('button', { name: 'Active 0', exact: true })).toBeVisible();
+    // known defect #144: Archive can remove the activated control and leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after archiving Note from Cards',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
-    await selectCollection(page, 'Archived', 1);
+    await selectCollection(page, 'Archived', 1, { allowBodyFocus: true });
     await expect(noteLinkInList(page, 'Notes cards', title)).toBeVisible();
     await openCardActions(page, title);
     await page.getByRole('menuitem', { name: 'Restore', exact: true }).click();
     await expectNoteEventually(api, created.id, { archivedAt: null });
     await page.reload();
-    await selectCollection(page, 'Active', 1);
+    await selectCollection(page, 'Active', 1, { allowBodyFocus: true });
     await expect(page.getByRole('button', { name: 'Archived 0', exact: true })).toBeVisible();
     await expect(noteLinkInList(page, 'Notes cards', title)).toBeVisible();
 
@@ -141,15 +160,21 @@ test(
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect(noteLinkInList(page, 'Notes cards', title)).toBeVisible();
+    await expectUiInvariants(page, { step: 'after cancelling Note trash confirmation' });
     await expectNoteEventually(api, created.id, { title, archivedAt: null });
 
     await confirmMoveToTrash(page, title);
     await expectNoteDeletedEventually(api, created.id);
+    await expectUiInvariants(page, { step: 'after confirming Note trash removal' });
     await expectNoNoteInCardAndListCollections(page, title);
 
     await page.goto(`/notes/${created.id}`);
     await expect(page.getByRole('heading', { name: 'Note unavailable' })).toBeVisible();
     await expect(page.getByText('This note is unavailable.', { exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after opening unavailable lifecycle Note',
+      allowBodyFocus: true,
+    });
   }
 );
 
@@ -163,6 +188,10 @@ test(
 
     await page.goto(`/notes/${created.id}`);
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
+    await expectUiInvariants(page, {
+      step: 'after opening lifecycle editor Note',
+      allowBodyFocus: true,
+    });
     await page.getByRole('button', { name: 'Archive', exact: true }).click();
     await expect
       .poll(async () => {
@@ -171,11 +200,20 @@ test(
       })
       .toEqual(expect.any(String));
     await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
+    // known defect #144: Archive can remove the activated control and leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after archiving Note from editor',
+      allowBodyFocus: true,
+    });
 
     await page.reload();
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
     await expect(page.getByText(body, { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading archived editor Note',
+      allowBodyFocus: true,
+    });
     await expectNoteEventually(api, created.id, { title });
   }
 );
@@ -201,21 +239,32 @@ test(
     const cardsButton = page.getByRole('button', { name: 'Cards', exact: true });
     await cardsButton.click();
     await expect(cardsButton).toHaveAttribute('aria-pressed', 'true');
+    await expectUiInvariants(page, { step: 'after opening Cards for archived Note edit' });
     await selectCollection(page, 'Archived', initialCounts.archived);
     const cardLink = noteLinkInList(page, 'Notes cards', title);
     await expect(cardLink).toBeVisible();
     await cardLink.click();
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
     await expect(page.getByLabel('Note details')).toContainText('Archived');
+    // known defect #144: the activated Note link unmounts after route change.
+    await expectUiInvariants(page, {
+      step: 'after opening archived Note editor',
+      allowBodyFocus: true,
+    });
 
     const titleInput = page.getByRole('textbox', { name: 'Note title' });
     const contentEditor = page.getByLabel('Note content editor');
     await titleInput.fill(updatedTitle);
     await contentEditor.click();
-    await page.keyboard.press('ControlOrMeta+A');
+    await pressAndExpectFocus(
+      page,
+      'ControlOrMeta+A',
+      page.locator('[contenteditable="true"][aria-label="Note content editor"]')
+    );
     await page.keyboard.type(updatedBody);
     await expect(titleInput).toHaveValue(updatedTitle);
     await expect(contentEditor).toContainText(updatedBody);
+    await expectUiInvariants(page, { step: 'after editing archived Note title and content' });
     await expectNoteEventually(api, created.id, {
       title: updatedTitle,
       content: textDocument(updatedBody),
@@ -227,12 +276,17 @@ test(
     await expect(contentEditor).toContainText(updatedBody);
     await expect(page.getByLabel('Note details')).toContainText('Archived');
     await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after reloading edited archived Note',
+      allowBodyFocus: true,
+    });
     await expect.poll(() => api.listNotes()).toMatchObject({ counts: initialCounts });
 
     await page.goto('/notes');
     const cardViewButton = page.getByRole('button', { name: 'Cards', exact: true });
     await cardViewButton.click();
     await expect(cardViewButton).toHaveAttribute('aria-pressed', 'true');
+    await expectUiInvariants(page, { step: 'after returning to Cards for archived Note' });
     await selectCollection(page, 'Active', initialCounts.active);
     await expect(noteLinkInList(page, 'Notes cards', updatedTitle)).toHaveCount(0);
     await selectCollection(page, 'Archived', initialCounts.archived);
@@ -323,6 +377,7 @@ test(
     const cardsButton = page.getByRole('button', { name: 'Cards', exact: true });
     await cardsButton.click();
     await expect(cardsButton).toHaveAttribute('aria-pressed', 'true');
+    await expectUiInvariants(page, { step: 'after opening Cards for Note Undo coverage' });
     await openCardActions(page, archivedTitle);
     await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
     await expect
@@ -331,6 +386,11 @@ test(
         return result.status === 200 ? result.note?.archivedAt : null;
       })
       .toEqual(expect.any(String));
+    // known defect #144: Archive can remove the activated control and leave focus on body.
+    await expectUiInvariants(page, {
+      step: 'after archiving Note before Undo coverage',
+      allowBodyFocus: true,
+    });
     const archivedBeforeTrash = await requireNote(api, archivedCreated.id);
     const originalArchivedAt = archivedBeforeTrash.archivedAt;
 
@@ -343,8 +403,13 @@ test(
     await expect(archivedUndo).toBeVisible();
     await archivedUndo.click();
     await expectNoteEventually(api, archivedCreated.id, { archivedAt: originalArchivedAt });
+    // known defect #144: toast Undo can leave focus on body after the toast unmounts.
+    await expectUiInvariants(page, {
+      step: 'after restoring archived Note with Undo',
+      allowBodyFocus: true,
+    });
     await page.reload();
-    await selectCollection(page, 'Archived', 1);
+    await selectCollection(page, 'Archived', 1, { allowBodyFocus: true });
     await expect(noteLinkInList(page, 'Notes cards', archivedTitle)).toBeVisible();
 
     await selectCollection(page, 'Active', 1);
@@ -356,8 +421,13 @@ test(
     await expect(activeUndo).toBeVisible();
     await activeUndo.click();
     await expectNoteEventually(api, activeCreated.id, { archivedAt: null });
+    // known defect #144: toast Undo can leave focus on body after the toast unmounts.
+    await expectUiInvariants(page, {
+      step: 'after restoring active Note with Undo',
+      allowBodyFocus: true,
+    });
     await page.reload();
-    await selectCollection(page, 'Active', 1);
+    await selectCollection(page, 'Active', 1, { allowBodyFocus: true });
     await expect(noteLinkInList(page, 'Notes cards', activeTitle)).toBeVisible();
     await expect(noteLinkInList(page, 'Notes cards', archivedTitle)).toHaveCount(0);
 
@@ -392,5 +462,33 @@ test(
       archivedAt: archived.archivedAt,
       tags: archived.tags,
     });
+  }
+);
+
+// Known defect #144 (GitHub issue #144): toast Undo can leave focus on body.
+test.fail(
+  'moves focus off body after using the Note deletion toast Undo',
+  async ({ api, page }) => {
+    const title = uniqueTitle('Note Undo focus');
+    const created = await api.createNote({ title });
+
+    await page.goto('/notes');
+    const cardsButton = page.getByRole('button', { name: 'Cards', exact: true });
+    await cardsButton.click();
+    await expect(cardsButton).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', { name: `More actions for ${title}` }).click();
+    await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+    const undo = page.getByRole('button', { name: `Undo Note ${created.id} delete` });
+    await expect(undo).toBeVisible();
+    await undo.click();
+    await expectNoteEventually(api, created.id, { archivedAt: null });
+    expect(
+      await page.evaluate(
+        () => document.activeElement === document.body || document.activeElement === null
+      )
+    ).toBe(false);
   }
 );
