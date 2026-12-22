@@ -314,9 +314,19 @@ describe('NoteEditorNavigationGuard', () => {
       </NoteEditorNavigationGuard>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Discard failed uploads and changes' }));
+    const discardButton = screen.getByRole('button', {
+      name: 'Discard failed uploads and changes',
+    });
+    expect(discardButton).toHaveAttribute('data-variant', 'destructive');
+    expect(discardButton).toHaveAttribute('data-size', 'lg');
+    fireEvent.click(discardButton);
     expect(discardDraft).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm discard uploads and changes' }));
+    const confirmButton = screen.getByRole('button', {
+      name: 'Confirm discard uploads and changes',
+    });
+    expect(confirmButton).toHaveAttribute('data-variant', 'destructive');
+    expect(confirmButton).toHaveAttribute('data-size', 'lg');
+    fireEvent.click(confirmButton);
     expect(abandonFailedAttachments).toHaveBeenCalledOnce();
     expect(discardDraft).toHaveBeenCalledOnce();
     expect(blockerState.proceed).toHaveBeenCalledOnce();

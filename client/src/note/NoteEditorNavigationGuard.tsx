@@ -1,6 +1,7 @@
 import { useBlocker } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { Button } from '@/components/ui/button';
 import { useNoteModal } from './useNoteModal';
 import type { NoteAttachmentEntry } from './attachments/NoteAttachmentCoordinator';
 import type { NoteImageEntry } from './images/NoteImageCoordinator';
@@ -342,25 +343,29 @@ export function NoteEditorNavigationGuard({
                   </button>
                 )}
               {isExplicitLogout && hasSentWriteDuringDecision && !confirmUncertainLogout && (
-                <button
+                <Button
                   type="button"
                   onClick={() => {
                     recordCurrentWriteState();
                     setConfirmUncertainLogout(true);
                   }}
-                  className="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground"
+                  variant="destructive"
+                  size="lg"
+                  className="rounded-md px-3"
                 >
                   Sign out without waiting
-                </button>
+                </Button>
               )}
               {isExplicitLogout && hasSentWriteDuringDecision && confirmUncertainLogout && (
-                <button
+                <Button
                   type="button"
                   onClick={signOutAnyway}
-                  className="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground"
+                  variant="destructive"
+                  size="lg"
+                  className="rounded-md px-3"
                 >
                   Sign out anyway — changes may already have saved
-                </button>
+                </Button>
               )}
               {isTagOnlyDraft && !isExplicitLogout && (
                 <button
@@ -372,36 +377,42 @@ export function NoteEditorNavigationGuard({
                 </button>
               )}
               {isExplicitLogout && isTagOnlyDraft && (
-                <button
+                <Button
                   type="button"
                   onClick={discardUnsentAndLeave}
-                  className="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground"
+                  variant="destructive"
+                  size="lg"
+                  className="rounded-md px-3"
                 >
                   Discard Tags and sign out
-                </button>
+                </Button>
               )}
               {isExplicitLogout && !isTagOnlyDraft && !hasSentWriteDuringDecision && (
-                <button
+                <Button
                   type="button"
                   onClick={discardUnsentAndLeave}
-                  className="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground"
+                  variant="destructive"
+                  size="lg"
+                  className="rounded-md px-3"
                 >
                   Discard unsent changes and sign out
-                </button>
+                </Button>
               )}
               {blocker.status === 'blocked' &&
                 !isExplicitLogout &&
                 !isTagOnlyDraft &&
                 canDiscardFailedAttachments && (
-                  <button
+                  <Button
                     type="button"
                     onClick={discardFailedUploadsAndLeave}
-                    className="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground"
+                    variant="destructive"
+                    size="lg"
+                    className="rounded-md px-3"
                   >
                     {confirmDiscardAttachments
                       ? 'Confirm discard uploads and changes'
                       : 'Discard failed uploads and changes'}
-                  </button>
+                  </Button>
                 )}
             </div>
           </dialog>
