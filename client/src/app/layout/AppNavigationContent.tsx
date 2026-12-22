@@ -127,7 +127,7 @@ export function AppNavigationContent({
       aria-label="Sign out"
       title={isRail ? undefined : 'Sign out'}
       className={cn(
-        'flex min-h-10 items-center justify-center rounded-md text-sm text-sidebar-foreground hover:bg-sidebar-accent hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+        'flex min-h-10 items-center justify-center rounded-md text-sm text-sidebar-foreground hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
         isRail ? 'mx-auto w-10' : 'gap-2 px-2'
       )}
     >
