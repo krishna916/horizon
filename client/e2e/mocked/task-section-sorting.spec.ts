@@ -85,13 +85,13 @@ async function fulfillJson(
 
 async function expectTaskOrder(page: Page, section: string, ids: number[]) {
   const rows = page.getByRole('region', { name: section }).getByRole('button', {
-    name: /^Open TASK-/,
+    name: /^Open .* TASK-/,
   });
   await expect
     .poll(() =>
       rows.evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')))
     )
-    .toEqual(ids.map((id) => `Open TASK-${id}: Task ${id}`));
+    .toEqual(ids.map((id) => `Open Task ${id} TASK-${id}`));
 }
 
 test.beforeEach(async ({ page }) => {
@@ -209,7 +209,7 @@ test('sortPersistsWithinTasksAndResetsOutside', { tag: ['@AC-26.5'] }, async ({ 
   await expectTaskOrder(page, 'Completed', [2, 6]);
   await expectTaskOrder(page, 'Archived', [3, 5]);
 
-  await page.getByRole('button', { name: 'Open TASK-1: Task 1' }).click();
+  await page.getByRole('button', { name: 'Open Task 1 TASK-1' }).click();
   await expect(page).toHaveURL(/\/tasks\?task=1$/);
   await page
     .getByTestId('task-detail-pane')

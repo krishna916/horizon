@@ -209,14 +209,14 @@ describe('TasksListPage', () => {
     vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));
     const { router } = renderTasks('/tasks');
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Open TASK-1: First task' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open First task TASK-1' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 1 }));
     expect(router.state.location.state.horizonTaskNavigation).toEqual({
       kind: 'panel-from-list',
       taskId: 1,
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open TASK-2: Second task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Second task TASK-2' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 2 }));
     expect(router.state.location.state.horizonTaskNavigation).toEqual({
       kind: 'panel-from-list',
@@ -227,7 +227,7 @@ describe('TasksListPage', () => {
     await waitFor(() => expect(router.state.location.search).toEqual({}));
     await act(async () => router.history.forward());
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 2 }));
-    expect(screen.getByRole('button', { name: 'Open TASK-2: Second task' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Open Second task TASK-2' })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
@@ -240,7 +240,7 @@ describe('TasksListPage', () => {
     const detailSpy = vi.spyOn(taskApi, 'get');
     const { router } = renderTasks('/tasks?task=not-a-number');
 
-    expect(await screen.findByRole('button', { name: 'Open TASK-1: First task' })).toHaveAttribute(
+    expect(await screen.findByRole('button', { name: 'Open First task TASK-1' })).toHaveAttribute(
       'aria-pressed',
       'false'
     );
@@ -302,7 +302,7 @@ describe('TasksListPage', () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     const { router } = renderTasks('/tasks?task=1&create=true');
 
-    expect(await screen.findByRole('button', { name: 'Open TASK-1: First task' })).toHaveAttribute(
+    expect(await screen.findByRole('button', { name: 'Open First task TASK-1' })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
@@ -429,7 +429,7 @@ describe('TasksListPage', () => {
   it('queues an explicit action behind the draft dialog and runs it after Save succeeds', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     renderTasks('/tasks', true);
-    await screen.findByRole('button', { name: 'Open TASK-1: First task' });
+    await screen.findByRole('button', { name: 'Open First task TASK-1' });
     clearProbeDraftAfterSave = true;
     act(() => registerProbeDraft?.());
     const action = vi.fn();
@@ -449,7 +449,7 @@ describe('TasksListPage', () => {
   it('does not run a queued action when Save fails and cancels it when keeping editing', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     renderTasks('/tasks', true);
-    await screen.findByRole('button', { name: 'Open TASK-1: First task' });
+    await screen.findByRole('button', { name: 'Open First task TASK-1' });
     act(() => registerProbeDraft?.());
     const action = vi.fn();
     act(() => requestProbeAction?.(action));
@@ -468,7 +468,7 @@ describe('TasksListPage', () => {
   it('discards the registered draft before running the queued action', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     renderTasks('/tasks', true);
-    await screen.findByRole('button', { name: 'Open TASK-1: First task' });
+    await screen.findByRole('button', { name: 'Open First task TASK-1' });
     const order: string[] = [];
     probeDiscard = () => order.push('discard');
     act(() => {
@@ -483,7 +483,7 @@ describe('TasksListPage', () => {
   it('uses the same Save and continue gate for a checklist draft', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     renderTasks('/tasks', true);
-    await screen.findByRole('button', { name: 'Open TASK-1: First task' });
+    await screen.findByRole('button', { name: 'Open First task TASK-1' });
     act(() => registerProbeChecklist?.());
     const action = vi.fn();
     act(() => requestProbeAction?.(action));
@@ -498,7 +498,7 @@ describe('TasksListPage', () => {
   it('keeps an explicit action queued during a pending save and cancels it on Stay here', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     renderTasks('/tasks', true);
-    await screen.findByRole('button', { name: 'Open TASK-1: First task' });
+    await screen.findByRole('button', { name: 'Open First task TASK-1' });
     act(() => registerProbeDraft?.(true));
     const action = vi.fn();
     act(() => requestProbeAction?.(action));
@@ -513,7 +513,7 @@ describe('TasksListPage', () => {
   it('drops a queued action when the guarded draft context is replaced', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     renderTasks('/tasks', true);
-    await screen.findByRole('button', { name: 'Open TASK-1: First task' });
+    await screen.findByRole('button', { name: 'Open First task TASK-1' });
     act(() => registerProbeDraft?.());
     const action = vi.fn();
     act(() => requestProbeAction?.(action));
@@ -526,7 +526,7 @@ describe('TasksListPage', () => {
   it('does not discard a draft for a different task when an action is requested', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     renderTasks('/tasks', true);
-    await screen.findByRole('button', { name: 'Open TASK-1: First task' });
+    await screen.findByRole('button', { name: 'Open First task TASK-1' });
     act(() => registerProbeDraft?.());
     const action = vi.fn();
 
@@ -570,7 +570,7 @@ describe('TasksListPage', () => {
       .mockResolvedValue({ data: undefined } as never);
     const { router } = renderTasks('/tasks');
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Open TASK-1: Task 1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Task 1 TASK-1' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 1 }));
     fireEvent.click(await screen.findByRole('button', { name: 'Move to Trash' }));
     expect(await screen.findByRole('alertdialog')).toHaveTextContent('Move TASK-1 to Trash?');
@@ -659,7 +659,7 @@ describe('TasksListPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(taskApi.create).toHaveBeenCalledTimes(1));
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Open TASK-2: Second task' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Second task TASK-2' }));
     const pendingDialog = await screen.findByRole('alertdialog');
     expect(pendingDialog).toHaveTextContent('Creating task…');
     expect(pendingDialog).toHaveTextContent('Stay here');
@@ -672,14 +672,14 @@ describe('TasksListPage', () => {
     expect(await screen.findByRole('button', { name: 'Retry creation' })).toBeInTheDocument();
     expect(router.state.location.search).toEqual({ create: true });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open TASK-2: Second task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Second task TASK-2' }));
     expect(await screen.findByRole('button', { name: 'Discard draft' })).toBeInTheDocument();
     expect(router.state.location.search).toEqual({ create: true });
 
     fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Retry creation' }));
     await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(2));
-    fireEvent.click(screen.getByRole('button', { name: 'Open TASK-2: Second task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Second task TASK-2' }));
     const retryDialog = await screen.findByRole('alertdialog');
     expect(retryDialog).toHaveTextContent('Creating task…');
     expect(screen.queryByRole('button', { name: 'Discard draft' })).not.toBeInTheDocument();
@@ -719,7 +719,7 @@ describe('TasksListPage', () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));
     const { router } = renderTasks('/tasks');
-    fireEvent.click(await screen.findByRole('button', { name: 'Open TASK-1: First task' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open First task TASK-1' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 1 }));
     const historyLength = router.history.length;
 
@@ -742,7 +742,7 @@ describe('TasksListPage', () => {
       target: { value: 'Unsaved draft' },
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open TASK-2: Second task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Second task TASK-2' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Discard draft' }));
 
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 2 }));
@@ -761,12 +761,12 @@ describe('TasksListPage', () => {
         }) as never
     );
     const { router } = renderTasks('/tasks');
-    fireEvent.click(await screen.findByRole('button', { name: 'Open TASK-1: First task' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open First task TASK-1' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 1 }));
     fireEvent.doubleClick(await screen.findByRole('button', { name: 'Task title: Task 1' }));
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Renamed first task' } });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open TASK-2: Second task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Second task TASK-2' }));
 
     await screen.findByRole('alertdialog');
     expect(screen.getByRole('group', { name: 'Draft actions' })).toHaveClass('flex-wrap');
@@ -780,7 +780,7 @@ describe('TasksListPage', () => {
 
     await waitFor(() => expect(updateSpy).toHaveBeenCalledWith(1, { title: 'Renamed first task' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 2 }));
-    expect(await screen.findByRole('button', { name: 'Open TASK-1: First task' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: 'Open First task TASK-1' })).toBeVisible();
   });
 
   it.each(['task switch', 'panel close', 'sidebar route'] as const)(
@@ -810,7 +810,7 @@ describe('TasksListPage', () => {
       fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Saved title' } });
 
       if (destination === 'task switch') {
-        fireEvent.click(await screen.findByRole('button', { name: 'Open TASK-2: Second task' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Open Second task TASK-2' }));
       } else if (destination === 'panel close') {
         fireEvent.click(screen.getByRole('button', { name: 'Close task details' }));
       } else if (destination === 'sidebar route') {
@@ -847,25 +847,25 @@ describe('TasksListPage', () => {
     vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));
     const updateSpy = vi.spyOn(taskApi, 'update');
     const { router } = renderTasks('/tasks');
-    fireEvent.click(await screen.findByRole('button', { name: 'Open TASK-1: First task' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open First task TASK-1' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 1 }));
     fireEvent.doubleClick(await screen.findByRole('button', { name: 'Task title: Task 1' }));
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Discard this title' } });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open TASK-2: Second task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Second task TASK-2' }));
     await screen.findByRole('alertdialog');
     fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(router.state.location.search).toEqual({ task: 1 });
     expect(screen.getByLabelText('Title')).toHaveValue('Discard this title');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open TASK-2: Second task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Second task TASK-2' }));
     await screen.findByRole('alertdialog');
     fireEvent.click(screen.getByRole('button', { name: 'Discard and continue' }));
 
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 2 }));
     expect(updateSpy).not.toHaveBeenCalled();
-    expect(await screen.findByRole('button', { name: 'Open TASK-1: First task' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: 'Open First task TASK-1' })).toBeVisible();
   });
 
   it('keeps navigation blocked while a field save is pending', async () => {
@@ -878,11 +878,11 @@ describe('TasksListPage', () => {
       () => new Promise((resolve) => (resolveUpdate = resolve))
     );
     const { router } = renderTasks('/tasks');
-    fireEvent.click(await screen.findByRole('button', { name: 'Open TASK-1: First task' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open First task TASK-1' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 1 }));
     fireEvent.doubleClick(await screen.findByRole('button', { name: 'Task title: Task 1' }));
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Saving title' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open TASK-2: Second task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Second task TASK-2' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Save and continue' }));
 
     expect(await screen.findByRole('alertdialog')).toHaveTextContent('Saving field…');
@@ -896,7 +896,7 @@ describe('TasksListPage', () => {
     await act(async () => resolveUpdate(detailResponse(1)));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 1 }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: 'Open TASK-2: Second task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Second task TASK-2' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 2 }));
   });
 
@@ -904,7 +904,7 @@ describe('TasksListPage', () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
     vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));
     const { router } = renderTasks('/tasks', true);
-    const taskButton = await screen.findByRole('button', { name: 'Open TASK-1: First task' });
+    const taskButton = await screen.findByRole('button', { name: 'Open First task TASK-1' });
     act(() => registerProbeDraft?.());
     fireEvent.click(taskButton);
     fireEvent.click(await screen.findByRole('button', { name: 'Save and continue' }));
@@ -913,7 +913,7 @@ describe('TasksListPage', () => {
     act(() => replaceProbeDraft?.());
     await act(async () => probeSaveResolver?.(true));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open TASK-1: First task' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open First task TASK-1' }));
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(
       'Your task draft has unsaved changes.'
     );

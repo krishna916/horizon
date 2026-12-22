@@ -10,7 +10,7 @@ function uniqueTitle(label: string): string {
 
 function taskOpenerName(task: CreatedTask): string {
   expect(task.key).toMatch(/^TASK-\d+$/);
-  return `Open ${task.key}: ${task.title}`;
+  return `Open ${task.title} ${task.key}`;
 }
 
 function taskRow(page: Page, task: CreatedTask) {
@@ -129,7 +129,7 @@ test.describe('AC-17.4 new-user empty task list', { tag: ['@AC-17.4'] }, () => {
 
     await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
     await expect(page.getByText('No active tasks.', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: /^Open TASK-\d+:/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^Open .* TASK-\d+$/ })).toHaveCount(0);
     await expectUiInvariants(page, {
       step: 'after loading the empty Task list',
       allowBodyFocus: true,

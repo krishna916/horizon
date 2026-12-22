@@ -138,23 +138,21 @@ test(
     const archived = page.getByRole('switch', { name: 'Archived tasks' });
     await expect(history).not.toBeChecked();
     await expect(archived).not.toBeChecked();
-    await expect(
-      page.getByRole('button', { name: 'Open TASK-1: Active commitment' })
-    ).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Open TASK-2: Completed today' })).toBeVisible();
-    await expect(
-      page.getByRole('button', { name: 'Open TASK-3: Completed yesterday' })
-    ).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Open Active commitment TASK-1' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Open Completed today TASK-2' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Open Completed yesterday TASK-3' })).toHaveCount(
+      0
+    );
     await expect(page.getByRole('heading', { name: 'Archived' })).toHaveCount(0);
 
     await history.check();
     await expect(
-      page.getByRole('button', { name: 'Open TASK-3: Completed yesterday' })
+      page.getByRole('button', { name: 'Open Completed yesterday TASK-3' })
     ).toBeVisible();
     await archived.check();
-    await expect(page.getByRole('button', { name: 'Open TASK-4: Archived active' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Open Archived active TASK-4' })).toBeVisible();
     await expect(
-      page.getByRole('button', { name: 'Open TASK-5: Archived completed' })
+      page.getByRole('button', { name: 'Open Archived completed TASK-5' })
     ).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Completed' }).locator('..')).toContainText('2');
     await expect(page.getByRole('heading', { name: 'Archived' }).locator('..')).toContainText('2');
@@ -165,15 +163,15 @@ test(
       'aria-expanded',
       'false'
     );
-    await expect(
-      page.getByRole('button', { name: 'Open TASK-3: Completed yesterday' })
-    ).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Open Completed yesterday TASK-3' })).toHaveCount(
+      0
+    );
     await expect(page.getByRole('button', { name: 'Collapse Archived section' })).toHaveAttribute(
       'aria-expanded',
       'true'
     );
 
-    await page.getByRole('button', { name: 'Open TASK-1: Active commitment' }).click();
+    await page.getByRole('button', { name: 'Open Active commitment TASK-1' }).click();
     await expect(page).toHaveURL(/\/tasks\?task=1$/);
     await page
       .getByTestId('task-detail-pane')
@@ -251,15 +249,15 @@ test('releases temporary Active completion retention on a full-page trip', async
   await expect(
     page
       .getByRole('region', { name: 'Active' })
-      .getByRole('button', { name: 'Open TASK-1: Retained completion' })
+      .getByRole('button', { name: 'Open Retained completion TASK-1' })
   ).toBeVisible();
   await expect(
     page
       .getByRole('region', { name: 'Completed' })
-      .getByRole('button', { name: 'Open TASK-1: Retained completion' })
+      .getByRole('button', { name: 'Open Retained completion TASK-1' })
   ).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Open TASK-1: Retained completion' }).click();
+  await page.getByRole('button', { name: 'Open Retained completion TASK-1' }).click();
   await page
     .getByTestId('task-detail-pane')
     .getByRole('button', { name: 'Open full page' })
@@ -271,13 +269,13 @@ test('releases temporary Active completion retention on a full-page trip', async
   await expect(
     page
       .getByRole('region', { name: 'Active' })
-      .getByRole('button', { name: 'Open TASK-1: Retained completion' })
+      .getByRole('button', { name: 'Open Retained completion TASK-1' })
   ).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
   await expect(
     page
       .getByRole('region', { name: 'Completed' })
-      .getByRole('button', { name: 'Open TASK-1: Retained completion' })
+      .getByRole('button', { name: 'Open Retained completion TASK-1' })
   ).toBeVisible();
   expect(api.getArchivedAt(1)).toBeNull();
   await expect(completedHistory).not.toBeChecked();
@@ -297,30 +295,30 @@ test('regroups cached completion timestamps at Kolkata midnight without another 
 
   await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Open TASK-1: Completed at 23:59:40' })
+    page.getByRole('button', { name: 'Open Completed at 23:59:40 TASK-1' })
   ).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Open TASK-2: Completed at 23:59:59' })
+    page.getByRole('button', { name: 'Open Completed at 23:59:59 TASK-2' })
   ).toBeVisible();
   expect(api.getListRequests()).toBe(1);
 
   await page.clock.runFor(11_000);
   await expect(page.getByRole('heading', { name: 'Completed' })).toHaveCount(0);
-  await expect(
-    page.getByRole('button', { name: 'Open TASK-1: Completed at 23:59:40' })
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole('button', { name: 'Open TASK-2: Completed at 23:59:59' })
-  ).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Open Completed at 23:59:40 TASK-1' })).toHaveCount(
+    0
+  );
+  await expect(page.getByRole('button', { name: 'Open Completed at 23:59:59 TASK-2' })).toHaveCount(
+    0
+  );
   expect(api.getListRequests()).toBe(1);
 
   await page.getByRole('switch', { name: 'Completed history' }).check();
   await expect(page.getByRole('heading', { name: 'Completed' })).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Open TASK-1: Completed at 23:59:40' })
+    page.getByRole('button', { name: 'Open Completed at 23:59:40 TASK-1' })
   ).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Open TASK-2: Completed at 23:59:59' })
+    page.getByRole('button', { name: 'Open Completed at 23:59:59 TASK-2' })
   ).toBeVisible();
   expect(api.getListRequests()).toBe(1);
 });

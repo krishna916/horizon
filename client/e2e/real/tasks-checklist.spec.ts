@@ -20,7 +20,7 @@ function uniqueTitle(label: string): string {
 
 function taskOpenerName(task: CreatedTask): string {
   expect(task.key).toMatch(/^TASK-\d+$/);
-  return `Open ${task.key}: ${task.title}`;
+  return `Open ${task.title} ${task.key}`;
 }
 
 async function openTask(

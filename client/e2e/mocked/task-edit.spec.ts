@@ -116,7 +116,7 @@ test(
     });
 
     await page.goto('/tasks');
-    await page.getByRole('button', { name: 'Open TASK-1: First browser task' }).click();
+    await page.getByRole('button', { name: 'Open First browser task TASK-1' }).click();
     await expect(page).toHaveURL(/\/tasks\?task=1$/);
     const title = page.getByRole('button', { name: 'Task title: First browser task' });
     await title.dblclick();
@@ -128,7 +128,7 @@ test(
       return event.defaultPrevented;
     });
     expect(beforeUnloadPrevented).toBe(true);
-    await page.getByRole('button', { name: 'Open TASK-2: Second browser task' }).click();
+    await page.getByRole('button', { name: 'Open Second browser task TASK-2' }).click();
     await expect(page.getByRole('alertdialog')).toBeVisible();
     await expect(page).toHaveURL(/\/tasks\?task=1$/);
     await expect(editor).toHaveValue('Saved after retry');
@@ -136,7 +136,7 @@ test(
     await expect(page.getByRole('alertdialog')).toBeHidden();
     await expect(editor).toHaveValue('Saved after retry');
 
-    await page.getByRole('button', { name: 'Open TASK-2: Second browser task' }).click();
+    await page.getByRole('button', { name: 'Open Second browser task TASK-2' }).click();
     await page.getByRole('button', { name: 'Save and continue' }).click();
     await expect(page.getByRole('alertdialog')).toBeVisible();
     await expect(page.getByRole('alertdialog')).toContainText(
@@ -152,17 +152,17 @@ test(
       { id: 1, body: { title: 'Saved after retry' } },
     ]);
 
-    await page.getByRole('button', { name: 'Open TASK-1: Saved after retry' }).click();
+    await page.getByRole('button', { name: 'Open Saved after retry TASK-1' }).click();
     const savedTitle = page.getByRole('button', { name: 'Task title: Saved after retry' });
     await savedTitle.press('Space');
     await page.getByRole('button', { name: 'Cancel' }).click();
     await savedTitle.press('Enter');
     await page.getByRole('textbox', { name: 'Title' }).fill('Discarded title');
-    await page.getByRole('button', { name: 'Open TASK-2: Second browser task' }).click();
+    await page.getByRole('button', { name: 'Open Second browser task TASK-2' }).click();
     await page.getByRole('button', { name: 'Discard and continue' }).click();
     await expect(page).toHaveURL(/\/tasks\?task=2$/);
     expect(patches).toHaveLength(2);
-    await page.getByRole('button', { name: 'Open TASK-1: Saved after retry' }).click();
+    await page.getByRole('button', { name: 'Open Saved after retry TASK-1' }).click();
     await expect(page.getByRole('button', { name: 'Task title: Saved after retry' })).toBeVisible();
 
     const priority = page.getByRole('button', { name: 'Priority: No priority' });
@@ -261,7 +261,7 @@ test('saves a dirty title before continuing to the original sidebar route after 
   });
 
   await page.goto('/tasks');
-  await page.getByRole('button', { name: 'Open TASK-1: First browser task' }).click();
+  await page.getByRole('button', { name: 'Open First browser task TASK-1' }).click();
   await expect(page).toHaveURL(/\/tasks\?task=1$/);
   await page.getByRole('button', { name: 'Task title: First browser task' }).dblclick();
   await page.getByRole('textbox', { name: 'Title' }).fill('Updated before leaving');
@@ -329,7 +329,7 @@ for (const direction of ['back', 'forward'] as const) {
 
     if (direction === 'back') {
       await page.goto('/tasks');
-      await page.getByRole('button', { name: 'Open TASK-1: History task' }).click();
+      await page.getByRole('button', { name: 'Open History task TASK-1' }).click();
     } else {
       await page.goto('/tasks?task=1');
       await page.getByRole('link', { name: 'Notes' }).click();
@@ -352,7 +352,7 @@ for (const direction of ['back', 'forward'] as const) {
     await expect(page.getByRole('alertdialog')).toBeHidden();
     if (direction === 'back') {
       await expect(
-        page.getByRole('button', { name: 'Open TASK-1: Saved after back' })
+        page.getByRole('button', { name: 'Open Saved after back TASK-1' })
       ).toBeVisible();
       await expect(page.getByRole('button', { name: 'Close task details' })).toHaveCount(0);
     } else {
@@ -388,7 +388,7 @@ test('title edit preserves the read-mode geometry and typography in Chromium', a
   );
   await page.setViewportSize({ width: 800, height: 720 });
   await page.goto('/tasks');
-  await page.getByRole('button', { name: /Open TASK-1:/ }).click();
+  await page.getByRole('button', { name: /Open .* TASK-1/ }).click();
   const readTitle = page.getByRole('button', { name: `Task title: ${detail.title}` });
   const readBox = await readTitle.boundingBox();
   const readStyle = await readTitle.evaluate((element) => {

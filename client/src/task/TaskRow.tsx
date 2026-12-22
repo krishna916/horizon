@@ -51,7 +51,7 @@ export function TaskRow({
       <div className="min-w-0 flex-1">
         <button
           type="button"
-          aria-label={`Open ${task.key}: ${task.title}`}
+          aria-label={`Open ${task.title} ${task.key}`}
           aria-describedby={task.tags.length > 0 ? tagsDescriptionId : undefined}
           aria-pressed={selected}
           onClick={() => onOpen(task.id)}

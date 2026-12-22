@@ -18,7 +18,7 @@ function uniqueTitle(label: string): string {
 
 function taskOpenerName(task: CreatedTask, title = task.title): string {
   expect(task.key).toMatch(/^TASK-\d+$/);
-  return `Open ${task.key}: ${title}`;
+  return `Open ${title} ${task.key}`;
 }
 
 async function requireTask(api: TaskApi, id: number): Promise<TaskDetail> {

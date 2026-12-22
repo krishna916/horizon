@@ -185,7 +185,7 @@ test('createDraftCancelThenSaveAndReuseTag', { tag: ['@AC-27.6'] }, async ({ pag
   expect(fixture.tasks[0]?.inbox).toBe(false);
 
   await expect(
-    page.getByRole('button', { name: 'Open TASK-41: Document the architecture' })
+    page.getByRole('button', { name: 'Open Document the architecture TASK-41' })
   ).toBeVisible();
   await page.getByRole('button', { name: /Add a task to Active/ }).click();
   await page.getByRole('textbox', { name: 'Title' }).fill('Reuse the architecture tag');
@@ -248,7 +248,7 @@ test('editFullTagSetAndReload', { tag: ['@AC-27.6'] }, async ({ page }) => {
     'Operations',
   ]);
 
-  const row = page.getByRole('button', { name: 'Open TASK-7: Update the service guide' });
+  const row = page.getByRole('button', { name: 'Open Update the service guide TASK-7' });
   await expect(row.getByText('Architecture', { exact: true })).toBeVisible();
   await expect(row.getByText('Design', { exact: true })).toBeVisible();
   await expect(row.getByText('+1', { exact: true })).toBeVisible();
@@ -261,7 +261,7 @@ test('editFullTagSetAndReload', { tag: ['@AC-27.6'] }, async ({ page }) => {
   await expect(reloadedDetail.getByText('Operations', { exact: true })).toBeVisible();
   await expect(
     page
-      .getByRole('button', { name: 'Open TASK-7: Update the service guide' })
+      .getByRole('button', { name: 'Open Update the service guide TASK-7' })
       .getByText('+1', { exact: true })
   ).toBeVisible();
   expect(fixture.tasks[0]?.inbox).toBe(false);

@@ -103,7 +103,7 @@ describe('TaskRow', () => {
       { onOpen }
     );
 
-    const opener = screen.getByRole('button', { name: 'Open TASK-7: Review the release notes' });
+    const opener = screen.getByRole('button', { name: 'Open Review the release notes TASK-7' });
     expect(within(opener).getByText('Backend')).toBeInTheDocument();
     expect(within(opener).getByText('Planning')).toBeInTheDocument();
     expect(within(opener).getByText('+3')).toBeInTheDocument();
@@ -126,7 +126,7 @@ describe('TaskRow', () => {
       ],
     });
 
-    const opener = screen.getByRole('button', { name: 'Open TASK-7: Review the release notes' });
+    const opener = screen.getByRole('button', { name: 'Open Review the release notes TASK-7' });
     const metadata = within(opener).getByText('TASK-7').parentElement;
     expect(metadata).not.toBeNull();
     expect(Array.from(metadata!.children).map((child) => child.textContent?.trim())).toEqual([
@@ -207,8 +207,9 @@ describe('TaskRow', () => {
     const { container } = renderTaskRow();
     const row = screen.getByRole('listitem');
     const opener = within(row).getByRole('button', {
-      name: 'Open TASK-7: Review the release notes',
+      name: 'Open Review the release notes TASK-7',
     });
+    expect(opener).toHaveAccessibleName('Open Review the release notes TASK-7');
     const title = within(opener).getByText('Review the release notes');
     const key = within(opener).getByText('TASK-7');
     const priority = within(opener).getByText('High');
@@ -337,7 +338,7 @@ describe('TaskRow', () => {
   it('opens from title and key clicks and keeps native keyboard focusability', () => {
     const onOpen = vi.fn();
     renderTaskRow({}, { onOpen });
-    const opener = screen.getByRole('button', { name: 'Open TASK-7: Review the release notes' });
+    const opener = screen.getByRole('button', { name: 'Open Review the release notes TASK-7' });
 
     opener.focus();
     expect(opener).toHaveFocus();
@@ -350,7 +351,7 @@ describe('TaskRow', () => {
 
   it('marks the selected task and provides a visible focus indicator', () => {
     renderTaskRow({}, { selected: true });
-    const opener = screen.getByRole('button', { name: 'Open TASK-7: Review the release notes' });
+    const opener = screen.getByRole('button', { name: 'Open Review the release notes TASK-7' });
 
     expect(opener).toHaveAttribute('aria-pressed', 'true');
     expect(opener).toHaveClass('focus-visible:ring-2');
@@ -383,7 +384,7 @@ describe('TaskSection', () => {
     expect(heading.parentElement).toHaveTextContent('1');
     expect(screen.getByRole('listitem')).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: 'Open TASK-7: Review the release notes' })
+      screen.getByRole('button', { name: 'Open Review the release notes TASK-7' })
     ).toBeInTheDocument();
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: 'Reopen TASK-7' })).toHaveAttribute(

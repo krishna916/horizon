@@ -60,7 +60,7 @@ function requireValue<T>(value: T | undefined, label: string): T {
 }
 
 function getTaskRow(page: Page, task: { key: string; title: string }): Locator {
-  return page.getByRole('button', { name: `Open ${task.key}: ${task.title}`, exact: true });
+  return page.getByRole('button', { name: `Open ${task.title} ${task.key}`, exact: true });
 }
 
 function getTaskDialog(page: Page): Locator {
