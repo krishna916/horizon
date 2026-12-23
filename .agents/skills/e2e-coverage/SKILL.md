@@ -58,14 +58,32 @@ When a criterion mixes both (e.g. "save errors are visible and recoverable; fail
 5. **Show the user** the criteria with proposed levels (a compact table: ID · short text · level · reason) and wait for approval before writing or committing the YAML. Levels are a product judgement the user owns.
 6. Write `client/e2e/catalog/stories/<n>.yaml`. Don't add new IDs to `baseline.json` — new work must be covered, not baselined. `--write-baseline` snapshots *every* current gap, so it is run once, for the initial import only; a story catalogued before that run must have its tests in the same change, or its IDs must be removed from the generated baseline by hand.
 
+## UI scenario checklist
+
+Required for every feature or bug fix that changes user-facing UI (root `AGENTS.md`, rule 9). The test list in the implementation plan says, for each item, which real Playwright test (`client/e2e/real/`) covers it, or why the item doesn't apply. Use the guards in the [testing-frontend skill](../testing-frontend/SKILL.md#ui-focus-and-accessibility-guards).
+
+1. **Happy path** end to end against the real backend.
+2. **Empty, loading and error states**, including an API failure. A faked spec in `client/e2e/mocked/` is fine for a failure the real backend can't produce (see [Deciding the level](#deciding-the-level)).
+3. **Long and unusual content**: long titles, many items.
+4. **Keyboard only**: every action works, with the exact focus target after each step (G4), and Escape closes only the top layer.
+5. **Focus after a control disappears or is disabled**: focus never falls to the page body (G1).
+6. **Stacked layers**: drawer, overlay, dialog and popup combinations (G3 layer matrix).
+7. **Sizes**: widths 390, 768 and 1280, and heights 360, 600 and 900 (G2).
+8. **Themes**: light and dark, with every new screen added to the axe spec.
+9. **Unsaved changes**: the guard on navigation, sign-out and close.
+10. **Reload, back/forward and deep link** keep the right state.
+11. **Second tab**: session and data changes made in another tab.
+12. **Exploratory look** in a real browser before the PR (see [Exploratory look](#exploratory-look-before-a-ui-pr)).
+
+When a new guard lands (for example dialog placement, #152, or hover and focus contrast, #153), its issue adds it to this list.
+
 ## G9: test-design review
 
-Before writing test code, put the proposed test list in the implementation plan. A reviewer who did not write that list must check it against this checklist:
+Before writing test code, put the proposed test list in the implementation plan, with the UI scenario checklist mapping above. A reviewer who did not write that list must check it against this checklist:
 
+- Does it cover every [UI scenario checklist](#ui-scenario-checklist) item, or give a reason an item doesn't apply?
 - Does it cover the combined states and interactions in the request?
-- Does a layered shell workflow need a layer matrix?
 - Are the keyboard focus targets exact and settled by the design or an existing assertion?
-- Does responsive geometry include heights 360, 600, and 900?
 - Which behaviours require the real browser and backend rather than a mocked or unit test?
 - For each known bug, is there a G7 `test.fail()` check linked to its issue, with setup that passes and only the final assertion failing?
 
@@ -88,6 +106,17 @@ Before calling a task done, run `npm run verify:task` from `client/` with `./sta
 
 Selection comes from `git diff --name-only origin/master...HEAD`, staged/unstaged changes, untracked files, and optional CLI spec names or paths. `client/src/note/**` selects `notes-*`; `client/src/task/**` selects `tasks-*`; layout and session paths select `responsive-shell`, `cross-tab-session`, and `shell-layer-matrix`; every `client/src/**` change also selects `a11y-axe`. A changed real spec selects itself. Other changed paths under `client/` and any `server/` change select the full real suite. A docs-only change with no CLI args selects no real spec and passes after readiness, the key-press check, and the mocked suite. If `client/` or `server/` files changed but no real spec was selected (for example, only a deleted spec), it fails and asks for spec names. The helper, axe, and focus rules are in the [testing-frontend skill](../testing-frontend/SKILL.md#ui-focus-and-accessibility-guards).
 
+## Exploratory look before a UI PR
+
+Automated tests only check what someone thought to write. Before opening a PR that changes user-facing UI, and after G8 passes:
+
+1. With `./start.sh` running, open each new or changed screen in a real browser (the built-in browser pane is enough for the local app). Codex can't reach the local app from its sandbox, so Claude does this step.
+2. Look at it at narrow, short and wide windows (390×800, 1280×360, 1280×900), in light and dark themes, using the keyboard only, and with stacked windows open. Watch for misplaced or clipped elements, jumps, faint text (including on hover and focus), and anything confusing. Take a screenshot of each screen.
+3. Turn every finding into a real Playwright test when a guard can express it; otherwise file a GitHub issue with the screenshot. Don't leave a finding only in chat.
+4. Summarise what you looked at and found in the PR description.
+
+This step finds problems; it doesn't replace any automated test.
+
 ## Routine 3 — Story finish (before PR)
 
 From `client/`:
@@ -96,6 +125,7 @@ From `client/`:
 2. `npm run test:e2e:real` (needs `./start.sh` running) and `npm run test:e2e`.
 3. `playwright-real` is a **required check** on `master` (repository ruleset, #103), along with the other CI jobs, and runs with no retries. A red or flaky real test blocks the merge: fix it, don't retry it away.
 4. Put a **Coverage** section in the PR description: the story's IDs with status (covered / waived) and the test file for each, plus any waiver reasons. Reviewers use it to check the mapping without reading every spec.
+5. For a UI change, add a **UI scenarios** table: each [UI scenario checklist](#ui-scenario-checklist) item with its test file, or `n/a` and the reason, plus the [exploratory look](#exploratory-look-before-a-ui-pr) summary.
 
 ## Routine 4 — Bug fix
 

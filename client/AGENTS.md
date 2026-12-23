@@ -49,4 +49,4 @@ npm run typecheck                       # tsc -b (type check only)
 - **Vitest Unit/Integration Tests**: Run `npm run test` (which executes `vitest run`). Ensure all frontend component and hook tests are passing before committing.
 - **Playwright E2E Tests**: Run `npm run test:e2e` (which executes `playwright test`).
 - **REQUIRED SKILL:** Use the [testing-frontend skill](../.agents/skills/testing-frontend/SKILL.md) for mock route hooks, Playwright authentication mocks, resilient selectors, and the UI focus, geometry, layer, keyboard, transition, known-defect, and axe guards.
-- Use the [e2e-coverage skill](../.agents/skills/e2e-coverage/SKILL.md) for catalogue coverage, the G9 test-design review, and G8 `npm run verify:task` before calling a task done.
+- **REQUIRED SKILL:** Use the [e2e-coverage skill](../.agents/skills/e2e-coverage/SKILL.md) for catalogue coverage, the [UI scenario checklist](../.agents/skills/e2e-coverage/SKILL.md#ui-scenario-checklist) every UI change must cover in real Playwright tests, the G9 test-design review, G8 `npm run verify:task` before calling a task done, and the exploratory look before a UI PR.

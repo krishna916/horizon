@@ -55,6 +55,10 @@ PowerShell does not support `&&` as a command separator (bash-only). On this Win
 - Or run each command separately in sequence
 - `npm run build` already handles this internally via the npm script runner (which uses sh, not PowerShell), so `npm run build` always works fine
 
+### 9. UI Scenario Coverage in Real Playwright Tests (Mandatory)
+- **REQUIRED SKILL**: Every feature or bug fix that changes user-facing UI must cover the [UI scenario checklist](./.agents/skills/e2e-coverage/SKILL.md#ui-scenario-checklist) in the `e2e-coverage` skill with real-backend Playwright tests (`client/e2e/real/`), using the guards in the `testing-frontend` skill. For each checklist item, the test list names the covering test or says why the item doesn't apply.
+- The G9 test-design review checks the test list against the checklist before test code is written, and every UI PR description includes a **UI scenarios** table.
+
 ## Startup
 
 - Run `./start.sh` from the repository root on Unix/Git Bash to start PostgreSQL, the backend (port 8081), and the frontend dev server.
