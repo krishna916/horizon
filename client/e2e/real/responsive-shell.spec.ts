@@ -1214,7 +1214,8 @@ test.describe('AC-100 Task detail transitions and guards', () => {
         allowBodyFocus: true,
       });
 
-      // g4-exempt: known defect #140 (see test.fail test)
+      // See the test.fail test for known defect #140.
+      // g4-exempt: known defect #140
       await page.keyboard.press('Escape');
       await expect(drawer).toHaveCount(0);
       await expect

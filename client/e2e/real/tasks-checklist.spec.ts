@@ -88,7 +88,8 @@ test(
     const addItem = page.getByRole('textbox', { name: 'Add checklist item' });
     await addItem.fill(firstTitle);
     await expectUiInvariants(page, { step: 'after entering the first checklist title' });
-    // g4-exempt: known defect #144 drops focus to body after adding a checklist item.
+    // Known defect #144 drops focus to body after adding a checklist item.
+    // g4-exempt: known defect #144
     await addItem.press('Enter');
     await expect(checklistRows(page).getByText(firstTitle)).toBeVisible();
     // known defect #144: adding a checklist item can leave focus on body.
@@ -98,7 +99,8 @@ test(
     });
     await addItem.fill(secondTitle);
     await expectUiInvariants(page, { step: 'after entering the second checklist title' });
-    // g4-exempt: known defect #144 drops focus to body after adding a checklist item.
+    // Known defect #144 drops focus to body after adding a checklist item.
+    // g4-exempt: known defect #144
     await addItem.press('Enter');
     await expectChecklistTitles(page, [firstTitle, secondTitle]);
     // known defect #144: adding a checklist item can leave focus on body.
