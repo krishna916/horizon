@@ -618,7 +618,8 @@ const CASES: readonly LayerCase[] = [
     knownDefect: { issue: 142 },
     setup: setupLinkPopup,
     act: async ({ page }) => {
-      // g4-exempt: known defect #142; the final assertion owns the exact focus check.
+      // The final assertion owns the exact focus check.
+      // g4-exempt: known defect #142
       await page.keyboard.press('Escape');
     },
     expectAfter: async ({ editor, linkPopup }) => {

@@ -58,6 +58,19 @@ When a criterion mixes both (e.g. "save errors are visible and recoverable; fail
 5. **Show the user** the criteria with proposed levels (a compact table: ID · short text · level · reason) and wait for approval before writing or committing the YAML. Levels are a product judgement the user owns.
 6. Write `client/e2e/catalog/stories/<n>.yaml`. Don't add new IDs to `baseline.json` — new work must be covered, not baselined. `--write-baseline` snapshots *every* current gap, so it is run once, for the initial import only; a story catalogued before that run must have its tests in the same change, or its IDs must be removed from the generated baseline by hand.
 
+## G9: test-design review
+
+Before writing test code, put the proposed test list in the implementation plan. A reviewer who did not write that list must check it against this checklist:
+
+- Does it cover the combined states and interactions in the request?
+- Does a layered shell workflow need a layer matrix?
+- Are the keyboard focus targets exact and settled by the design or an existing assertion?
+- Does responsive geometry include heights 360, 600, and 900?
+- Which behaviours require the real browser and backend rather than a mocked or unit test?
+- For each known bug, is there a G7 `test.fail()` check linked to its issue, with setup that passes and only the final assertion failing?
+
+Record the review findings and how each was resolved in the plan before implementation proceeds. This review is required (#136); no tooling enforces it. The UI guard mechanics are in the [testing-frontend skill](../testing-frontend/SKILL.md#ui-focus-and-accessibility-guards).
+
 ## Routine 2 — Implementing
 
 For each criterion, write the test at its level and tag it:
@@ -68,6 +81,12 @@ For each criterion, write the test at its level and tag it:
 - If an `e2e` criterion genuinely can't be produced against the real stack (e.g. needs a crash mid-request), propose a `waiver` with the reason and cover it at a lower level — don't quietly tag a faked test to it.
 
 Detailed conventions for the real and faked suites: `references/test-placement.md`.
+
+## G8: task-scoped verification
+
+Before calling a task done, run `npm run verify:task` from `client/` with `./start.sh` running from the repository root. The runner checks backend readiness first and stops on the first failed step. It runs `check:key-presses`, the full mocked suite, selected real specs, then changed or new mocked and real specs again with `--repeat-each=3`. It prints the real spec selection and reason before running that suite. The runner uses no retries and changes no timeouts.
+
+Selection comes from `git diff --name-only origin/master...HEAD`, staged/unstaged changes, untracked files, and optional CLI spec names or paths. `client/src/note/**` selects `notes-*`; `client/src/task/**` selects `tasks-*`; layout and session paths select `responsive-shell`, `cross-tab-session`, and `shell-layer-matrix`; every `client/src/**` change also selects `a11y-axe`. A changed real spec selects itself. Other changed paths under `client/` and any `server/` change select the full real suite. A docs-only change with no CLI args selects no real spec and passes after readiness, the key-press check, and the mocked suite. If `client/` or `server/` files changed but no real spec was selected (for example, only a deleted spec), it fails and asks for spec names. The helper, axe, and focus rules are in the [testing-frontend skill](../testing-frontend/SKILL.md#ui-focus-and-accessibility-guards).
 
 ## Routine 3 — Story finish (before PR)
 
