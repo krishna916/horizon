@@ -115,8 +115,7 @@ test('matches semantic selectors to axe nodes with a shared generated class sele
   });
 });
 
-test('requires an issue number for each scoped exclusion', () => {
-  // @ts-expect-error issue is required for every scoped exclusion
-  const missingIssue: AxeExclusion = { selector: '#excluded', rules: ['color-contrast'] };
-  void missingIssue;
-});
+// Compile-time check, enforced by `npm run typecheck`: every scoped exclusion names its issue.
+// @ts-expect-error issue is required for every scoped exclusion
+const missingIssue: AxeExclusion = { selector: '#excluded', rules: ['color-contrast'] };
+void missingIssue;
