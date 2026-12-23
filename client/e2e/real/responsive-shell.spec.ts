@@ -1089,7 +1089,7 @@ test.describe('AC-100 navigation', () => {
         allowBodyFocus: true,
       });
       await page
-        .getByRole('button', { name: `Open ${task.key}: ${taskTitle}`, exact: true })
+        .getByRole('button', { name: `Open ${taskTitle} ${task.key}`, exact: true })
         .click();
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
@@ -1150,7 +1150,7 @@ test.describe('AC-100 navigation', () => {
       await page.goto('/tasks');
       await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
       await page
-        .getByRole('button', { name: `Open ${task.key}: ${taskTitle}`, exact: true })
+        .getByRole('button', { name: `Open ${taskTitle} ${task.key}`, exact: true })
         .click();
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();

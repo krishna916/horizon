@@ -166,7 +166,9 @@ export function RichTextEditor({
       attributes: {
         ...(id ? { id } : {}),
         'aria-label': `${ariaLabel} editor`,
+        'aria-multiline': 'true',
         class: 'rich-text-content',
+        role: 'textbox',
       },
     },
     onUpdate: ({ editor: currentEditor }) => {

@@ -11,15 +11,22 @@ export function uniqueTitle(label: string): string {
   return `${label} ${randomUUID()}`;
 }
 
-export function taskOpenerName(task: CreatedTask): string {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function taskOpenerName(
+  task: Pick<CreatedTask, 'key' | 'title'>,
+  title = task.title
+): RegExp {
   expect(task.key).toMatch(/^TASK-\d+$/);
-  return `Open ${task.key}: ${task.title}`;
+  return new RegExp(`^Open ${escapeRegExp(title)}\\b`);
 }
 
 export function taskRow(page: Page, section: TaskSectionName, task: CreatedTask) {
   return page
     .getByRole('region', { name: section })
-    .getByRole('button', { name: taskOpenerName(task), exact: true });
+    .getByRole('button', { name: taskOpenerName(task) });
 }
 
 export async function requireTask(api: TaskApi, id: number): Promise<TaskDetail> {

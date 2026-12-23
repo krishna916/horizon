@@ -73,4 +73,13 @@ describe('AppNavigationContent', () => {
 
     expect(props.onNavigate).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps the sign out label on the accessible sidebar foreground during hover', () => {
+    render(<AppNavigationContent {...props} surface="expanded" />);
+
+    const signOut = screen.getByRole('button', { name: 'Sign out' });
+    expect(signOut).toHaveClass('text-sidebar-foreground');
+    expect(signOut).toHaveClass('hover:bg-sidebar-accent');
+    expect(signOut).not.toHaveClass('hover:text-destructive');
+  });
 });

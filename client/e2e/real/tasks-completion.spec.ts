@@ -3,17 +3,13 @@ import type { Page } from '@playwright/test';
 import { createApi, type CreatedTask, type TaskDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { registerUser } from '../support/users';
+import { taskOpenerName } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 type TaskApi = ReturnType<typeof createApi>;
 
 function uniqueTitle(label: string): string {
   return `${label} ${randomUUID()}`;
-}
-
-function taskOpenerName(task: CreatedTask): string {
-  expect(task.key).toMatch(/^TASK-\d+$/);
-  return `Open ${task.key}: ${task.title}`;
 }
 
 function completionControl(page: Page, action: 'Complete' | 'Reopen', task: CreatedTask) {

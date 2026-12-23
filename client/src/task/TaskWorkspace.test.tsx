@@ -357,9 +357,9 @@ describe('TaskWorkspace', () => {
       'aria-expanded',
       'true'
     );
-    expect(screen.getByRole('button', { name: 'Open TASK-1: Renew passport' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Open Renew passport\b/ })).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: 'Open TASK-2: Send signed agreement' })
+      screen.getByRole('button', { name: /^Open Send signed agreement\b/ })
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'More actions for TASK-1' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'More actions for TASK-2' })).toBeInTheDocument();
@@ -406,15 +406,15 @@ describe('TaskWorkspace', () => {
     const { Wrapper, queryClient } = createWrapper();
 
     render(<TaskWorkspace />, { wrapper: Wrapper });
-    await screen.findByRole('button', { name: 'Open TASK-1: Active early' });
+    await screen.findByRole('button', { name: /^Open Active early\b/ });
     fireEvent.click(screen.getByRole('switch', { name: 'Completed history' }));
     fireEvent.click(screen.getByRole('switch', { name: 'Archived tasks' }));
 
     const getSectionTaskIds = (title: string) => {
       const section = screen.getByRole('heading', { name: title }).closest('section');
       return within(section!)
-        .queryAllByRole('button', { name: /^Open TASK-/ })
-        .map((button) => Number(button.getAttribute('aria-label')?.match(/TASK-(\d+)/)?.[1]));
+        .queryAllByRole('button', { name: /^Open / })
+        .map((button) => Number(button.textContent?.match(/TASK-(\d+)/)?.[1]));
     };
     const headings = () =>
       screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent);
@@ -550,7 +550,7 @@ describe('TaskWorkspace', () => {
     );
     expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('2');
     expect(
-      screen.queryByRole('button', { name: 'Open TASK-3: Completed yesterday' })
+      screen.queryByRole('button', { name: /^Open Completed yesterday\b/ })
     ).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Collapse Active section' })).toHaveAttribute(
       'aria-expanded',
@@ -566,9 +566,7 @@ describe('TaskWorkspace', () => {
       'aria-expanded',
       'true'
     );
-    expect(
-      screen.getByRole('button', { name: 'Open TASK-3: Completed yesterday' })
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Open Completed yesterday\b/ })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('2');
     expect(screen.getByRole('button', { name: 'Collapse Archived section' })).toHaveAttribute(
       'aria-expanded',
@@ -579,7 +577,7 @@ describe('TaskWorkspace', () => {
     expect(screen.getByRole('heading', { name: 'Completed' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('1');
     expect(
-      screen.queryByRole('button', { name: 'Open TASK-3: Completed yesterday' })
+      screen.queryByRole('button', { name: /^Open Completed yesterday\b/ })
     ).not.toBeInTheDocument();
     expect(screen.getByText('Archived completed')).toBeInTheDocument();
     expect(completeSpy).not.toHaveBeenCalled();
@@ -610,23 +608,21 @@ describe('TaskWorkspace', () => {
 
     render(<TaskWorkspace />, { wrapper: Wrapper });
     expect(
-      await screen.findByRole('button', { name: 'Open TASK-1: Active commitment' })
+      await screen.findByRole('button', { name: /^Open Active commitment\b/ })
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('switch', { name: 'Archived tasks' }));
 
     expect(screen.getByRole('heading', { name: 'Active' }).parentElement).toHaveTextContent('1');
     expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('1');
     expect(screen.getByRole('heading', { name: 'Archived' }).parentElement).toHaveTextContent('1');
-    expect(screen.getByRole('button', { name: 'Open TASK-3: Archived task' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Open Archived task\b/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Archived section' }));
 
     expect(screen.getByRole('button', { name: 'Expand Archived section' })).toHaveAttribute(
       'aria-expanded',
       'false'
     );
-    expect(
-      screen.queryByRole('button', { name: 'Open TASK-3: Archived task' })
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Open Archived task\b/ })).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Archived' }).parentElement).toHaveTextContent('1');
     expect(screen.getByRole('button', { name: 'Collapse Active section' })).toHaveAttribute(
       'aria-expanded',
@@ -636,12 +632,8 @@ describe('TaskWorkspace', () => {
       'aria-expanded',
       'true'
     );
-    expect(
-      screen.getByRole('button', { name: 'Open TASK-1: Active commitment' })
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: 'Open TASK-2: Completed today' })
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Open Active commitment\b/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Open Completed today\b/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Expand Archived section' }));
 
@@ -649,7 +641,7 @@ describe('TaskWorkspace', () => {
       'aria-expanded',
       'true'
     );
-    expect(screen.getByRole('button', { name: 'Open TASK-3: Archived task' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Open Archived task\b/ })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Active' }).parentElement).toHaveTextContent('1');
     expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('1');
     expect(screen.getByRole('heading', { name: 'Archived' }).parentElement).toHaveTextContent('1');
@@ -754,7 +746,7 @@ describe('TaskWorkspace', () => {
       const { Wrapper } = createWrapper();
 
       render(<TaskWorkspace />, { wrapper: Wrapper });
-      await screen.findByRole('button', { name: 'Open TASK-1: Active old high' });
+      await screen.findByRole('button', { name: /^Open Active old high\b/ });
       fireEvent.click(screen.getByRole('switch', { name: 'Completed history' }));
       fireEvent.click(screen.getByRole('switch', { name: 'Archived tasks' }));
       const sort = screen.getByRole('combobox', { name: 'Sort' });
@@ -766,8 +758,8 @@ describe('TaskWorkspace', () => {
       const taskIdsIn = (sectionName: string) => {
         const section = screen.getByRole('heading', { name: sectionName }).closest('section');
         return within(section!)
-          .queryAllByRole('button', { name: /^Open TASK-/ })
-          .map((button) => Number(button.getAttribute('aria-label')?.match(/TASK-(\d+)/)?.[1]));
+          .queryAllByRole('button', { name: /^Open / })
+          .map((button) => Number(button.textContent?.match(/TASK-(\d+)/)?.[1]));
       };
       expect(taskIdsIn('Active')).toEqual(activeIds);
       expect(taskIdsIn('Completed')).toEqual(completedIds);

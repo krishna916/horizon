@@ -157,9 +157,7 @@ test(
       'aria-checked',
       'false'
     );
-    await expect(
-      page.getByRole('button', { name: 'Open TASK-1: Completion task 1' })
-    ).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Open Completion task 1\b/ })).toBeVisible();
     await expect.poll(() => api.commands).toEqual(['complete:1', 'reopen:1']);
     await expect(page).toHaveURL(/\/tasks$/);
   }
@@ -168,7 +166,7 @@ test(
 test('panelAndDedicatedPageCompletionUsesSameControl', async ({ page }) => {
   const api = await installTaskApi(page);
   await page.goto('/tasks');
-  await page.getByRole('button', { name: 'Open TASK-1: Completion task 1' }).click();
+  await page.getByRole('button', { name: /^Open Completion task 1\b/ }).click();
   const panel = page.getByTestId('task-detail-pane');
   await panel.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
   await expect(panel.getByRole('checkbox', { name: 'Reopen TASK-1' })).toHaveAttribute(
@@ -196,7 +194,7 @@ test(
       'aria-checked',
       'true'
     );
-    await page.getByRole('button', { name: 'Open TASK-1: Completion task 1' }).click();
+    await page.getByRole('button', { name: /^Open Completion task 1\b/ }).click();
     await page
       .getByTestId('task-detail-pane')
       .getByRole('button', { name: 'Open full page' })
@@ -276,7 +274,7 @@ test(
 
     await page.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
     await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toBeVisible();
-    await page.getByRole('button', { name: 'Open TASK-1: Completion task 1' }).click();
+    await page.getByRole('button', { name: /^Open Completion task 1\b/ }).click();
     await page
       .getByTestId('task-detail-pane')
       .getByRole('button', { name: 'Open full page' })
@@ -293,7 +291,7 @@ test(
 test('dirtyFieldDraftRemainsEditableOnCompletion', async ({ page }) => {
   const api = await installTaskApi(page);
   await page.goto('/tasks');
-  await page.getByRole('button', { name: 'Open TASK-1: Completion task 1' }).click();
+  await page.getByRole('button', { name: /^Open Completion task 1\b/ }).click();
   const panel = page.getByTestId('task-detail-pane');
   await panel.getByRole('button', { name: 'Task title: Completion task 1' }).dblclick();
   const title = panel.getByRole('textbox', { name: 'Title' });

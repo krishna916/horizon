@@ -186,7 +186,7 @@ test(
     await page.goBack();
     await expect(page).toHaveURL(/\/tasks$/);
     await expect(
-      page.getByRole('button', { name: 'Open TASK-41: Prepare the launch notes' })
+      page.getByRole('button', { name: /^Open Prepare the launch notes\b/ })
     ).toBeVisible();
     await expect(page.getByRole('textbox', { name: 'Title' })).toHaveCount(0);
   }

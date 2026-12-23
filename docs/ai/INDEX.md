@@ -92,6 +92,7 @@ Use the anchor links below to jump directly to specific sections within the file
 * [High-Level Architecture](./ARCHITECTURE_OVERVIEW.md#high-level-architecture)
 * [Major Technologies](./ARCHITECTURE_OVERVIEW.md#major-technologies)
 * [Frontend](./ARCHITECTURE_OVERVIEW.md#frontend)
+* [Frontend Testing](./ARCHITECTURE_OVERVIEW.md#frontend-testing)
 * [Backend](./ARCHITECTURE_OVERVIEW.md#backend)
 * [Database](./ARCHITECTURE_OVERVIEW.md#database)
 * [user](./ARCHITECTURE_OVERVIEW.md#user)

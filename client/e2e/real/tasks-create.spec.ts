@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import type { TaskDetail, TaskSummary } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { openTaskCreateForm } from '../support/task-create';
+import { taskOpenerName } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 type TaskApi = ReturnType<typeof import('../support/api').createApi>;
@@ -11,11 +12,6 @@ const dueDate = '2027-01-15';
 
 function uniqueTitle(label: string): string {
   return `${label} ${randomUUID()}`;
-}
-
-function taskOpenerName(task: TaskSummary): string {
-  expect(task.key).toMatch(/^TASK-\d+$/);
-  return `Open ${task.key}: ${task.title}`;
 }
 
 async function createTitleOnly(page: Page, title: string): Promise<void> {
