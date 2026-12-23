@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import type { createApi } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { pressAndExpectFocus } from '../support/keyboard';
+import { taskOpenerName } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 type ShellApi = ReturnType<typeof createApi>;
@@ -60,7 +61,7 @@ function requireValue<T>(value: T | undefined, label: string): T {
 }
 
 function getTaskRow(page: Page, task: { key: string; title: string }): Locator {
-  return page.getByRole('button', { name: `Open ${task.title} ${task.key}`, exact: true });
+  return page.getByRole('button', { name: taskOpenerName(task) });
 }
 
 function getTaskDialog(page: Page): Locator {

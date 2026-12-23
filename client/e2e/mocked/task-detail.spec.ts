@@ -77,7 +77,7 @@ test(
     await page.goto('/tasks');
     await expect(page.getByRole('heading', { name: 'All Tasks' })).toBeVisible();
 
-    await page.getByRole('button', { name: 'Open First browser task TASK-7' }).click();
+    await page.getByRole('button', { name: /^Open First browser task\b/ }).click();
     await expect(page).toHaveURL(/\/tasks\?task=7$/);
     await expect(page.getByRole('heading', { name: 'Task 7 detail' })).toBeVisible();
     await expect(page.getByTestId('task-detail-pane').getByText('TASK-7')).toBeVisible();
@@ -91,7 +91,7 @@ test(
     await expect(page.getByRole('button', { name: 'Archive task' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Move to Trash' })).toBeVisible();
 
-    await page.getByRole('button', { name: 'Open Second browser task TASK-8' }).click();
+    await page.getByRole('button', { name: /^Open Second browser task\b/ }).click();
     await expect(page).toHaveURL(/\/tasks\?task=8$/);
     await expect(page.getByRole('heading', { name: 'Task 8 detail' })).toBeVisible();
     await page.goBack();
@@ -161,7 +161,7 @@ test('uses the modal drawer below 845px workspace width and closes by Escape, ba
 }) => {
   await page.setViewportSize({ width: 900, height: 720 });
   await page.goto('/tasks');
-  await page.getByRole('button', { name: 'Open First browser task TASK-7' }).click();
+  await page.getByRole('button', { name: /^Open First browser task\b/ }).click();
   await expect(page).toHaveURL(/\/tasks\?task=7$/);
   const dialog = page.getByRole('dialog', { name: 'Task details' });
   await expect(dialog).toBeVisible();
@@ -189,27 +189,27 @@ test('uses the modal drawer below 845px workspace width and closes by Escape, ba
   await page.getByTestId('task-overlay-backdrop').click({ position: { x: 80, y: 320 } });
   await expect(page).toHaveURL(/\/tasks$/);
 
-  await page.getByRole('button', { name: 'Open First browser task TASK-7' }).click();
+  await page.getByRole('button', { name: /^Open First browser task\b/ }).click();
   await expect(dialog).toBeVisible();
   await expect(page).toHaveURL(/\/tasks\?task=7$/);
   await page.goBack();
   await expect(page).toHaveURL(/\/tasks$/);
 
-  await page.getByRole('button', { name: 'Open First browser task TASK-7' }).click();
+  await page.getByRole('button', { name: /^Open First browser task\b/ }).click();
   await expect(dialog).toBeVisible();
   await expect(page).toHaveURL(/\/tasks\?task=7$/);
   await dialog.getByRole('button', { name: 'Close task details' }).click();
   await expect(page).toHaveURL(/\/tasks$/);
 
   await page.setViewportSize({ width: 900, height: 720 });
-  await page.getByRole('button', { name: 'Open First browser task TASK-7' }).click();
+  await page.getByRole('button', { name: /^Open First browser task\b/ }).click();
   await expect(dialog).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(900);
   await page.keyboard.press('Escape');
   await expect(page).toHaveURL(/\/tasks$/);
 
   await page.setViewportSize({ width: 800, height: 720 });
-  await page.getByRole('button', { name: 'Open First browser task TASK-7' }).click();
+  await page.getByRole('button', { name: /^Open First browser task\b/ }).click();
   await expect(dialog).toBeVisible();
   const workspace = page.getByTestId('task-split-view');
   const workspaceBox = await workspace.boundingBox();

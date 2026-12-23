@@ -385,7 +385,7 @@ test('completedParentStillContainsIndependentlyIncompleteItem', async ({ page })
   await page.getByRole('checkbox', { name: 'Complete TASK-1' }).click();
   await page.getByRole('button', { name: 'Complete Anyway' }).click();
   await expect(page.getByRole('checkbox', { name: 'Reopen TASK-1' })).toBeVisible();
-  await page.getByRole('button', { name: 'Open Quarterly review TASK-1' }).click();
+  await page.getByRole('button', { name: /^Open Quarterly review\b/ }).click();
   const detail = page.getByTestId('task-detail-pane');
   await expect(
     detail.getByRole('checkbox', { name: 'Complete checklist item Call florist' })

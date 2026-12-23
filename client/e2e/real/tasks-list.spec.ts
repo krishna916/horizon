@@ -2,21 +2,16 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import type { CreatedTask } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { taskOpenerName } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 function uniqueTitle(label: string): string {
   return `${label} ${randomUUID()}`;
 }
 
-function taskOpenerName(task: CreatedTask): string {
-  expect(task.key).toMatch(/^TASK-\d+$/);
-  return `Open ${task.title} ${task.key}`;
-}
-
 function taskRow(page: Page, task: CreatedTask) {
   return page.getByRole('button', {
     name: taskOpenerName(task),
-    exact: true,
   });
 }
 
@@ -129,7 +124,7 @@ test.describe('AC-17.4 new-user empty task list', { tag: ['@AC-17.4'] }, () => {
 
     await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
     await expect(page.getByText('No active tasks.', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: /^Open .* TASK-\d+$/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^Open / })).toHaveCount(0);
     await expectUiInvariants(page, {
       step: 'after loading the empty Task list',
       allowBodyFocus: true,

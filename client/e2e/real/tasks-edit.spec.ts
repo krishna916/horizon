@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { createApi, type CreatedTask, type TaskDetail } from '../support/api';
+import { createApi, type TaskDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { pressAndExpectFocus } from '../support/keyboard';
+import { taskOpenerName } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 type TaskApi = ReturnType<typeof createApi>;
@@ -14,11 +15,6 @@ const description = {
 
 function uniqueTitle(label: string): string {
   return `${label} ${randomUUID()}`;
-}
-
-function taskOpenerName(task: CreatedTask, title = task.title): string {
-  expect(task.key).toMatch(/^TASK-\d+$/);
-  return `Open ${title} ${task.key}`;
 }
 
 async function requireTask(api: TaskApi, id: number): Promise<TaskDetail> {

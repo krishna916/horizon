@@ -1,4 +1,3 @@
-import { useId } from 'react';
 import { Calendar } from 'lucide-react';
 import { formatTaskDueDate } from './task-view';
 import { useTaskCompletion } from './TaskCompletionProvider';
@@ -34,7 +33,6 @@ export function TaskRow({
   onDeleted,
   selected,
 }: TaskRowProps) {
-  const tagsDescriptionId = useId();
   const completion = useTaskCompletion(userId, task);
   const gate = useTaskCompletionGate(userId, task, completion.completed, () => {
     const completed = completion.toggle();
@@ -51,12 +49,11 @@ export function TaskRow({
       <div className="min-w-0 flex-1">
         <button
           type="button"
-          aria-label={`Open ${task.title} ${task.key}`}
-          aria-describedby={task.tags.length > 0 ? tagsDescriptionId : undefined}
           aria-pressed={selected}
           onClick={() => onOpen(task.id)}
-          className={`block w-full min-w-0 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? 'bg-muted/70' : ''}`}
+          className={`relative block w-full min-w-0 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? 'bg-muted/70' : ''}`}
         >
+          <span className="sr-only">Open </span>
           <div className="min-w-0">
             <p
               className={
@@ -94,14 +91,18 @@ export function TaskRow({
                   {tag.name}
                 </span>
               ))}
-              {task.tags.length > 2 && <span>+{task.tags.length - 2}</span>}
+              {task.tags.length > 2 && (
+                <>
+                  <span>+{task.tags.length - 2}</span>
+                  <span className="sr-only">
+                    {` more tags: ${task.tags
+                      .slice(2)
+                      .map((tag) => tag.name)
+                      .join(', ')}`}
+                  </span>
+                </>
+              )}
             </div>
-            {task.tags.length > 0 && (
-              <span id={tagsDescriptionId} className="sr-only">
-                Tags: {task.tags.map((tag) => tag.name).join(', ')}.
-                {task.tags.length > 2 && ` ${task.tags.length - 2} more tags.`}
-              </span>
-            )}
           </div>
         </button>
         <TaskCompletionFeedback
