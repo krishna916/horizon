@@ -110,7 +110,7 @@ test('matches semantic selectors to axe nodes with a shared generated class sele
     step: 'both semantic contrast exceptions are scoped',
     exclusions: [
       privacyExclusion,
-      { selector: 'main a[href="/terms"]', rules: ['color-contrast'], issue: 148 },
+      { selector: 'footer a[href="/terms"]', rules: ['color-contrast'], issue: 148 },
     ],
   });
 });
