@@ -153,10 +153,10 @@ function collectSpecFiles(directory, clientRoot) {
   return files;
 }
 
-function collectChangedPaths(repositoryRoot) {
+export function collectChangedPaths(repositoryRoot, baseRef = 'origin/master') {
   const commands = [
-    ['diff', '--name-only', 'origin/master...HEAD'],
-    ['diff', '--name-only', 'HEAD'],
+    ['diff', '--name-only', '--no-renames', `${baseRef}...HEAD`],
+    ['diff', '--name-only', '--no-renames', 'HEAD'],
     ['ls-files', '--others', '--exclude-standard'],
   ];
   const paths = new Set();
