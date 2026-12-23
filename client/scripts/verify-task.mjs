@@ -224,9 +224,11 @@ async function main() {
     return 1;
 
   let selection;
+  let changedPaths;
   try {
+    changedPaths = collectChangedPaths(repositoryRoot);
     selection = selectSpecs({
-      changedPaths: collectChangedPaths(repositoryRoot),
+      changedPaths,
       cliArgs: process.argv.slice(2),
       existingSpecFiles: collectSpecFiles(path.join(clientRoot, 'e2e'), clientRoot),
     });
@@ -245,8 +247,17 @@ async function main() {
     for (const specPath of specPaths) console.log(`    ${specPath}`);
   }
   if (selection.realSpecs.length === 0) {
+    const codeChanges = changedPaths.filter(
+      (changedPath) => changedPath.startsWith('client/') || changedPath.startsWith('server/')
+    );
+    if (codeChanges.length > 0) {
+      console.error(
+        `- none, but client/ or server/ files changed (${codeChanges.join(', ')}). Pass the real specs to run, for example: tasks-list.`
+      );
+      return 1;
+    }
     console.log(
-      '- none: no client/ or server/ change. Pass a real spec name or path to run one, for example: tasks-list.'
+      '- none: docs-only change. Pass a real spec name or path to run one, for example: tasks-list.'
     );
     return 0;
   }
