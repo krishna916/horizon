@@ -200,6 +200,14 @@ workflow_state
 - Shadcn UI
 - Tailwind CSS
 
+## Frontend Testing
+
+- Vitest and Testing Library (unit and component tests)
+- Playwright (mocked and real-backend end-to-end tests)
+- @axe-core/playwright (WCAG 2.1 A and AA accessibility scans in real-backend tests)
+
+These are dev-only dependencies used by tests; they add no runtime infrastructure. @axe-core/playwright was approved by the owner under #136.
+
 ---
 
 ## Backend
