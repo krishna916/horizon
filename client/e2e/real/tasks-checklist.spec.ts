@@ -172,24 +172,43 @@ test(
       allowBodyFocus: true,
     });
 
-    await page.getByRole('button', { name: 'Reorder checklist' }).click();
-    // known defect #144: the Reorder checklist button is replaced by reorder mode.
+    const reorder = page.getByRole('button', { name: 'Reorder checklist', exact: true });
+    const firstMoveDown = page.getByRole('button', {
+      name: `Move ${renamedTitle} down`,
+      exact: true,
+    });
+    await pressAndExpectFocus(page, 'Enter', firstMoveDown, {
+      target: reorder,
+      step: 'after entering checklist reorder mode',
+    });
     await expectUiInvariants(page, {
       step: 'after entering checklist reorder mode',
-      allowBodyFocus: true,
     });
-    await page.getByRole('button', { name: `Move ${thirdTitle} up` }).click();
-    // known defect #144: the moved item's Move up control re-renders at its new position.
+
+    const moveThirdUp = page.getByRole('button', {
+      name: `Move ${thirdTitle} up`,
+      exact: true,
+    });
+    const moveThirdDown = page.getByRole('button', {
+      name: `Move ${thirdTitle} down`,
+      exact: true,
+    });
+    await pressAndExpectFocus(page, 'Enter', moveThirdDown, {
+      target: moveThirdUp,
+      step: 'after moving the checklist item to the top',
+    });
     await expectUiInvariants(page, {
-      step: 'after moving the checklist item up',
-      allowBodyFocus: true,
+      step: 'after moving the checklist item to the top',
     });
-    await page.getByRole('button', { name: 'Save checklist order' }).click();
+
+    const saveOrder = page.getByRole('button', { name: 'Save checklist order', exact: true });
+    await pressAndExpectFocus(page, 'Enter', reorder, {
+      target: saveOrder,
+      step: 'after saving the checklist order',
+    });
     await expectChecklistTitles(page, [thirdTitle, renamedTitle]);
-    // known defect #144: Save checklist order leaves reorder mode and its button unmounts.
     await expectUiInvariants(page, {
       step: 'after saving the checklist order',
-      allowBodyFocus: true,
     });
 
     await page.reload();

@@ -618,6 +618,64 @@ describe('ChecklistSection', () => {
     setTimeoutSpy.mockRestore();
   });
 
+  it('returns focus to Reorder checklist after canceling and saving an order', async () => {
+    const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
+    renderChecklist([item, second]);
+    const reorder = screen.getByRole('button', { name: 'Reorder checklist' });
+    reorder.focus();
+    fireEvent.click(reorder);
+
+    expect(screen.getByRole('button', { name: 'Move Call florist down' })).toHaveFocus();
+    const cancel = screen.getByRole('button', { name: 'Cancel checklist order' });
+    cancel.focus();
+    fireEvent.click(cancel);
+    expect(screen.getByRole('button', { name: 'Reorder checklist' })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reorder checklist' }));
+    const moveUp = screen.getByRole('button', { name: 'Move Book a table up' });
+    moveUp.focus();
+    fireEvent.click(moveUp);
+    const save = screen.getByRole('button', { name: 'Save checklist order' });
+    save.focus();
+    fireEvent.click(save);
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Reorder checklist' })).toHaveFocus()
+    );
+  });
+
+  it('retries an order through Save and returns to Reorder checklist on success', async () => {
+    const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
+    const pendingRetry = deferred<ChecklistItem[]>();
+    actions.reorderItems
+      .mockRejectedValueOnce(new Error('save failed'))
+      .mockReturnValueOnce(pendingRetry.promise);
+    renderChecklist([item, second]);
+    fireEvent.click(screen.getByRole('button', { name: 'Reorder checklist' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move Book a table up' }));
+    const save = screen.getByRole('button', { name: 'Save checklist order' });
+    save.focus();
+    fireEvent.click(save);
+
+    const retry = await screen.findByRole('button', { name: 'Retry checklist order' });
+    expect(save).toHaveFocus();
+    retry.focus();
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(save).toHaveFocus());
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+    expect(save).toHaveTextContent('Saving…');
+    expect(save).toHaveAccessibleName('Saving…');
+    fireEvent.click(save);
+    expect(actions.reorderItems).toHaveBeenCalledTimes(2);
+
+    pendingRetry.resolve([second, item]);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Reorder checklist' })).toHaveFocus()
+    );
+  });
+
   it('locks all checklist item mutations while a reorder draft is dirty', async () => {
     const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
     renderChecklist([item, second]);

@@ -316,3 +316,86 @@ test.describe('keeps focus while editing checklist items', { tag: ['@BUG-144.2']
     });
   }
 });
+
+test.describe('keeps focus while reordering the checklist', { tag: ['@BUG-144.3'] }, () => {
+  for (const viewport of checklistViewports) {
+    test(`${viewport.width}x${viewport.height}`, async ({ api, page }) => {
+      await page.setViewportSize(viewport);
+      const titles = [
+        uniqueTitle('First reorder item'),
+        uniqueTitle('Second reorder item'),
+        uniqueTitle('Third reorder item'),
+      ];
+      const task = await api.createTask({
+        title: uniqueTitle(`Checklist reorder focus ${viewport.width}x${viewport.height}`),
+        checklist: titles.map((title) => ({ title })),
+      });
+
+      await page.goto(`/tasks?task=${task.id}`);
+      await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading the reorder checklist at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+      if (viewport.width < 845) {
+        await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
+      }
+
+      const [firstTitle, secondTitle, thirdTitle] = titles;
+      if (firstTitle === undefined || secondTitle === undefined || thirdTitle === undefined) {
+        throw new Error('The checklist reorder titles were not created');
+      }
+      const reorder = page.getByRole('button', { name: 'Reorder checklist', exact: true });
+      const firstDown = page.getByRole('button', {
+        name: `Move ${firstTitle} down`,
+        exact: true,
+      });
+      const firstUp = page.getByRole('button', {
+        name: `Move ${firstTitle} up`,
+        exact: true,
+      });
+      await press(page, 'Enter', firstDown, reorder, 'after entering checklist reorder mode');
+
+      await press(page, 'Enter', firstDown, firstDown, 'after moving the first item to the middle');
+      await press(page, 'Enter', firstUp, firstDown, 'after moving the first item to the bottom');
+      await press(
+        page,
+        'Enter',
+        firstUp,
+        firstUp,
+        'after moving the first item up from the bottom'
+      );
+      await press(page, 'Enter', firstDown, firstUp, 'after moving the first item to the top');
+      await press(page, 'Enter', firstDown, firstDown, 'after moving the first item down again');
+
+      const saveOrder = page.getByRole('button', { name: 'Save checklist order', exact: true });
+      await press(page, 'Enter', reorder, saveOrder, 'after saving the reordered checklist');
+      await expect(checklistRows(page).nth(0)).toContainText(secondTitle);
+      await expect(checklistRows(page).nth(1)).toContainText(firstTitle);
+      await expect(checklistRows(page).nth(2)).toContainText(thirdTitle);
+      await expectUiInvariants(page, { step: 'after saving the reordered checklist' });
+      expect((await requireTask(api, task.id)).checklist.map(({ title }) => title)).toEqual([
+        secondTitle,
+        firstTitle,
+        thirdTitle,
+      ]);
+
+      const nextFirstDown = page.getByRole('button', {
+        name: `Move ${secondTitle} down`,
+        exact: true,
+      });
+      await press(
+        page,
+        'Enter',
+        nextFirstDown,
+        reorder,
+        'after re-entering checklist reorder mode'
+      );
+      const cancelOrder = page.getByRole('button', {
+        name: 'Cancel checklist order',
+        exact: true,
+      });
+      await press(page, 'Enter', reorder, cancelOrder, 'after cancelling checklist reorder mode');
+    });
+  }
+});

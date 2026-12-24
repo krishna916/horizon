@@ -46,6 +46,7 @@ export function ChecklistSection({
   const retryRef = useRef<(() => Promise<unknown>) | null>(null);
   const reorderActionRef = useRef(checklist.reorderItems);
   const focusHandoff = useFocusHandoff();
+  const requestFocus = focusHandoff.request;
   const pending = actionPending || checklist.isPending;
   const blocked = editBlocked || Boolean(reorderDraft?.dirty || reorderDraft?.pending);
   const isTitleEditing = titleEdit !== null;
@@ -209,6 +210,12 @@ export function ChecklistSection({
     }
   }, []);
 
+  const requestReorderFocus = useCallback(() => {
+    requestFocus(
+      () => sectionRef.current?.querySelector<HTMLElement>('[data-checklist-reorder]') ?? null
+    );
+  }, [requestFocus]);
+
   const cancelReorder = useCallback(() => {
     setReordering(false);
     setReorderDraft(null);
@@ -285,6 +292,7 @@ export function ChecklistSection({
           <button
             type="button"
             aria-label="Reorder checklist"
+            data-checklist-reorder
             disabled={blocked || isTitleEditing || pending}
             onClick={() => setReordering(true)}
             className="rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
@@ -298,6 +306,7 @@ export function ChecklistSection({
           items={orderedItems}
           onSave={saveReorder}
           onCancel={cancelReorder}
+          onRequestReturnFocus={requestReorderFocus}
           onSessionChange={setReordering}
           onDraftStateChange={setReorderDraft}
         />
