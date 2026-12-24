@@ -40,6 +40,12 @@ interface TaskWorkspaceProps {
   readonly setViewState?: Dispatch<SetStateAction<TaskViewState>>;
 }
 
+interface PendingRemovalFocus {
+  readonly resolveTarget: () => HTMLElement | null;
+  dialogClosed: boolean;
+  succeeded: boolean;
+}
+
 export function TaskWorkspace({
   selection = { kind: 'none' },
   onSelectTask = () => {},
@@ -117,6 +123,9 @@ export function TaskWorkspace({
   const sortedSections = sections ? sortTaskSections(sections, viewState.sortMode) : undefined;
   const previousTaskIdRef = useRef<number | null>(null);
   const lastSelectedTaskIdRef = useRef<number | null>(null);
+  const deletedTaskClosingRef = useRef<number | null>(null);
+  const removalFocusTargetsRef = useRef(new Map<number, PendingRemovalFocus>());
+  const removalFocusAfterCloseRef = useRef(new Map<number, () => HTMLElement | null>());
 
   const focusTask = useCallback(
     (taskId: number) => {
@@ -194,26 +203,122 @@ export function TaskWorkspace({
     [requestTaskFocus]
   );
 
+  const captureRemovalDeparture = useCallback((taskId: number) => {
+    const row = document.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
+    const section = row?.closest<HTMLElement>('[data-task-section]') ?? null;
+    const sectionTitle = section?.dataset.taskSection ?? null;
+    const sectionRows = section
+      ? Array.from(section.querySelectorAll<HTMLElement>('[data-task-row]'))
+      : [];
+    const rowIndex = row ? sectionRows.indexOf(row) : -1;
+    const neighbourIds = [
+      sectionRows[rowIndex + 1]?.dataset.taskRow,
+      sectionRows[rowIndex - 1]?.dataset.taskRow,
+    ].filter((id): id is string => id !== undefined);
+
+    removalFocusTargetsRef.current.set(taskId, {
+      resolveTarget: () => {
+        for (const neighbourId of neighbourIds) {
+          const neighbour = document.querySelector<HTMLElement>(
+            `[data-task-section="${sectionTitle}"] [data-task-row="${neighbourId}"] [data-task-open]`
+          );
+          if (neighbour) return neighbour;
+        }
+
+        if (sectionTitle) {
+          const sectionToggle = document.querySelector<HTMLElement>(
+            `[data-task-section="${sectionTitle}"] [data-task-section-toggle]`
+          );
+          if (sectionToggle) return sectionToggle;
+        }
+
+        return document.querySelector<HTMLElement>('[data-task-list-heading]');
+      },
+      dialogClosed: false,
+      succeeded: false,
+    });
+  }, []);
+
+  const deliverRemovalDeparture = useCallback(
+    (taskId: number, pending: PendingRemovalFocus) => {
+      if (!pending.dialogClosed || !pending.succeeded) return;
+      removalFocusTargetsRef.current.delete(taskId);
+
+      if (deletedTaskClosingRef.current === taskId) {
+        removalFocusAfterCloseRef.current.set(taskId, pending.resolveTarget);
+        return;
+      }
+
+      requestTaskFocus(pending.resolveTarget);
+    },
+    [requestTaskFocus]
+  );
+
+  const markRemovalDialogClosed = useCallback(
+    (taskId: number) => {
+      const pending = removalFocusTargetsRef.current.get(taskId);
+      if (!pending) return;
+      pending.dialogClosed = true;
+      deliverRemovalDeparture(taskId, pending);
+    },
+    [deliverRemovalDeparture]
+  );
+
+  const requestRemovalDeparture = useCallback(
+    (taskId: number) => {
+      const pending = removalFocusTargetsRef.current.get(taskId);
+      if (!pending) return;
+      pending.succeeded = true;
+      deliverRemovalDeparture(taskId, pending);
+    },
+    [deliverRemovalDeparture]
+  );
+
+  const cancelRemovalDeparture = useCallback((taskId: number) => {
+    removalFocusTargetsRef.current.delete(taskId);
+    removalFocusAfterCloseRef.current.delete(taskId);
+  }, []);
+
+  const finishRemovalDepartureAfterClose = useCallback(
+    (taskId: number) => {
+      const resolveTarget = removalFocusAfterCloseRef.current.get(taskId);
+      if (!resolveTarget) return;
+      removalFocusAfterCloseRef.current.delete(taskId);
+      requestTaskFocus(resolveTarget);
+    },
+    [requestTaskFocus]
+  );
+
   const restoreTaskFocus = useCallback(() => {
     const taskId = lastSelectedTaskIdRef.current;
     if (taskId === null) return false;
+    if (deletedTaskClosingRef.current === taskId) {
+      markRemovalDialogClosed(taskId);
+      requestRemovalDeparture(taskId);
+      finishRemovalDepartureAfterClose(taskId);
+      return true;
+    }
     focusTask(taskId);
     return true;
-  }, [focusTask]);
+  }, [
+    finishRemovalDepartureAfterClose,
+    focusTask,
+    markRemovalDialogClosed,
+    requestRemovalDeparture,
+  ]);
 
   useLayoutEffect(() => {
     if (selection.kind === 'valid') {
+      if (previousTaskIdRef.current !== selection.id) deletedTaskClosingRef.current = null;
       previousTaskIdRef.current = selection.id;
       lastSelectedTaskIdRef.current = selection.id;
     } else if (selection.kind === 'create') {
       previousTaskIdRef.current = null;
       lastSelectedTaskIdRef.current = null;
     } else {
-      const previousTaskId = previousTaskIdRef.current;
-      if (previousTaskId !== null) focusTask(previousTaskId);
       previousTaskIdRef.current = null;
     }
-  }, [focusTask, selection]);
+  }, [selection]);
 
   function updateSectionExpanded(title: 'Active' | 'Completed' | 'Archived', expanded: boolean) {
     updateViewState((current) => ({
@@ -306,11 +411,31 @@ export function TaskWorkspace({
   );
   const handleRowDeleted = useCallback(
     (taskId: number) => {
-      if (selection.kind === 'valid' && selection.id === taskId) onDeleted?.();
+      if (selection.kind === 'valid' && selection.id === taskId) {
+        const close = onDeleted ?? onClosePanel;
+        if (!close) return;
+        deletedTaskClosingRef.current = taskId;
+        close();
+      }
     },
-    [onDeleted, selection]
+    [onClosePanel, onDeleted, selection]
   );
-  const listFocusContext = useMemo(() => ({ captureDeparture }), [captureDeparture]);
+  const listFocusContext = useMemo(
+    () => ({
+      captureDeparture,
+      captureRemovalDeparture,
+      markRemovalDialogClosed,
+      requestRemovalDeparture,
+      cancelRemovalDeparture,
+    }),
+    [
+      cancelRemovalDeparture,
+      captureDeparture,
+      captureRemovalDeparture,
+      markRemovalDialogClosed,
+      requestRemovalDeparture,
+    ]
+  );
   let workspaceContent;
 
   if (currentUser.isPending) {
@@ -457,7 +582,9 @@ export function TaskWorkspace({
           taskId={selection.kind === 'valid' ? selection.id : null}
           surface="panel"
           onClose={onClosePanel}
-          onDeleted={onDeleted ?? onClosePanel}
+          onDeleted={() => {
+            if (selection.kind === 'valid') handleRowDeleted(selection.id);
+          }}
           onCompletionIntent={onCompletionIntent}
           onOpenFullPage={
             selection.kind === 'valid' && onOpenFullPage

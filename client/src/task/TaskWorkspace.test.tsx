@@ -1696,4 +1696,241 @@ describe('TaskWorkspace', () => {
     expect(screen.getByRole('heading', { name: 'Active' }).parentElement).toHaveTextContent('1');
     expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('1');
   });
+
+  it('moves focus to the next row after archiving from the row menu', async () => {
+    let serverTasks = [task(1, 'Archive target'), task(2, 'Archive neighbour')];
+    listSpy.mockImplementation(async () => response(serverTasks) as never);
+    vi.spyOn(taskApi, 'archive').mockImplementation(async () => {
+      const archived = detail(1, 'Archive target');
+      archived.archivedAt = new Date().toISOString();
+      serverTasks = [archived, task(2, 'Archive neighbour')];
+      return { data: archived } as never;
+    });
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace />, { wrapper: Wrapper });
+    const more = await screen.findByRole('button', { name: 'More actions for TASK-1' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }));
+
+    const neighbour = screen.getByRole('button', { name: /^Open Archive neighbour\b/ });
+    await waitFor(() => expect(neighbour).toHaveFocus());
+  });
+
+  it('keeps focus on More actions when row Archive fails instead of using the completion departure target', async () => {
+    listSpy.mockResolvedValue(
+      response([task(1, 'Archive target'), task(2, 'Archive neighbour')]) as never
+    );
+    vi.spyOn(taskApi, 'archive').mockRejectedValueOnce(new Error('archive failed'));
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace />, { wrapper: Wrapper });
+    const more = await screen.findByRole('button', { name: 'More actions for TASK-1' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't archive this task/i);
+    expect(more).toHaveFocus();
+  });
+
+  it('hands focus to the neighbour without an animation-frame race under StrictMode', async () => {
+    const serverTasks = [
+      task(1, 'StrictMode delete target'),
+      task(2, 'StrictMode delete neighbour'),
+    ];
+    listSpy.mockImplementation(async () => response(serverTasks) as never);
+    const deleteRequest = deferred<{ data: undefined }>();
+    vi.spyOn(taskApi, 'softDelete').mockReturnValueOnce(deleteRequest.promise as never);
+    const frameSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      callback(0);
+      return 1;
+    });
+    const { Wrapper, queryClient } = createWrapper();
+
+    render(
+      <StrictMode>
+        <TaskWorkspace />
+      </StrictMode>,
+      { wrapper: Wrapper }
+    );
+    const more = await screen.findByRole('button', { name: 'More actions for TASK-1' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Move to Trash' });
+    confirm.focus();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledOnce());
+    expect(dialog).toBeInTheDocument();
+
+    act(() => {
+      queryClient.setQueryData(['tasks', 1], { items: [task(2, 'StrictMode delete neighbour')] });
+    });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await act(async () => deleteRequest.resolve({ data: undefined }));
+
+    expect(frameSpy).not.toHaveBeenCalled();
+    const neighbour = screen.getByRole('button', { name: /^Open StrictMode delete neighbour\b/ });
+    await waitFor(() => expect(neighbour).toHaveFocus());
+  });
+
+  it('hands focus to the neighbour under StrictMode when the Trash dialog closes before the row removes', async () => {
+    let serverTasks = [
+      task(1, 'StrictMode delayed delete target'),
+      task(2, 'StrictMode delayed neighbour'),
+    ];
+    listSpy.mockImplementation(async () => response(serverTasks) as never);
+    const deleteRequest = deferred<{ data: undefined }>();
+    vi.spyOn(taskApi, 'softDelete').mockReturnValueOnce(deleteRequest.promise as never);
+    const { Wrapper } = createWrapper();
+
+    render(
+      <StrictMode>
+        <TaskWorkspace />
+      </StrictMode>,
+      { wrapper: Wrapper }
+    );
+    const more = await screen.findByRole('button', { name: 'More actions for TASK-1' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Move to Trash' });
+    confirm.focus();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledOnce());
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await act(async () => {
+      serverTasks = [task(2, 'StrictMode delayed neighbour')];
+      deleteRequest.resolve({ data: undefined });
+    });
+
+    const neighbour = screen.getByRole('button', { name: /^Open StrictMode delayed neighbour\b/ });
+    await waitFor(() => expect(neighbour).toHaveFocus());
+  });
+
+  it('moves focus to the next Archived row after restoring from the row menu', async () => {
+    let serverTasks = [
+      task(1, 'Restore target', { archivedAt: new Date().toISOString() }),
+      task(2, 'Restore neighbour', { archivedAt: new Date().toISOString() }),
+    ];
+    listSpy.mockImplementation(async () => response(serverTasks) as never);
+    vi.spyOn(taskApi, 'restoreArchive').mockImplementation(async () => {
+      const restored = detail(1, 'Restore target');
+      serverTasks = [
+        restored,
+        task(2, 'Restore neighbour', { archivedAt: new Date().toISOString() }),
+      ];
+      return { data: restored } as never;
+    });
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByRole('switch', { name: 'Archived tasks' }));
+    const more = await screen.findByRole('button', { name: 'More actions for TASK-1' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Restore' }));
+
+    const neighbour = screen.getByRole('button', { name: /^Open Restore neighbour\b/ });
+    await waitFor(() => expect(neighbour).toHaveFocus());
+  });
+
+  it('hands focus to the neighbour once when trashing the open Task', async () => {
+    let serverTasks = [task(1, 'Open delete target'), task(2, 'Delete neighbour')];
+    listSpy.mockImplementation(async () => response(serverTasks) as never);
+    vi.spyOn(taskApi, 'softDelete').mockImplementation(async () => {
+      serverTasks = [task(2, 'Delete neighbour')];
+      return { data: undefined } as never;
+    });
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const [selection, setSelection] = useState<
+        { readonly kind: 'valid'; readonly id: number } | { readonly kind: 'none' }
+      >({ kind: 'valid', id: 1 });
+      return (
+        <TaskWorkspace
+          selection={selection}
+          onClosePanel={() => setSelection({ kind: 'none' })}
+          onDeleted={() => setSelection({ kind: 'none' })}
+        />
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByRole('button', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Open delete target')).not.toBeInTheDocument());
+    const neighbour = screen.getByRole('button', { name: /^Open Delete neighbour\b/ });
+    await waitFor(() => expect(neighbour).toHaveFocus());
+    expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument();
+  });
+
+  it('hands focus to the neighbour once after trashing the open overlay Task', async () => {
+    let serverTasks = [task(1, 'Overlay delete target'), task(2, 'Overlay delete neighbour')];
+    listSpy.mockImplementation(async () => response(serverTasks) as never);
+    vi.spyOn(taskApi, 'softDelete').mockImplementation(async () => {
+      serverTasks = [task(2, 'Overlay delete neighbour')];
+      return { data: undefined } as never;
+    });
+    TestResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const [selection, setSelection] = useState<
+        { readonly kind: 'valid'; readonly id: number } | { readonly kind: 'none' }
+      >({ kind: 'valid', id: 1 });
+      return (
+        <TaskWorkspace
+          selection={selection}
+          onClosePanel={() => setSelection({ kind: 'none' })}
+          onDeleted={() => setSelection({ kind: 'none' })}
+        />
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    const resizeObserver = TestResizeObserver.instances[0];
+    if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+    act(() => resizeObserver.resize(390));
+    await screen.findByRole('dialog', { name: 'Task details' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Task details' })).not.toBeInTheDocument()
+    );
+    const neighbour = screen.getByRole('button', { name: /^Open Overlay delete neighbour\b/ });
+    await waitFor(() => expect(neighbour).toHaveFocus());
+  });
+
+  it('keeps the open panel when another Task is trashed from its row', async () => {
+    let serverTasks = [task(1, 'Still open'), task(2, 'Other Task to Trash')];
+    listSpy.mockImplementation(async () => response(serverTasks) as never);
+    vi.spyOn(taskApi, 'softDelete').mockImplementation(async () => {
+      serverTasks = [task(1, 'Still open')];
+      return { data: undefined } as never;
+    });
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace selection={{ kind: 'valid', id: 1 }} onClosePanel={vi.fn()} />, {
+      wrapper: Wrapper,
+    });
+    const more = await screen.findByRole('button', { name: 'More actions for TASK-2' });
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledWith(2));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(await screen.findByRole('button', { name: 'Close task details' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Task 1' })).toBeInTheDocument();
+  });
 });

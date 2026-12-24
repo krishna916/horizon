@@ -289,6 +289,263 @@ for (const viewport of [
   { width: 1280, height: 900 },
 ] as const) {
   test(
+    `keeps the exact neighbour focused through repeated keyboard Trash at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.11'] },
+    async ({ api, page }) => {
+      const created: Array<{ id: number; key: string }> = [];
+      for (let index = 1; index <= 4; index += 1) {
+        created.push(await api.createTask({ title: uniqueTitle(`Repeated Trash ${index}`) }));
+      }
+      const taskKeys = new Map(created.map((task) => [task.id, task.key]));
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+
+      const active = page.getByRole('region', { name: 'Active', exact: true });
+      const rows = active.locator('[data-task-row]');
+      await expect(rows).toHaveCount(4);
+      await expectUiInvariants(page, {
+        step: `after loading repeated Trash Tasks at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+
+      let currentOrder = await rows.evaluateAll((elements) =>
+        elements.map((element) => Number((element as HTMLElement).dataset.taskRow))
+      );
+      for (let index = 0; index < 3; index += 1) {
+        const taskId = currentOrder[0];
+        const neighbourId = currentOrder[1];
+        if (taskId === undefined || neighbourId === undefined) {
+          throw new Error('Each repeated Trash action needs a remaining neighbour.');
+        }
+        const taskKey = taskKeys.get(taskId);
+        if (!taskKey) throw new Error('The repeated Trash target has no Task key.');
+
+        const row = page.locator(`[data-task-row="${taskId}"]`);
+        const more = row.getByRole('button', { name: `More actions for ${taskKey}`, exact: true });
+        const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+        const trash = page.getByRole('menuitem', { name: 'Move to Trash', exact: true });
+        const cancel = page.getByRole('alertdialog').getByRole('button', {
+          name: 'Cancel',
+          exact: true,
+        });
+        const confirm = page.getByRole('alertdialog').getByRole('button', {
+          name: 'Move to Trash',
+          exact: true,
+        });
+        const neighbour = page.locator(`[data-task-row="${neighbourId}"] [data-task-open]`);
+
+        await more.focus();
+        await expectUiInvariants(page, {
+          step: `after focusing More actions for repeated Trash ${index + 1}`,
+        });
+        await press(page, 'Enter', archive, more, `after opening repeated Trash menu ${index + 1}`);
+        await press(
+          page,
+          'ArrowDown',
+          trash,
+          archive,
+          `after reaching repeated Trash ${index + 1}`
+        );
+        await press(
+          page,
+          'Enter',
+          cancel,
+          trash,
+          `after opening repeated Trash dialog ${index + 1}`
+        );
+        await press(page, 'Tab', confirm, cancel, `after reaching repeated confirm ${index + 1}`);
+        await press(
+          page,
+          'Enter',
+          neighbour,
+          confirm,
+          `after repeated Trash ${index + 1} succeeds`
+        );
+        await expect(row).toHaveCount(0);
+        await expect(neighbour).toBeFocused();
+        currentOrder = await rows.evaluateAll((elements) =>
+          elements.map((element) => Number((element as HTMLElement).dataset.taskRow))
+        );
+      }
+    }
+  );
+
+  test(
+    `moves focus to the neighbour through row Archive, Restore, and Trash at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.11'] },
+    async ({ api, page }) => {
+      const previous = await api.createTask({ title: uniqueTitle('Lifecycle previous row') });
+      const longTitle = 'L'.repeat(255);
+      expect(longTitle).toHaveLength(255);
+      const archivedTask = await api.createTask({ title: longTitle });
+      const next = await api.createTask({ title: uniqueTitle('Lifecycle next row') });
+      const taskKeys = new Map([
+        [previous.id, previous.key],
+        [archivedTask.id, archivedTask.key],
+        [next.id, next.key],
+      ]);
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const active = page.getByRole('region', { name: 'Active', exact: true });
+      const activeRows = active.locator('[data-task-row]');
+      await expect(activeRows).toHaveCount(3);
+      await expectUiInvariants(page, {
+        step: 'after loading Tasks for row lifecycle focus',
+        allowBodyFocus: true,
+      });
+
+      const archivedRow = page.locator(`[data-task-row="${archivedTask.id}"]`);
+      const rowOrder = await activeRows.evaluateAll((rows) =>
+        rows.map((row) => Number((row as HTMLElement).dataset.taskRow))
+      );
+      const archivedIndex = rowOrder.indexOf(archivedTask.id);
+      expect(archivedIndex).toBe(1);
+      const archiveNeighbourId = rowOrder[archivedIndex + 1] ?? rowOrder[archivedIndex - 1];
+      if (archiveNeighbourId === undefined)
+        throw new Error('The Archive target needs a neighbour.');
+      const archiveNeighbour = page.locator(
+        `[data-task-row="${archiveNeighbourId}"] [data-task-open]`
+      );
+      const archiveMore = archivedRow.getByRole('button', {
+        name: `More actions for ${archivedTask.key}`,
+        exact: true,
+      });
+      await archiveMore.focus();
+      await expectUiInvariants(page, { step: 'after focusing More actions before Archive' });
+      const archiveItem = page.getByRole('menuitem', { name: 'Archive', exact: true });
+      await press(page, 'Enter', archiveItem, archiveMore, 'after opening the Archive row menu');
+      await press(
+        page,
+        'Enter',
+        archiveNeighbour,
+        archiveItem,
+        'after archiving the Task from its row menu'
+      );
+      await expect(archivedRow).toHaveCount(0);
+
+      const archivedTasksSwitch = page.getByRole('switch', { name: 'Archived tasks', exact: true });
+      await press(
+        page,
+        'Space',
+        archivedTasksSwitch,
+        archivedTasksSwitch,
+        'after showing Archived Tasks for restore'
+      );
+      const archivedSection = page.getByRole('region', { name: 'Archived', exact: true });
+      const restoreMore = archivedSection
+        .locator(`[data-task-row="${archivedTask.id}"]`)
+        .getByRole('button', { name: `More actions for ${archivedTask.key}`, exact: true });
+      await restoreMore.focus();
+      await expectUiInvariants(page, { step: 'after focusing More actions before Restore' });
+      const restoreItem = page.getByRole('menuitem', { name: 'Restore', exact: true });
+      const allTasksHeading = page.getByRole('heading', { name: 'All Tasks', exact: true });
+      await press(page, 'Enter', restoreItem, restoreMore, 'after opening the Restore row menu');
+      await press(
+        page,
+        'Enter',
+        allTasksHeading,
+        restoreItem,
+        'after restoring the only Archived Task and removing its section'
+      );
+      await expect(page.getByRole('heading', { name: 'Archived', exact: true })).toHaveCount(0);
+
+      const currentActiveRows = page
+        .getByRole('region', { name: 'Active', exact: true })
+        .locator('[data-task-row]');
+      const currentOrder = await currentActiveRows.evaluateAll((rows) =>
+        rows.map((row) => Number((row as HTMLElement).dataset.taskRow))
+      );
+      const lastRowId = currentOrder.at(-1);
+      const previousRowId = currentOrder.at(-2);
+      if (lastRowId === undefined || previousRowId === undefined) {
+        throw new Error('The Active section needs two rows for the last-row Archive case.');
+      }
+      const lastRowKey = taskKeys.get(lastRowId);
+      if (!lastRowKey) throw new Error('The last Active row has no Task key.');
+      const lastRow = page.locator(`[data-task-row="${lastRowId}"]`);
+      const previousOpen = page.locator(`[data-task-row="${previousRowId}"] [data-task-open]`);
+      const lastMore = lastRow.getByRole('button', {
+        name: `More actions for ${lastRowKey}`,
+        exact: true,
+      });
+      await lastMore.focus();
+      await expectUiInvariants(page, { step: 'after focusing the last Active row actions' });
+      await press(page, 'Enter', archiveItem, lastMore, 'after opening Archive for the last row');
+      await press(page, 'Enter', previousOpen, archiveItem, 'after archiving the last Active row');
+
+      const remainingRows = page
+        .getByRole('region', { name: 'Active', exact: true })
+        .locator('[data-task-row]');
+      const remainingIds = await remainingRows.evaluateAll((rows) =>
+        rows.map((row) => Number((row as HTMLElement).dataset.taskRow))
+      );
+      const trashId = remainingIds[0];
+      const trashNeighbourId = remainingIds[1];
+      if (trashId === undefined || trashNeighbourId === undefined) {
+        throw new Error('The Trash case needs a Task and a neighbour.');
+      }
+      const trashKey = taskKeys.get(trashId);
+      if (!trashKey) throw new Error('The Trash target has no Task key.');
+      const trashRow = page.locator(`[data-task-row="${trashId}"]`);
+      const trashMore = trashRow.getByRole('button', {
+        name: `More actions for ${trashKey}`,
+        exact: true,
+      });
+      const trashNeighbour = page.locator(`[data-task-row="${trashNeighbourId}"] [data-task-open]`);
+      await trashMore.focus();
+      await expectUiInvariants(page, { step: 'after focusing More actions before Trash' });
+      const trashItem = page.getByRole('menuitem', { name: 'Move to Trash', exact: true });
+      const archiveTrashItem = page.getByRole('menuitem', { name: 'Archive', exact: true });
+      await press(page, 'Enter', archiveTrashItem, trashMore, 'after opening the Trash row menu');
+      await press(page, 'ArrowDown', trashItem, archiveTrashItem, 'after reaching Move to Trash');
+      const dialog = page.getByRole('alertdialog');
+      const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+      const confirm = dialog.getByRole('button', { name: 'Move to Trash', exact: true });
+      await press(page, 'Enter', cancel, trashItem, 'after opening the row Trash dialog');
+      await press(page, 'Tab', confirm, cancel, 'after reaching Trash confirmation by keyboard');
+      await press(page, 'Enter', trashNeighbour, confirm, 'after confirming row Trash');
+      await expect(trashRow).toHaveCount(0);
+    }
+  );
+}
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 1280, height: 900 },
+] as const) {
+  test(
+    `moves focus to the Active section toggle after archiving its only row at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.11'] },
+    async ({ api, page }) => {
+      const task = await api.createTask({ title: uniqueTitle('Only Active lifecycle row') });
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const row = page.locator(`[data-task-row="${task.id}"]`);
+      const more = row.getByRole('button', { name: `More actions for ${task.key}`, exact: true });
+      await expect(more).toBeVisible();
+      await expectUiInvariants(page, {
+        step: 'after loading the only Active Task',
+        allowBodyFocus: true,
+      });
+
+      await more.focus();
+      await expectUiInvariants(page, { step: 'after focusing actions for the only Active Task' });
+      const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+      const sectionToggle = page.getByRole('button', {
+        name: 'Collapse Active section',
+        exact: true,
+      });
+      await press(page, 'Enter', archive, more, 'after opening Archive for the only row');
+      await press(page, 'Enter', sectionToggle, archive, 'after archiving the only Active row');
+    }
+  );
+}
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 1280, height: 900 },
+] as const) {
+  test(
     `keeps focus when completing and reopening a Task at ${viewport.width}x${viewport.height}`,
     { tag: ['@BUG-144.10'] },
     async ({ api, page }) => {

@@ -231,6 +231,104 @@ describe('TaskRow', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
+  it('keeps More actions focused after a failed archive and focuses it when lifecycle Retry is pressed', async () => {
+    vi.mocked(taskApi.archive).mockRejectedValueOnce(new Error('archive failed'));
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't archive this task/i);
+    expect(trigger).toHaveFocus();
+
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(trigger).toHaveFocus();
+  });
+
+  it('returns focus to More actions when the row Trash dialog is cancelled with Escape', async () => {
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+    expect(taskApi.softDelete).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Trash confirm button focused and enabled during a held delete, with one request', async () => {
+    let resolveDelete!: (value: { data: undefined }) => void;
+    vi.mocked(taskApi.softDelete).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDelete = resolve;
+      }) as never
+    );
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Move to Trash' });
+    confirm.focus();
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    expect(confirm).toHaveProperty('disabled', false);
+    expect(confirm).toHaveFocus();
+
+    resolveDelete({ data: undefined });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  it('keeps the Trash confirm button focused after a failed delete', async () => {
+    vi.mocked(taskApi.softDelete).mockRejectedValueOnce(new Error('delete failed'));
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Move to Trash' });
+    confirm.focus();
+    fireEvent.click(confirm);
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      /couldn't move this task to Trash/i
+    );
+    expect(confirm).toHaveFocus();
+    expect(confirm).toHaveProperty('disabled', false);
+  });
+
+  it('retries the failed delete operation from the row lifecycle Retry', async () => {
+    vi.mocked(taskApi.softDelete)
+      .mockRejectedValueOnce(new Error('delete failed'))
+      .mockResolvedValueOnce({ data: undefined } as never);
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+    await within(dialog).findByRole('alert');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    retry.focus();
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+    expect(taskApi.archive).not.toHaveBeenCalled();
+    expect(trigger).toHaveFocus();
+  });
+
   // @covers AC-17.3, AC-17.5
   it('renders title and available metadata in the approved two-line order', () => {
     const { container } = renderTaskRow();

@@ -1154,3 +1154,108 @@ for (const viewport of [
     }
   );
 }
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 1280, height: 900 },
+] as const) {
+  test(
+    `keeps focus for panel Archive, Restore, and Trash at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.12'] },
+    async ({ api, page }) => {
+      const neighbour = await api.createTask({ title: uniqueTitle('Panel lifecycle neighbour') });
+      const task = await api.createTask({ title: uniqueTitle('Panel lifecycle target') });
+      await page.setViewportSize(viewport);
+      await page.goto(`/tasks?task=${task.id}`);
+
+      const archiveOrRestore = page.getByRole('button', {
+        name: /^(Archive task|Restore task)$/,
+      });
+      const trash = page.getByRole('button', { name: 'Move to Trash', exact: true });
+      await expect(archiveOrRestore).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading the panel lifecycle Task at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+      await archiveOrRestore.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing the panel lifecycle action at ${viewport.width}x${viewport.height}`,
+      });
+
+      await press(
+        page,
+        'Enter',
+        archiveOrRestore,
+        archiveOrRestore,
+        `after archiving from the panel at ${viewport.width}x${viewport.height}`
+      );
+      await expect(page.getByRole('button', { name: 'Restore task', exact: true })).toBeFocused();
+      await press(
+        page,
+        'Enter',
+        archiveOrRestore,
+        archiveOrRestore,
+        `after restoring from the panel at ${viewport.width}x${viewport.height}`
+      );
+      await expect(page.getByRole('button', { name: 'Archive task', exact: true })).toBeFocused();
+
+      await trash.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing panel Move to Trash at ${viewport.width}x${viewport.height}`,
+      });
+      const cancel = page.getByRole('alertdialog').getByRole('button', {
+        name: 'Cancel',
+        exact: true,
+      });
+      await press(
+        page,
+        'Enter',
+        cancel,
+        trash,
+        `after opening the panel Trash dialog at ${viewport.width}x${viewport.height}`
+      );
+      await press(
+        page,
+        'Escape',
+        trash,
+        cancel,
+        `after closing only the Trash dialog at ${viewport.width}x${viewport.height}`
+      );
+      await expect(page.getByRole('alertdialog')).toHaveCount(0);
+      await expect(trash).toBeFocused();
+      await expect(page.getByRole('heading', { name: task.title, exact: true })).toBeVisible();
+      if (viewport.width < 845) {
+        await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
+      }
+
+      await press(
+        page,
+        'Enter',
+        cancel,
+        trash,
+        `after reopening the panel Trash dialog at ${viewport.width}x${viewport.height}`
+      );
+      const confirm = page.getByRole('alertdialog').getByRole('button', {
+        name: 'Move to Trash',
+        exact: true,
+      });
+      await press(
+        page,
+        'Tab',
+        confirm,
+        cancel,
+        `after reaching panel Trash confirmation at ${viewport.width}x${viewport.height}`
+      );
+      const neighbourOpen = page.locator(`[data-task-row="${neighbour.id}"] [data-task-open]`);
+      await press(
+        page,
+        'Enter',
+        neighbourOpen,
+        confirm,
+        `after confirming panel Trash at ${viewport.width}x${viewport.height}`
+      );
+      await expect(page).toHaveURL(/\/tasks$/);
+      await expect(neighbourOpen).toBeFocused();
+    }
+  );
+}

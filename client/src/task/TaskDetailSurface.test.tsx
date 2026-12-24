@@ -158,6 +158,100 @@ describe('TaskDetailSurface', () => {
     expect(onDeleted).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the header lifecycle button focused after a failed archive and focuses it on Retry', async () => {
+    getSpy.mockResolvedValue(response(detail(7, 'Lifecycle task')) as never);
+    let rejectArchive!: (reason: Error) => void;
+    vi.spyOn(taskApi, 'archive')
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          rejectArchive = reject;
+        }) as never
+      )
+      .mockResolvedValueOnce(
+        response({ ...detail(7, 'Lifecycle task'), archivedAt: '2026-10-24T12:00:00Z' }) as never
+      );
+    const { Wrapper } = createWrapper();
+    render(<TaskDetailSurface taskId={7} surface="panel" />, { wrapper: Wrapper });
+
+    const archive = await screen.findByRole('button', { name: 'Archive task' });
+    archive.focus();
+    fireEvent.click(archive);
+    fireEvent.click(archive);
+    await waitFor(() => expect(taskApi.archive).toHaveBeenCalledWith(7));
+    expect(taskApi.archive).toHaveBeenCalledTimes(1);
+    expect(archive).toHaveAttribute('aria-disabled', 'true');
+    expect(archive).toHaveProperty('disabled', false);
+    expect(archive).toHaveFocus();
+
+    rejectArchive(new Error('archive failed'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't archive this task/i);
+    expect(archive).toHaveFocus();
+
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(archive).toHaveFocus();
+    await waitFor(() => expect(taskApi.archive).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps the full-page lifecycle header focused after Archive succeeds', async () => {
+    getSpy.mockResolvedValue(response(detail(7, 'Lifecycle task')) as never);
+    vi.spyOn(taskApi, 'archive').mockResolvedValue(
+      response({ ...detail(7, 'Lifecycle task'), archivedAt: '2026-10-24T12:00:00Z' }) as never
+    );
+    const { Wrapper } = createWrapper();
+    render(<TaskDetailSurface taskId={7} surface="page" />, { wrapper: Wrapper });
+
+    const archive = await screen.findByRole('button', { name: 'Archive task' });
+    archive.focus();
+    fireEvent.click(archive);
+
+    const restore = await screen.findByRole('button', { name: 'Restore task' });
+    expect(restore).toBe(archive);
+    expect(restore).toHaveFocus();
+  });
+
+  it('returns focus to the panel Move to Trash button when its dialog closes with Escape', async () => {
+    const { deleteSpy } = renderDeleteConfirmation();
+    const opener = await screen.findByRole('button', { name: 'Move to Trash' });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(opener).toHaveFocus();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the panel Trash confirm focused during a held delete and submits once', async () => {
+    getSpy.mockResolvedValue(response(detail(7, 'Lifecycle task')) as never);
+    let resolveDelete!: (value: { data: undefined }) => void;
+    const deleteSpy = vi.spyOn(taskApi, 'softDelete').mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDelete = resolve;
+      }) as never
+    );
+    const { Wrapper } = createWrapper();
+    render(<TaskDetailSurface taskId={7} surface="panel" />, { wrapper: Wrapper });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Move to Trash' });
+    confirm.focus();
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    expect(confirm).toHaveProperty('disabled', false);
+    expect(confirm).toHaveFocus();
+
+    resolveDelete({ data: undefined });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
   it('shows loading then server data and working panel navigation controls', async () => {
     let resolveDetail!: (value: AxiosResponse<TaskDetail>) => void;
     getSpy.mockImplementation(

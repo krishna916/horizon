@@ -32,6 +32,12 @@ criteria:
   - id: BUG-144.10
     text: 'Completing and reopening, with and without the dialog, keeps focus at its table target.'
     level: e2e
+  - id: BUG-144.11
+    text: 'Archiving, restoring and trashing move focus to the neighbour, and cancelling returns to the opener.'
+    level: e2e
+  - id: BUG-144.12
+    text: 'Archive, restore and trash from the panel keep their table targets.'
+    level: e2e
   - id: BUG-144.15
     text: 'Slow or failed list actions keep focus on the control and never steal it after the user moves on.'
     level: any

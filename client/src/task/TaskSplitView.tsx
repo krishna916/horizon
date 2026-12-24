@@ -202,6 +202,7 @@ export function TaskSplitView({
   const [layoutTransition, setLayoutTransition] = useState<LayoutTransitionSnapshot | null>(null);
   const detailHostRef = useRef(detailHost);
   const isOpenRef = useRef(isOpen);
+  const previousIsOpenRef = useRef(isOpen);
 
   useLayoutEffect(() => {
     taskDraftGuardTokenRef.current = taskDraftGuardToken;
@@ -301,6 +302,12 @@ export function TaskSplitView({
     : 0;
   const actualListRatio = innerWidth ? toPercent(listPixels, innerWidth) : listRatio;
   const atOverlayWidth = workspaceWidth > 0 && workspaceWidth < OVERLAY_BELOW_PX;
+  useLayoutEffect(() => {
+    const wasOpen = previousIsOpenRef.current;
+    previousIsOpenRef.current = isOpen;
+    if (wasOpen && !isOpen && !atOverlayWidth) onRestoreFocus?.();
+  }, [atOverlayWidth, isOpen, onRestoreFocus]);
+
   const overlayIsModal =
     taskDraftGuardToken === null
       ? !navigationDrawerOpen
@@ -316,15 +323,12 @@ export function TaskSplitView({
     const snapshot = layoutTransitionRef.current;
     const host = detailHostRef.current;
     const destination = atOverlayWidth ? overlayDetailSlotRef.current : inlineDetailSlotRef.current;
-    if (
-      !snapshot ||
-      !host ||
-      !isOpenRef.current ||
-      !destination ||
-      host.parentElement !== destination
-    ) {
+    if (!snapshot || !host) return;
+    if (!isOpenRef.current) {
+      onRestoreFocus?.();
       return;
     }
+    if (!destination || host.parentElement !== destination) return;
     const activeModal = findOpenModal(overlayContentRef.current);
     if (activeModal) {
       if (!activeModal.contains(document.activeElement)) focusFirstInScope(activeModal);
@@ -410,7 +414,7 @@ export function TaskSplitView({
     if (layoutTransitionRef.current?.id === snapshot.id) {
       layoutTransitionRef.current = null;
     }
-  }, [atOverlayWidth]);
+  }, [atOverlayWidth, onRestoreFocus]);
 
   const updateFromPointer = useCallback(
     (clientX: number) => {
