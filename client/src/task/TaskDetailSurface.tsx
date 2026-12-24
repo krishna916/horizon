@@ -117,7 +117,7 @@ export function TaskDetailSurface({
             />
           )}
         </div>
-        <div className="overflow-y-auto">{content}</div>
+        <div className="overflow-y-auto scroll-py-3">{content}</div>
       </div>
     );
   }
@@ -159,7 +159,7 @@ export function TaskDetailSurface({
           )}
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto">{content}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto scroll-py-3">{content}</div>
     </TaskPanelShell>
   );
 }

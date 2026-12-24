@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { useFocusHandoff } from './useFocusHandoff';
 
 describe('useFocusHandoff', () => {
@@ -13,6 +13,21 @@ describe('useFocusHandoff', () => {
     act(() => result.current.request(() => target));
 
     expect(target).toHaveFocus();
+  });
+
+  it('scrolls a successfully handed-off target into the nearest view', () => {
+    const origin = document.createElement('button');
+    const target = document.createElement('button');
+    const scrollIntoView = vi.fn();
+    target.scrollIntoView = scrollIntoView;
+    document.body.append(origin, target);
+    origin.focus();
+
+    const { result } = renderHook(() => useFocusHandoff());
+    act(() => result.current.request(() => target));
+
+    expect(target).toHaveFocus();
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
   });
 
   it('waits while the target is missing', () => {

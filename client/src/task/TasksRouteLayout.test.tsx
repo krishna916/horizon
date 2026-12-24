@@ -23,6 +23,16 @@ import type { TaskDetail, TaskSummary } from './types';
 import { useEffect, useState } from 'react';
 import { TaskDetailView } from './TaskDetailView';
 
+// JSDOM omits Range geometry methods that ProseMirror calls when focusOnMount scrolls to the cursor.
+if (typeof window.Range.prototype.getClientRects !== 'function') {
+  Object.defineProperty(window.Range.prototype, 'getClientRects', { value: () => [] });
+}
+if (typeof window.Range.prototype.getBoundingClientRect !== 'function') {
+  Object.defineProperty(window.Range.prototype, 'getBoundingClientRect', {
+    value: () => new DOMRect(0, 0, 0, 0),
+  });
+}
+
 const lifecycleTask: TaskSummary = {
   id: 91,
   key: 'TASK-91',

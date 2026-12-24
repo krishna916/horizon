@@ -533,7 +533,7 @@ export function TaskSplitView({
         ref={setInlineDetailSlot}
         data-testid="task-detail-pane"
         hidden={atOverlayWidth || !isOpen}
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto scroll-py-3"
       />
       {/* The draft guard owns focus and modality until its action is resolved. */}
       {workspaceHost && (

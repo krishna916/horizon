@@ -50,6 +50,9 @@ export function useFocusHandoff(): FocusHandoff {
     }
 
     if (target && focusTargetSafely(target, undefined, { allowAriaDisabled: true })) {
+      if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
       pendingRef.current = null;
     }
   });

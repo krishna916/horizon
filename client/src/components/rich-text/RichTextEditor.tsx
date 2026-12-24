@@ -191,7 +191,7 @@ export function RichTextEditor({
   useEffect(() => {
     if (!focusOnMount || !editor || focusedOnMount.current) return;
     focusedOnMount.current = true;
-    editor.commands.focus('end', { scrollIntoView: false });
+    editor.commands.focus('end', { scrollIntoView: true });
   }, [editor, focusOnMount]);
 
   useEffect(() => {

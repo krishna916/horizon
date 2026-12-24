@@ -753,3 +753,112 @@ test.describe('hands focus to and from Task tags', { tag: ['@BUG-144.6'] }, () =
     });
   }
 });
+
+test(
+  'keeps reordered checklist and description focus visible at 1280x360',
+  { tag: ['@BUG-144.3', '@BUG-144.5'] },
+  async ({ api, page }) => {
+    await page.setViewportSize({ width: 1280, height: 360 });
+    const itemTitles = Array.from({ length: 10 }, (_, index) =>
+      uniqueTitle(`Short viewport reorder item ${index + 1}`)
+    );
+    const task = await api.createTask({
+      title: uniqueTitle('Short viewport focus handoff'),
+      description: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: 'Description cursor visibility.' }],
+          },
+        ],
+      },
+      checklist: itemTitles.map((title) => ({ title })),
+    });
+
+    await page.goto(`/tasks?task=${task.id}`);
+    await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+    await expect(checklistRows(page)).toHaveCount(10);
+    await expectUiInvariants(page, {
+      step: 'after loading the ten-item checklist at 1280x360',
+      allowBodyFocus: true,
+    });
+
+    const firstTitle = itemTitles[0];
+    if (firstTitle === undefined) throw new Error('The first checklist item was not created');
+    const reorder = page.getByRole('button', { name: 'Reorder checklist', exact: true });
+    const firstDown = page.getByRole('button', {
+      name: `Move ${firstTitle} down`,
+      exact: true,
+    });
+    await press(page, 'Enter', firstDown, reorder, 'after entering short viewport reorder mode');
+    await press(page, 'Enter', firstDown, firstDown, 'after moving the first short viewport item');
+
+    const saveOrder = page.getByRole('button', { name: 'Save checklist order', exact: true });
+    await press(page, 'Enter', reorder, saveOrder, 'after saving the short viewport checklist');
+    await expect(reorder).toBeInViewport({ ratio: 1 });
+    const topGap = await reorder.evaluate((element) => {
+      let container = element.parentElement;
+      while (container) {
+        const overflowY = window.getComputedStyle(container).overflowY;
+        if (overflowY === 'auto' || overflowY === 'scroll') {
+          return element.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        }
+        container = container.parentElement;
+      }
+      return null;
+    });
+    if (topGap === null) throw new Error('The Reorder checklist button has no scroll container');
+    expect(topGap).toBeGreaterThanOrEqual(4);
+    const reorderControlIsUncovered = await reorder.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      return [rect.top + 1, rect.top + rect.height / 2, rect.bottom - 1].every((y) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit !== null && (hit === element || element.contains(hit));
+      });
+    });
+    expect(reorderControlIsUncovered).toBe(true);
+    expect((await requireTask(api, task.id)).checklist.map(({ title }) => title)).toEqual([
+      ...itemTitles.slice(1, 2),
+      firstTitle,
+      ...itemTitles.slice(2),
+    ]);
+
+    const editDescription = page.getByRole('button', {
+      name: 'Edit task description',
+      exact: true,
+    });
+    const editor = page.getByRole('textbox', { name: 'Task description editor', exact: true });
+    await press(
+      page,
+      'Enter',
+      editor,
+      editDescription,
+      'after opening the short viewport description'
+    );
+    const caretIsVisibleAndUncovered = await editor.evaluate((element) => {
+      const selection = document.getSelection();
+      const anchorNode = selection?.anchorNode;
+      if (
+        !selection?.rangeCount ||
+        !anchorNode ||
+        !element.contains(anchorNode) ||
+        anchorNode.nodeType !== Node.TEXT_NODE ||
+        selection.anchorOffset === 0
+      ) {
+        return false;
+      }
+      const caret = document.createRange();
+      caret.setStart(anchorNode, selection.anchorOffset - 1);
+      caret.setEnd(anchorNode, selection.anchorOffset);
+      const caretRect = caret.getBoundingClientRect();
+      if (caretRect.top < 0 || caretRect.bottom > window.innerHeight) return false;
+      const x = Math.min(window.innerWidth - 1, Math.max(0, caretRect.left + caretRect.width / 2));
+      const y = Math.min(window.innerHeight - 1, Math.max(0, caretRect.top + caretRect.height / 2));
+      const hit = document.elementFromPoint(x, y);
+      return hit !== null && (hit === element || element.contains(hit));
+    });
+    expect(caretIsVisibleAndUncovered).toBe(true);
+  }
+);
