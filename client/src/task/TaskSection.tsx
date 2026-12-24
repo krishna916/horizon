@@ -34,7 +34,7 @@ export function TaskSection({
   };
 
   return (
-    <section aria-labelledby={headingId} className="mt-8">
+    <section data-task-section={title} aria-labelledby={headingId} className="mt-8">
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2
@@ -47,6 +47,7 @@ export function TaskSection({
         </div>
         <button
           type="button"
+          data-task-section-toggle
           aria-label={`${expanded ? 'Collapse' : 'Expand'} ${title} section`}
           aria-expanded={expanded}
           aria-controls={contentId}

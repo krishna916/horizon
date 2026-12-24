@@ -19,6 +19,9 @@ interface TaskSplitViewProps {
   readonly listRatio: number;
   readonly onListRatioChange: (ratio: number) => void;
   readonly onCloseOverlay?: () => void;
+  readonly focusTaskTitle?: boolean;
+  readonly focusCreateTitle?: boolean;
+  readonly onRestoreFocus?: () => boolean;
   readonly overlayLabel?: string;
 }
 
@@ -164,6 +167,9 @@ export function TaskSplitView({
   listRatio,
   onListRatioChange,
   onCloseOverlay = () => {},
+  focusTaskTitle = false,
+  focusCreateTitle = false,
+  onRestoreFocus,
   overlayLabel = 'Task details',
 }: TaskSplitViewProps): React.JSX.Element {
   const { drawerOpen: navigationDrawerOpen, closeDrawer: closeNavigationDrawer } =
@@ -506,8 +512,8 @@ export function TaskSplitView({
     >
       <div
         data-testid="task-list-pane"
-        className={`min-h-0 min-w-0 overflow-y-auto ${atOverlayWidth ? 'flex-1' : 'shrink-0'}`}
-        style={{ width: atOverlayWidth ? undefined : `${listPixels}px` }}
+        className={`min-h-0 min-w-0 overflow-y-auto ${atOverlayWidth || !isOpen ? 'flex-1' : 'shrink-0'}`}
+        style={{ width: atOverlayWidth || !isOpen ? undefined : `${listPixels}px` }}
       >
         {list}
       </div>
@@ -542,6 +548,9 @@ export function TaskSplitView({
           modal={overlayIsModal}
           onGuardEscape={onOverlayGuardEscape}
           onClose={onCloseOverlay}
+          focusTaskTitle={focusTaskTitle}
+          focusCreateTitle={focusCreateTitle}
+          onRestoreFocus={onRestoreFocus}
           ariaLabel={overlayLabel}
           workspaceHost={workspaceHost}
           layoutTransition={layoutTransition !== null}

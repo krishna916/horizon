@@ -23,3 +23,9 @@ criteria:
   - id: BUG-144.7
     text: 'A slow or failed checklist save keeps focus on the activated control and never steals focus after the user moves on.'
     level: any
+  - id: BUG-144.8
+    text: 'Opening a Task keeps the row focused in split view and focuses the title in the overlay; closing returns focus to the row.'
+    level: e2e
+  - id: BUG-144.9
+    text: 'Opening and closing a Task keeps the list scroll position.'
+    level: e2e

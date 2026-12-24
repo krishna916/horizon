@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
+import { StrictMode } from 'react';
 import {
   createMemoryHistory,
   createRootRoute,
@@ -388,6 +389,37 @@ describe('TaskSplitView', () => {
     );
   });
 
+  it('gives a closed list the full pane without waiting for a measured width', () => {
+    render(
+      <TaskSplitView
+        list={
+          <div
+            data-testid="centred-task-list"
+            className="mx-auto w-full max-w-5xl px-6 py-9 sm:px-8"
+          >
+            <p>Long list content</p>
+          </div>
+        }
+        detail={<p>Task details</p>}
+        isOpen={false}
+        listRatio={60}
+        onListRatioChange={vi.fn()}
+      />
+    );
+
+    const listPane = screen.getByTestId('task-list-pane');
+    expect(listPane).toHaveClass('flex-1', 'overflow-y-auto');
+    expect(listPane.style.width).toBe('');
+    expect(screen.getByTestId('centred-task-list')).toHaveClass(
+      'mx-auto',
+      'max-w-5xl',
+      'px-6',
+      'py-9'
+    );
+    expect(screen.queryByRole('separator', { name: 'Resize task list and details' })).toBeNull();
+    expect(screen.getByTestId('task-detail-pane')).toHaveAttribute('hidden');
+  });
+
   it('uses the overlay below 845px and returns to the retained split ratio at 845px', async () => {
     const onListRatioChange = vi.fn();
     render(
@@ -418,6 +450,54 @@ describe('TaskSplitView', () => {
     act(() => TestResizeObserver.instances[0]!.resize(1024));
     await waitFor(() => expect(list).toHaveStyle({ width: '611.4px' }));
     expect(onListRatioChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Create task Title focused when the overlay opens in StrictMode', async () => {
+    function CreateTaskDetail() {
+      const titleRef = useRef<HTMLInputElement>(null);
+      useEffect(() => titleRef.current?.focus(), []);
+      return (
+        <section aria-label="Create task">
+          <button type="button" aria-label="Close create task">
+            Close
+          </button>
+          <label>
+            Title
+            <input id="task-create-title" ref={titleRef} aria-label="Title" />
+          </label>
+        </section>
+      );
+    }
+
+    function CreateTaskSplitHarness() {
+      const [isOpen, setIsOpen] = useState(false);
+      return (
+        <TaskSplitView
+          list={
+            <button type="button" onClick={() => setIsOpen(true)}>
+              Add a task to Active
+            </button>
+          }
+          detail={<CreateTaskDetail />}
+          isOpen={isOpen}
+          listRatio={60}
+          onListRatioChange={vi.fn()}
+          focusCreateTitle
+          overlayLabel="Create task"
+        />
+      );
+    }
+
+    render(
+      <StrictMode>
+        <CreateTaskSplitHarness />
+      </StrictMode>
+    );
+    resizeTaskWorkspace(390);
+    fireEvent.click(screen.getByRole('button', { name: 'Add a task to Active' }));
+
+    const title = await screen.findByRole('textbox', { name: 'Title' });
+    await waitFor(() => expect(title).toHaveFocus());
   });
 
   // @covers AC-100.6

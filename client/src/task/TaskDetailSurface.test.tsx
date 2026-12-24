@@ -273,22 +273,38 @@ describe('TaskDetailSurface', () => {
     expect(getSpy).not.toHaveBeenCalled();
   });
 
-  it('hides cached detail while the session is pending or invalid', async () => {
+  it('shows loading while no user has been verified yet', () => {
+    mockUseCurrentUser.mockReturnValue({
+      data: undefined,
+      isPending: true,
+      isFetching: true,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    const { Wrapper } = createWrapper();
+
+    render(<TaskDetailSurface taskId={7} surface="panel" />, { wrapper: Wrapper });
+
+    expect(screen.getByText('Loading task details…')).toBeInTheDocument();
+    expect(getSpy).not.toHaveBeenCalled();
+  });
+
+  it('shows the session error and hides cached detail after verification fails', async () => {
     getSpy.mockResolvedValue(response(detail(7, 'Cached private task')) as never);
     const { Wrapper } = createWrapper();
     const view = render(<TaskDetailSurface taskId={7} surface="panel" />, { wrapper: Wrapper });
     expect(await screen.findByText('Cached private task')).toBeInTheDocument();
 
     mockUseCurrentUser.mockReturnValue({
-      data: undefined,
+      data: { id: 1, email: 'user-1@example.com' },
       isPending: false,
-      isFetching: true,
-      isError: false,
+      isFetching: false,
+      isError: true,
       refetch: vi.fn(),
     });
     view.rerender(<TaskDetailSurface taskId={7} surface="panel" />);
 
-    expect(screen.getByText('Verifying session…')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/couldn't verify your session/i);
     expect(screen.queryByText('Cached private task')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Task title:/ })).not.toBeInTheDocument();
   });
@@ -296,7 +312,7 @@ describe('TaskDetailSurface', () => {
   it('does not expose one user cache when the same task is selected under another account', async () => {
     getSpy
       .mockResolvedValueOnce(response(detail(7, 'Account one private task')) as never)
-      .mockImplementationOnce(() => new Promise(() => {}) as Promise<AxiosResponse<TaskDetail>>);
+      .mockResolvedValueOnce(response(detail(7, 'Account two task')) as never);
     const { Wrapper } = createWrapper();
     const view = render(<TaskDetailSurface taskId={7} surface="panel" />, { wrapper: Wrapper });
     expect(await screen.findByText('Account one private task')).toBeInTheDocument();
@@ -304,7 +320,7 @@ describe('TaskDetailSurface', () => {
     authenticateAs(2);
     view.rerender(<TaskDetailSurface taskId={7} surface="panel" />);
 
-    expect(screen.getByText('Loading task details…')).toBeInTheDocument();
+    expect(await screen.findByText('Account two task')).toBeInTheDocument();
     expect(screen.queryByText('Account one private task')).not.toBeInTheDocument();
   });
 
@@ -387,9 +403,11 @@ describe('TaskDetailSurface', () => {
     fireEvent.doubleClick(
       await screen.findByRole('button', { name: 'Task title: Draft survives revalidation' })
     );
-    fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), {
+    const titleInput = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(titleInput, {
       target: { value: 'Unsaved same-owner draft' },
     });
+    titleInput.focus();
 
     mockUseCurrentUser.mockReturnValue({
       data: { id: 1, email: 'user-1@example.com' },
@@ -400,14 +418,10 @@ describe('TaskDetailSurface', () => {
     });
     view.rerender(<TaskDetailSurface taskId={7} surface="panel" />);
 
-    expect(screen.getByText('Verifying session…')).toBeVisible();
-    expect(
-      view.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Title"]')?.value
-    ).toBe('Unsaved same-owner draft');
-
-    authenticateAs(1);
-    view.rerender(<TaskDetailSurface taskId={7} surface="panel" />);
-    expect(screen.getByRole('textbox', { name: 'Title' })).toHaveValue('Unsaved same-owner draft');
+    expect(screen.getByRole('textbox', { name: 'Title' })).toBe(titleInput);
+    expect(titleInput).toBeVisible();
+    expect(titleInput).toHaveValue('Unsaved same-owner draft');
+    expect(titleInput).toHaveFocus();
   });
 
   it('forwards completion intent from the panel and leaves the dedicated page unretained', async () => {

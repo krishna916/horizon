@@ -44,13 +44,6 @@ export function TaskDetailSurface({
   let taskForActions: TaskDetail | undefined;
   if (currentUser.isPending) {
     content = <output className="text-sm text-muted-foreground">Loading task details…</output>;
-  } else if (currentUser.isFetching) {
-    content = (
-      <div>
-        <div hidden>{cachedDetailView}</div>
-        <output className="text-sm text-muted-foreground">Verifying session…</output>
-      </div>
-    );
   } else if (currentUser.isError || !currentUser.data) {
     content = (
       <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">

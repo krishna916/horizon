@@ -936,17 +936,18 @@ test.describe('hands focus to and from Task tags', { tag: ['@BUG-144.6'] }, () =
         await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
         await expect(page.getByRole('listbox', { name: 'Tag suggestions' })).toHaveCount(0);
 
-        const taskListHeading = page.locator('[data-task-list-heading]');
+        const taskRow = page.locator(`[data-task-row="${task.id}"] [data-task-open]`);
         await press(
           page,
           'Escape',
-          taskListHeading,
+          taskRow,
           tagInput,
-          'after the second Escape closes Task details'
+          'after the second Escape closes Task details and restores the Task row'
         );
         await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toHaveCount(
           0
         );
+        await expect(taskRow).toBeFocused();
       }
     });
   }

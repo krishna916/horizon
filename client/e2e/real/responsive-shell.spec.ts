@@ -1296,6 +1296,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
       await expectUiInvariants(page, { step: 'after hiding sidebar for Task transition' });
       await page.goto(`/tasks?task=${task.id}`);
+      const taskRow = page.locator(`[data-task-row="${task.id}"] [data-task-open]`);
       await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
       await expect(page.getByTestId('task-split-view')).toHaveAttribute('data-layout', 'split');
       await expect
@@ -1425,12 +1426,11 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       });
       await expect(titleButtonAfterCancel).toBeVisible();
       await expectUiInvariants(page, { step: 'after cancelling Task title edit' });
-      const allTasksHeading = page.getByRole('heading', { name: 'All Tasks', level: 1 });
-      await pressAndExpectFocus(page, 'Escape', allTasksHeading, {
-        step: 'close Task overlay with Escape and focus All Tasks heading',
+      await pressAndExpectFocus(page, 'Escape', taskRow, {
+        step: 'close Task overlay with Escape and focus its Task row',
       });
       await expect(taskDialog).toHaveCount(0);
-      await expect(allTasksHeading).toBeFocused();
+      await expect(taskRow).toBeFocused();
       await expect
         .poll(() =>
           page.evaluate(

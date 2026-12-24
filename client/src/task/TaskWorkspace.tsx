@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import type { Dispatch, SetStateAction } from 'react';
+import type { Dispatch, JSX, SetStateAction } from 'react';
 import { useCurrentUser } from '@/user/hooks/useCurrentUser';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { classifyTasks } from './task-view';
 import { sortTaskSections } from './task-sort';
 import type { TaskSortMode } from './task-sort';
@@ -58,6 +59,7 @@ export function TaskWorkspace({
   const viewState = controlledViewState ?? localViewState;
   const updateViewState = setControlledViewState ?? setLocalViewState;
   const currentUser = useCurrentUser();
+  const { request: requestTaskFocus } = useFocusHandoff();
   const userId = currentUser.isPending || currentUser.isError ? undefined : currentUser.data?.id;
   const verifiedUserId = useRef<number | undefined>(undefined);
   const taskQuery = useTaskList(userId);
@@ -112,6 +114,62 @@ export function TaskWorkspace({
       })
     : undefined;
   const sortedSections = sections ? sortTaskSections(sections, viewState.sortMode) : undefined;
+  const previousTaskIdRef = useRef<number | null>(null);
+  const lastSelectedTaskIdRef = useRef<number | null>(null);
+
+  const focusTask = useCallback(
+    (taskId: number) => {
+      let section: 'Active' | 'Completed' | 'Archived' | null = null;
+      if (sortedSections?.active.some((task) => task.id === taskId)) section = 'Active';
+      else if (sortedSections?.completed.some((task) => task.id === taskId)) section = 'Completed';
+      else if (sortedSections?.archived.some((task) => task.id === taskId)) section = 'Archived';
+
+      const rowsCanRender =
+        sortedSections !== undefined &&
+        !currentUser.isPending &&
+        !currentUser.isError &&
+        !taskQuery.isPending &&
+        !taskQuery.isError;
+      if (!rowsCanRender || section === null || !viewState.expanded[section]) {
+        requestTaskFocus(() => document.querySelector<HTMLElement>('[data-task-list-heading]'));
+        return;
+      }
+
+      requestTaskFocus(() =>
+        document.querySelector<HTMLElement>(`[data-task-row="${taskId}"] [data-task-open]`)
+      );
+    },
+    [
+      currentUser.isError,
+      currentUser.isPending,
+      sortedSections,
+      requestTaskFocus,
+      taskQuery.isError,
+      taskQuery.isPending,
+      viewState.expanded,
+    ]
+  );
+
+  const restoreTaskFocus = useCallback(() => {
+    const taskId = lastSelectedTaskIdRef.current;
+    if (taskId === null) return false;
+    focusTask(taskId);
+    return true;
+  }, [focusTask]);
+
+  useLayoutEffect(() => {
+    if (selection.kind === 'valid') {
+      previousTaskIdRef.current = selection.id;
+      lastSelectedTaskIdRef.current = selection.id;
+    } else if (selection.kind === 'create') {
+      previousTaskIdRef.current = null;
+      lastSelectedTaskIdRef.current = null;
+    } else {
+      const previousTaskId = previousTaskIdRef.current;
+      if (previousTaskId !== null) focusTask(previousTaskId);
+      previousTaskIdRef.current = null;
+    }
+  }, [focusTask, selection]);
 
   function updateSectionExpanded(title: 'Active' | 'Completed' | 'Archived', expanded: boolean) {
     updateViewState((current) => ({
@@ -214,10 +272,6 @@ export function TaskWorkspace({
     workspaceContent = (
       <output className="py-8 text-sm text-muted-foreground">Loading your Tasks workspace…</output>
     );
-  } else if (currentUser.isFetching) {
-    workspaceContent = (
-      <output className="py-8 text-sm text-muted-foreground">Verifying session…</output>
-    );
   } else if (currentUser.isError || !currentUser.data) {
     workspaceContent = (
       <div role="alert" className="flex flex-wrap items-center gap-3 py-8 text-sm">
@@ -317,35 +371,39 @@ export function TaskWorkspace({
     </header>
   );
 
+  let taskPanel: JSX.Element | null = null;
   if (selection.kind !== 'none') {
-    const taskPanel =
+    taskPanel =
       selection.kind === 'create' ? (
         userId !== undefined ? (
-          <>
-            <div hidden={currentUser.isFetching}>
-              <TaskCreateSurface
-                key={userId}
-                userId={userId}
-                canAutoFocusTitle={!currentUser.isFetching}
-                onCreated={onCreated}
-                onDirtyChange={onCreationDirtyChange}
-                onSubmittingChange={onCreationSubmittingChange}
-                onCancel={onCancelCreate}
-                onDismiss={onClosePanel ?? (() => {})}
-              />
-            </div>
-            {currentUser.isFetching && (
-              <TaskPanelShell ariaLabel="Create task">
-                <div className="flex h-full items-center px-6">
-                  <output className="text-sm text-muted-foreground">Verifying your session…</output>
-                </div>
-              </TaskPanelShell>
-            )}
-          </>
+          <TaskCreateSurface
+            key={userId}
+            userId={userId}
+            onCreated={onCreated}
+            onDirtyChange={onCreationDirtyChange}
+            onSubmittingChange={onCreationSubmittingChange}
+            onCancel={onCancelCreate}
+            onDismiss={onClosePanel ?? (() => {})}
+          />
         ) : (
           <TaskPanelShell ariaLabel="Create task">
             <div className="flex h-full items-center px-6">
-              <output className="text-sm text-muted-foreground">Verifying your session…</output>
+              {currentUser.isError ? (
+                <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+                  <p className="text-muted-foreground">
+                    We couldn&apos;t verify your session. Please try again.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void currentUser.refetch()}
+                    className="rounded-md border border-border px-3 py-1.5 font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Retry session
+                  </button>
+                </div>
+              ) : (
+                <output className="text-sm text-muted-foreground">Loading task creation…</output>
+              )}
             </div>
           </TaskPanelShell>
         )
@@ -363,31 +421,32 @@ export function TaskWorkspace({
           }
         />
       );
-
-    return (
-      <TaskSplitView
-        list={
-          <div className="w-full px-6 py-9 sm:px-8">
-            {taskHeader}
-            {visibilityControls}
-            {workspaceContent}
-          </div>
-        }
-        detail={<div className="h-full min-h-[360px] py-9">{taskPanel}</div>}
-        isOpen
-        listRatio={listRatio}
-        onListRatioChange={onListRatioChange}
-        onCloseOverlay={onClosePanel}
-        overlayLabel={selection.kind === 'create' ? 'Create task' : 'Task details'}
-      />
-    );
   }
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-6 py-9 sm:px-8">
-      {taskHeader}
-      {visibilityControls}
-      {workspaceContent}
-    </div>
+    <TaskSplitView
+      list={
+        <div
+          className={
+            selection.kind === 'none'
+              ? 'mx-auto w-full max-w-5xl px-6 py-9 sm:px-8'
+              : 'w-full px-6 py-9 sm:px-8'
+          }
+        >
+          {taskHeader}
+          {visibilityControls}
+          {workspaceContent}
+        </div>
+      }
+      detail={taskPanel ? <div className="h-full min-h-[360px] py-9">{taskPanel}</div> : null}
+      isOpen={selection.kind !== 'none'}
+      listRatio={listRatio}
+      onListRatioChange={onListRatioChange}
+      onCloseOverlay={onClosePanel}
+      focusTaskTitle={selection.kind === 'valid'}
+      focusCreateTitle={selection.kind === 'create'}
+      onRestoreFocus={restoreTaskFocus}
+      overlayLabel={selection.kind === 'create' ? 'Create task' : 'Task details'}
+    />
   );
 }

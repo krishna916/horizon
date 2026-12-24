@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AxiosResponse } from 'axios';
+import { StrictMode, useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { taskApi } from './api';
@@ -50,6 +51,27 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+class TestResizeObserver {
+  static instances: TestResizeObserver[] = [];
+  callback: ResizeObserverCallback;
+  target: Element | null = null;
+
+  constructor(callback: ResizeObserverCallback) {
+    this.callback = callback;
+    TestResizeObserver.instances.push(this);
+  }
+  observe(target: Element) {
+    this.target = target;
+  }
+  disconnect() {}
+  resize(width: number) {
+    this.callback(
+      [{ target: this.target!, contentRect: { width } as DOMRectReadOnly } as ResizeObserverEntry],
+      this as unknown as ResizeObserver
+    );
+  }
+}
+
 function createWrapper() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -92,6 +114,7 @@ describe('TaskWorkspace', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -152,12 +175,14 @@ describe('TaskWorkspace', () => {
     expect(screen.queryByText(/TASK-/)).not.toBeInTheDocument();
   });
 
-  it('shows a session-verification state instead of cached tasks during revalidation', async () => {
+  it('keeps the same Task row and its focus during same-owner revalidation', async () => {
     listSpy.mockResolvedValue(response([task(1, 'Cached private task')]) as never);
     const { Wrapper } = createWrapper();
     const view = render(<TaskWorkspace />, { wrapper: Wrapper });
 
-    expect(await screen.findByText('Cached private task')).toBeInTheDocument();
+    const row = await screen.findByRole('button', { name: /^Open Cached private task\b/ });
+    row.focus();
+    expect(row).toHaveFocus();
     mockUseCurrentUser.mockReturnValue({
       data: { id: 1, email: 'user-1@example.com' },
       isPending: false,
@@ -167,13 +192,14 @@ describe('TaskWorkspace', () => {
     });
     view.rerender(<TaskWorkspace />);
 
-    expect(screen.getByRole('status')).toHaveTextContent('Verifying session…');
+    expect(screen.getByRole('button', { name: /^Open Cached private task\b/ })).toBe(row);
+    expect(row).toBeVisible();
+    expect(row).toHaveFocus();
     expect(screen.getByRole('combobox', { name: 'Sort' })).toBeInTheDocument();
-    expect(screen.queryByText('Cached private task')).not.toBeInTheDocument();
     expect(listSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('hides the create draft while the same account is being revalidated and restores it afterward', async () => {
+  it('keeps the create draft, editor nodes, and focus during same-owner revalidation', async () => {
     listSpy.mockResolvedValue(response([]));
     const { Wrapper } = createWrapper();
     const onDirtyChange = vi.fn();
@@ -185,12 +211,15 @@ describe('TaskWorkspace', () => {
     const title = await screen.findByRole('textbox', { name: 'Title' });
     fireEvent.change(title, { target: { value: 'Private same-user draft' } });
     const description = screen.getByLabelText('Description (optional) editor');
-    fireEvent.paste(description, {
-      clipboardData: {
-        getData: (type: string) =>
-          type === 'text/plain' ? 'Keep this through session verification.' : '',
-      },
+    await act(async () => {
+      fireEvent.paste(description, {
+        clipboardData: {
+          getData: (type: string) =>
+            type === 'text/plain' ? 'Keep this through session verification.' : '',
+        },
+      });
     });
+    title.focus();
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
 
     mockUseCurrentUser.mockReturnValue({
@@ -203,22 +232,80 @@ describe('TaskWorkspace', () => {
       <TaskWorkspace selection={{ kind: 'create' }} onCreationDirtyChange={onDirtyChange} />
     );
 
-    expect(screen.getByText('Verifying your session…')).toBeInTheDocument();
-    expect(screen.queryByRole('textbox', { name: 'Title' })).not.toBeInTheDocument();
-    expect(screen.queryByText('Private same-user draft')).not.toBeInTheDocument();
-
-    authenticateAs(1);
-    view.rerender(
-      <TaskWorkspace selection={{ kind: 'create' }} onCreationDirtyChange={onDirtyChange} />
-    );
-
-    expect(await screen.findByRole('textbox', { name: 'Title' })).toHaveValue(
-      'Private same-user draft'
-    );
-    expect(screen.getByLabelText('Description (optional) editor')).toHaveTextContent(
-      'Keep this through session verification.'
-    );
+    expect(screen.getByRole('textbox', { name: 'Title' })).toBe(title);
+    expect(title).toBeVisible();
+    expect(title).toHaveValue('Private same-user draft');
+    expect(title).toHaveFocus();
+    expect(screen.getByLabelText('Description (optional) editor')).toBe(description);
+    expect(description).toHaveTextContent('Keep this through session verification.');
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it('autofocuses a newly opened create form during same-owner revalidation', async () => {
+    listSpy.mockResolvedValue(response([]));
+    mockUseCurrentUser.mockReturnValue({
+      data: { id: 1, email: 'user-1@example.com' },
+      isPending: false,
+      isFetching: true,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace selection={{ kind: 'create' }} />, { wrapper: Wrapper });
+
+    const title = await screen.findByRole('textbox', { name: 'Title' });
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(title).toBeVisible();
+  });
+
+  it('removes the previous account rows when a different user is verified', async () => {
+    listSpy
+      .mockResolvedValueOnce(response([task(1, 'Account one private task')]) as never)
+      .mockResolvedValueOnce(response([task(2, 'Account two task')]) as never);
+    const { Wrapper } = createWrapper();
+    const view = render(<TaskWorkspace />, { wrapper: Wrapper });
+
+    expect(await screen.findByText('Account one private task')).toBeInTheDocument();
+    authenticateAs(2);
+    view.rerender(<TaskWorkspace />);
+
+    expect(await screen.findByText('Account two task')).toBeInTheDocument();
+    expect(screen.queryByText('Account one private task')).not.toBeInTheDocument();
+  });
+
+  it('shows a loading state in the create panel until a user is available', () => {
+    mockUseCurrentUser.mockReturnValue({
+      data: undefined,
+      isPending: true,
+      isFetching: true,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace selection={{ kind: 'create' }} />, { wrapper: Wrapper });
+
+    const panel = screen.getByRole('region', { name: 'Create task' });
+    expect(within(panel).getByRole('status')).toHaveTextContent(/loading/i);
+    expect(within(panel).queryByRole('textbox', { name: 'Title' })).not.toBeInTheDocument();
+  });
+
+  it('shows a session error and Retry in the create panel after verification fails', () => {
+    mockUseCurrentUser.mockReturnValue({
+      data: undefined,
+      isPending: false,
+      isFetching: false,
+      isError: true,
+      refetch: vi.fn(),
+    });
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace selection={{ kind: 'create' }} />, { wrapper: Wrapper });
+
+    const panel = screen.getByRole('region', { name: 'Create task' });
+    expect(within(panel).getByRole('alert')).toHaveTextContent(/couldn't verify your session/i);
+    expect(within(panel).getByRole('button', { name: 'Retry session' })).toBeInTheDocument();
   });
 
   it('resets drafts on account change and ignores an old account create response', async () => {
@@ -997,6 +1084,137 @@ describe('TaskWorkspace', () => {
     expect(screen.getByRole('checkbox', { name: 'Reopen TASK-1' })).toBeInTheDocument();
     expect(screen.getAllByText('Retained across controls')).toHaveLength(1);
     expect(listSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the same focused row mounted when a split Task opens and closes', async () => {
+    listSpy.mockResolvedValue(response([task(7, 'Task opened from its row')]) as never);
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
+      return (
+        <TaskWorkspace
+          selection={
+            selectedTaskId === null ? { kind: 'none' } : { kind: 'valid', id: selectedTaskId }
+          }
+          onSelectTask={setSelectedTaskId}
+          onClosePanel={() => setSelectedTaskId(null)}
+        />
+      );
+    }
+
+    render(
+      <StrictMode>
+        <Harness />
+      </StrictMode>,
+      { wrapper: Wrapper }
+    );
+    const opener = await screen.findByRole('button', { name: /^Open Task opened from its row\b/ });
+    const listPane = screen.getByTestId('task-list-pane');
+    expect(listPane).toHaveClass('flex-1', 'overflow-y-auto');
+    expect(listPane.firstElementChild).toHaveClass(
+      'mx-auto',
+      'w-full',
+      'max-w-5xl',
+      'px-6',
+      'py-9'
+    );
+    opener.focus();
+    fireEvent.click(opener);
+
+    expect(await screen.findByRole('button', { name: 'Close task details' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Open Task opened from its row\b/ })).toBe(opener);
+    expect(opener).toHaveFocus();
+
+    screen.getByRole('button', { name: 'Close task details' }).focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Close task details' }));
+
+    expect(screen.getByRole('button', { name: /^Open Task opened from its row\b/ })).toBe(opener);
+    expect(opener).toHaveFocus();
+  });
+
+  it('focuses the list heading when closing a Task with its section collapsed', async () => {
+    listSpy.mockResolvedValue(response([task(8, 'Task in a collapsed section')]) as never);
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
+      return (
+        <TaskWorkspace
+          selection={
+            selectedTaskId === null ? { kind: 'none' } : { kind: 'valid', id: selectedTaskId }
+          }
+          onSelectTask={setSelectedTaskId}
+          onClosePanel={() => setSelectedTaskId(null)}
+        />
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    const opener = await screen.findByRole('button', {
+      name: /^Open Task in a collapsed section\b/,
+    });
+    fireEvent.click(opener);
+    const collapse = await screen.findByRole('button', { name: 'Collapse Active section' });
+    collapse.focus();
+    fireEvent.click(collapse);
+    expect(opener).not.toBeVisible();
+
+    const close = screen.getByRole('button', { name: 'Close task details' });
+    close.focus();
+    fireEvent.click(close);
+
+    expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus();
+  });
+
+  it('focuses the loaded Task title in an overlay and restores the row on close', async () => {
+    listSpy.mockResolvedValue(response([task(9, 'Task with late overlay details')]) as never);
+    const detailRequest = deferred<AxiosResponse<TaskDetail>>();
+    vi.spyOn(taskApi, 'get').mockReturnValue(detailRequest.promise as never);
+    TestResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
+      return (
+        <TaskWorkspace
+          selection={
+            selectedTaskId === null ? { kind: 'none' } : { kind: 'valid', id: selectedTaskId }
+          }
+          onSelectTask={setSelectedTaskId}
+          onClosePanel={() => setSelectedTaskId(null)}
+        />
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    const opener = await screen.findByRole('button', {
+      name: /^Open Task with late overlay details\b/,
+    });
+    const resizeObserver = TestResizeObserver.instances[0];
+    if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+    act(() => resizeObserver.resize(390));
+    opener.focus();
+    fireEvent.click(opener);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Task details' });
+    expect(dialog).toHaveFocus();
+    await waitFor(() => expect(taskApi.get).toHaveBeenCalledWith(9));
+    expect(screen.queryByText(/Verifying session/i)).not.toBeInTheDocument();
+    await act(async () => {
+      detailRequest.resolve({ data: detail(9, 'Task with late overlay details') } as never);
+      await detailRequest.promise;
+    });
+
+    const title = await screen.findByRole('button', {
+      name: 'Task title: Task with late overlay details',
+    });
+    await waitFor(() => expect(title).toHaveFocus());
+    const close = screen.getByRole('button', { name: 'Close task details' });
+    close.focus();
+    fireEvent.click(close);
+    await waitFor(() => expect(opener).toHaveFocus());
   });
 
   it('keeps the task list visible beside the selected private detail and wires panel actions', async () => {

@@ -1,13 +1,16 @@
 import { Dialog } from 'radix-ui';
 import type { ReactNode } from 'react';
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import { focusFirstInScope, isValidFocusTarget } from '@/lib/focus';
+import { focusFirstInScope, focusTargetSafely, isValidFocusTarget } from '@/lib/focus';
 
 interface TaskOverlayProps {
   readonly open: boolean;
   readonly modal?: boolean;
   readonly onGuardEscape?: (event: Event) => void;
   readonly onClose: () => void;
+  readonly focusTaskTitle?: boolean;
+  readonly focusCreateTitle?: boolean;
+  readonly onRestoreFocus?: () => boolean;
   readonly ariaLabel?: string;
   readonly children?: ReactNode;
   readonly workspaceHost: HTMLElement;
@@ -22,6 +25,9 @@ export function TaskOverlay({
   modal = true,
   onGuardEscape,
   onClose,
+  focusTaskTitle = false,
+  focusCreateTitle = false,
+  onRestoreFocus,
   ariaLabel = 'Task details',
   children,
   workspaceHost,
@@ -31,10 +37,12 @@ export function TaskOverlay({
   onDetailSlotChange,
 }: TaskOverlayProps): React.JSX.Element {
   const openerRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const hasOpenedRef = useRef(false);
   const previousModalRef = useRef(modal);
   const setContentRef = useCallback(
     (element: HTMLDivElement | null) => {
+      contentRef.current = element;
       onContentChange?.(element);
     },
     [onContentChange]
@@ -112,6 +120,23 @@ export function TaskOverlay({
             }
             openerRef.current =
               document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            if (focusTaskTitle) {
+              event.preventDefault();
+              const content = contentRef.current;
+              const title = content?.querySelector<HTMLElement>('[data-task-field-read="title"]');
+              if (!title || !focusTargetSafely(title, content)) {
+                if (content) focusTargetSafely(content, content);
+              }
+              return;
+            }
+            if (focusCreateTitle) {
+              event.preventDefault();
+              const content = contentRef.current;
+              const title = content?.querySelector<HTMLElement>('#task-create-title');
+              if (!title || !focusTargetSafely(title, content)) {
+                if (content) focusTargetSafely(content, content);
+              }
+            }
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -120,6 +145,7 @@ export function TaskOverlay({
               onLayoutTransitionFocus?.();
               return;
             }
+            if (onRestoreFocus?.()) return;
             const opener = openerRef.current;
             const fallback =
               document.querySelector<HTMLElement>('[data-task-list-heading]') ??

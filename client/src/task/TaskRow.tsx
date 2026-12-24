@@ -40,7 +40,10 @@ export function TaskRow({
   });
 
   return (
-    <li className="flex items-start gap-3 border-b border-border px-4 py-4 last:border-b-0 sm:px-6">
+    <li
+      data-task-row={task.id}
+      className="flex items-start gap-3 border-b border-border px-4 py-4 last:border-b-0 sm:px-6"
+    >
       <TaskCompletionToggle
         taskKey={task.key}
         completed={completion.completed}
@@ -49,6 +52,7 @@ export function TaskRow({
       <div className="min-w-0 flex-1">
         <button
           type="button"
+          data-task-open
           aria-pressed={selected}
           onClick={() => onOpen(task.id)}
           className={`relative block w-full min-w-0 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? 'bg-muted/70' : ''}`}

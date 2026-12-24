@@ -1,4 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { MockSession, createMockTask } from '../support/mock-session';
+import { pressAndExpectFocus } from '../support/keyboard';
+import { expectUiInvariants } from '../support/ui-invariants';
 
 type ChecklistItem = {
   id: number;
@@ -318,3 +321,143 @@ test(
     }
   }
 );
+
+test('keeps the list row and scroll position through open and close session checks', async ({
+  page,
+}) => {
+  const session = new MockSession();
+  const tasks = Array.from({ length: 40 }, (_, index) =>
+    createMockTask(41 + index, `Account A scroll task ${index + 1}`, 'Saved description')
+  );
+  session.tasksByUser.set(1, tasks);
+  await session.install(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/tasks');
+  await page.waitForLoadState('networkidle');
+  const listPane = page.getByTestId('task-list-pane');
+  const rows = page.getByRole('region', { name: 'Active' }).getByRole('button', { name: /^Open / });
+  await expect(rows).toHaveCount(40);
+  await expectUiInvariants(page, {
+    step: 'after loading the mocked Task list',
+    allowBodyFocus: true,
+  });
+
+  await listPane.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const row = rows.nth(35);
+  await row.focus();
+  await expectUiInvariants(page, { step: 'after focusing a lower mocked Task row' });
+  const scrollTop = await listPane.evaluate((element) => element.scrollTop);
+
+  const opening = session.pauseNextMe();
+  session.queueMeResponse(page, 'deferred');
+  await pressAndExpectFocus(page, 'Enter', row, {
+    target: row,
+    step: 'while opening a Task with /users/me held',
+  });
+  await opening.started;
+  await expect(row).toBeVisible();
+  await expect(row).toBeFocused();
+  expect(await listPane.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  await expectUiInvariants(page, { step: 'while the Task open session check is held' });
+  session.releaseDeferredMe();
+  await opening.releasePromise;
+  await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  await expectUiInvariants(page, { step: 'after the Task open session check resolves' });
+
+  const closing = session.pauseNextMe();
+  session.queueMeResponse(page, 'deferred');
+  const close = page.getByRole('button', { name: 'Close task details', exact: true });
+  await close.focus();
+  await expectUiInvariants(page, { step: 'after focusing Close task details before closing' });
+  await pressAndExpectFocus(page, 'Enter', row, {
+    target: close,
+    step: 'while closing a Task with /users/me held',
+  });
+  await closing.started;
+  await expect(row).toBeVisible();
+  await expect(row).toBeFocused();
+  expect(await listPane.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  await expectUiInvariants(page, { step: 'while the Task close session check is held' });
+  session.releaseDeferredMe();
+  await closing.releasePromise;
+  await expect(page).toHaveURL(/\/tasks$/);
+  await expect(row).toBeVisible();
+  await expect(row).toBeFocused();
+  expect(await listPane.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  await expectUiInvariants(page, { step: 'after the Task close session check resolves' });
+});
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 1280, height: 800 },
+] as const) {
+  test(`browser Back restores the Task row at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await installTaskApi(page);
+    await page.setViewportSize(viewport);
+    await page.goto('/tasks');
+    await page.waitForLoadState('networkidle');
+    const row = page.getByRole('button', { name: /^Open Checklist focus task/ });
+    await expect(row).toBeVisible();
+    await expectUiInvariants(page, {
+      step: `after loading the mocked list at ${viewport.width}x${viewport.height}`,
+      allowBodyFocus: true,
+    });
+
+    await row.focus();
+    await expectUiInvariants(page, {
+      step: `after focusing the mocked Task row at ${viewport.width}x${viewport.height}`,
+    });
+    const title = page.getByRole('button', {
+      name: 'Task title: Checklist focus task',
+      exact: true,
+    });
+    await pressAndExpectFocus(page, 'Enter', viewport.width < 845 ? title : row, {
+      target: row,
+      step: `after opening the mocked Task at ${viewport.width}x${viewport.height}`,
+    });
+    await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: `after the mocked Task opens at ${viewport.width}x${viewport.height}`,
+    });
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/tasks$/);
+    await expectUiInvariants(page, {
+      step: `after browser Back at ${viewport.width}x${viewport.height}`,
+      allowBodyFocus: true,
+    });
+    await expect(row).toBeVisible();
+    await expect(row).toBeFocused();
+  });
+}
+
+test('keeps private content hidden during a held window-focus session check', async ({ page }) => {
+  const session = new MockSession();
+  await session.install(page);
+  await page.goto('/tasks?task=41');
+  await page.waitForLoadState('networkidle');
+  await expect(page.getByText('Account A private task').first()).toBeVisible();
+  await expect(page.getByText('account-a@example.com')).toBeVisible();
+
+  const paused = session.pauseNextMe();
+  session.queueMeResponse(page, 'deferred');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await paused.started;
+
+  const privateContent = page.getByTestId('private-content');
+  await expect(privateContent).toHaveAttribute('aria-hidden', 'true');
+  await expect(privateContent).toBeHidden();
+  await expect(page.getByRole('status').filter({ visible: true }).last()).toContainText(
+    'Verifying session'
+  );
+
+  session.releaseDeferredMe();
+  await paused.releasePromise;
+  await expect(privateContent).toHaveAttribute('aria-hidden', 'false');
+  await expect(page.getByText('Account A private task').first()).toBeVisible();
+});

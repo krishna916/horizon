@@ -53,10 +53,7 @@ export function TasksRouteLayout() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const currentUser = useCurrentUser();
   const sessionVerified =
-    currentUser.data !== undefined &&
-    !currentUser.isPending &&
-    !currentUser.isFetching &&
-    !currentUser.isError;
+    currentUser.data !== undefined && !currentUser.isPending && !currentUser.isError;
   const lifecycleOwnerKey = currentUser.isError ? 'no-user' : (currentUser.data?.id ?? 'no-user');
   const layoutSessionKey = `${lifecycleOwnerKey}:${pathname.startsWith('/tasks') ? 'tasks' : 'outside'}`;
 
@@ -68,10 +65,12 @@ export function TasksRouteLayout() {
           listRatio={listRatio}
           setListRatio={setListRatio}
         >
-          <div className="h-full min-h-0 w-full">
+          <div data-testid="tasks-route-frame" className="flex h-full min-h-0 w-full flex-col">
             <TasksRouteReconciler />
             {sessionVerified && <TaskLifecycleNoticeList />}
-            <Outlet />
+            <div data-testid="tasks-route-outlet" className="min-h-0 flex-1 overflow-y-auto">
+              <Outlet />
+            </div>
           </div>
         </TasksLayoutSession>
       </TaskLifecycleProvider>

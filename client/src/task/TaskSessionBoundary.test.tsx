@@ -62,7 +62,7 @@ describe('TaskWorkspace session boundary', () => {
     vi.restoreAllMocks();
   });
 
-  it('hides cached tasks while revalidating a shared session changed in another tab', async () => {
+  it('keeps verified Tasks visible during same-owner revalidation and drops them after an owner change', async () => {
     let resolveCurrentUser!: (result: AxiosResponse<CurrentUserResponse>) => void;
     let sharedSessionUserId = 1;
     const currentUserSpy = vi.spyOn(userApi, 'getCurrentUser');
@@ -100,6 +100,8 @@ describe('TaskWorkspace session boundary', () => {
     expect(
       await screen.findByRole('heading', { name: 'Account one private detail' })
     ).toBeInTheDocument();
+    const accountOneRow = screen.getByRole('button', { name: /^Open Account one private task\b/ });
+    accountOneRow.focus();
 
     act(() => focusManager.setFocused(false));
     sharedSessionUserId = 2;
@@ -107,11 +109,13 @@ describe('TaskWorkspace session boundary', () => {
     act(() => focusManager.setFocused(true));
 
     await waitFor(() => expect(currentUserSpy).toHaveBeenCalledTimes(2));
-    expect(await screen.findAllByText('Verifying session…')).toHaveLength(2);
-    expect(screen.queryByText('Account one private task')).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('heading', { name: 'Account one private detail' })
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Open Account one private task\b/ })).toBe(
+      accountOneRow
+    );
+    expect(accountOneRow).toBeVisible();
+    expect(accountOneRow).toHaveFocus();
+    expect(screen.getByText('Account one private task')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Account one private detail' })).toBeInTheDocument();
     expect(taskListSpy).toHaveBeenCalledTimes(1);
 
     await act(async () => {

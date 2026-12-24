@@ -365,16 +365,18 @@ const CASES: readonly LayerCase[] = [
     action: 'Escape',
     reProvesAc1006: true,
     setup: setupTaskOverlayFromUrl,
-    act: async ({ page }) => {
-      const allTasksHeading = page.getByRole('heading', { name: 'All Tasks', level: 1 });
-      await pressAndExpectFocus(page, 'Escape', allTasksHeading);
+    act: async ({ page, taskRow }) => {
+      const row = requireValue(taskRow, 'Task row');
+      await pressAndExpectFocus(page, 'Escape', row);
       await expect(getTaskDialog(page)).toHaveCount(0);
       await expect(page).toHaveURL(/\/tasks\/?$/);
+      await expect(row).toBeFocused();
     },
-    expectAfter: async ({ page }) => {
+    expectAfter: async ({ page, taskRow }) => {
+      const row = requireValue(taskRow, 'Task row');
       await expect(getTaskDialog(page)).toHaveCount(0);
       await expect(page).toHaveURL(/\/tasks\/?$/);
-      await expect(page.getByRole('heading', { name: 'All Tasks', level: 1 })).toBeFocused();
+      await expect(row).toBeFocused();
     },
   },
   {
@@ -382,15 +384,18 @@ const CASES: readonly LayerCase[] = [
     action: 'backdrop click',
     reProvesAc1006: true,
     setup: setupTaskOverlayFromUrl,
-    act: async ({ page }) => {
+    act: async ({ page, taskRow }) => {
+      const row = requireValue(taskRow, 'Task row');
       await page.getByTestId('task-overlay-backdrop').click({ position: { x: 8, y: 8 } });
       await expect(getTaskDialog(page)).toHaveCount(0);
       await expect(page).toHaveURL(/\/tasks\/?$/);
+      await expect(row).toBeFocused();
     },
-    expectAfter: async ({ page }) => {
+    expectAfter: async ({ page, taskRow }) => {
+      const row = requireValue(taskRow, 'Task row');
       await expect(getTaskDialog(page)).toHaveCount(0);
       await expect(page).toHaveURL(/\/tasks\/?$/);
-      await expect(page.getByRole('heading', { name: 'All Tasks', level: 1 })).toBeFocused();
+      await expect(row).toBeFocused();
     },
   },
   {
@@ -401,9 +406,12 @@ const CASES: readonly LayerCase[] = [
       await createTaskList(ctx, false);
       await ctx.page.setViewportSize({ width: 844, height: 844 });
     },
-    act: async ({ page, taskId, taskRow }) => {
-      const openFullPage = page.getByRole('button', { name: 'Open full page', exact: true });
-      await pressAndExpectFocus(page, 'Enter', openFullPage, {
+    act: async ({ page, taskId, taskRow, title }) => {
+      const taskTitleButton = page.getByRole('button', {
+        name: `Task title: ${requireValue(title, 'Task title')}`,
+        exact: true,
+      });
+      await pressAndExpectFocus(page, 'Enter', taskTitleButton, {
         target: requireValue(taskRow, 'Task row'),
       });
       await expect(getTaskDialog(page)).toBeVisible();
@@ -411,9 +419,14 @@ const CASES: readonly LayerCase[] = [
         new RegExp(`[?&]task=${requireValue(taskId, 'Task id')}(?:&|$)`)
       );
     },
-    expectAfter: async ({ page }) => {
+    expectAfter: async ({ page, title }) => {
       await expect(getTaskDialog(page)).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Open full page', exact: true })).toBeFocused();
+      await expect(
+        page.getByRole('button', {
+          name: `Task title: ${requireValue(title, 'Task title')}`,
+          exact: true,
+        })
+      ).toBeFocused();
     },
   },
   {

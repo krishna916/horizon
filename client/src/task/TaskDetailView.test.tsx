@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { tagApi } from '@/tag/api';
@@ -70,6 +71,52 @@ describe('TaskDetailView', () => {
     { field: 'priority', label: 'Priority', readName: /^Priority:/, draft: 'LOW' },
     { field: 'dueDate', label: 'Due date', readName: /^Due date:/, draft: '2026-10-26' },
   ] as const;
+
+  it('focuses the title when detail mounts in the open Task dialog that still owns focus', async () => {
+    const view = render(
+      <StrictMode>
+        <div role="dialog" aria-label="Task details" data-state="open" tabIndex={-1} />
+      </StrictMode>,
+      { wrapper: createWrapper() }
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Task details' });
+    dialog.focus();
+
+    view.rerender(
+      <StrictMode>
+        <div role="dialog" aria-label="Task details" data-state="open" tabIndex={-1}>
+          <TaskDetailView task={task} userId={1} />
+        </div>
+      </StrictMode>
+    );
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Task title:/ })).toHaveFocus());
+  });
+
+  it('does not focus a late Task title after focus has left the dialog container', async () => {
+    const view = render(
+      <StrictMode>
+        <div role="dialog" aria-label="Task details" data-state="open" tabIndex={-1}>
+          <button type="button">Keep focus here</button>
+        </div>
+      </StrictMode>,
+      { wrapper: createWrapper() }
+    );
+    const keepFocus = screen.getByRole('button', { name: 'Keep focus here' });
+    keepFocus.focus();
+
+    view.rerender(
+      <StrictMode>
+        <div role="dialog" aria-label="Task details" data-state="open" tabIndex={-1}>
+          <button type="button">Keep focus here</button>
+          <TaskDetailView task={task} userId={1} />
+        </div>
+      </StrictMode>
+    );
+
+    expect(await screen.findByRole('button', { name: /^Task title:/ })).toBeInTheDocument();
+    expect(keepFocus).toHaveFocus();
+  });
 
   it.each(taskFieldCases)(
     'returns focus to the $field read control after Save',

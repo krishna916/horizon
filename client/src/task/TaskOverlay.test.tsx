@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { TaskOverlay } from './TaskOverlay';
 
@@ -46,6 +46,41 @@ describe('TaskOverlay', () => {
     workspace.remove();
   });
 
+  it('focuses the Task title when a Task detail overlay opens', async () => {
+    const workspace = document.createElement('div');
+    document.body.append(workspace);
+    render(
+      <StrictMode>
+        <TaskOverlay open focusTaskTitle onClose={vi.fn()} workspaceHost={workspace}>
+          <button type="button" aria-label="Open full page">
+            Open full page
+          </button>
+          <button type="button" aria-label="Task title: Chosen Task" data-task-field-read="title">
+            Chosen Task
+          </button>
+        </TaskOverlay>
+      </StrictMode>
+    );
+
+    const title = await screen.findByRole('button', { name: 'Task title: Chosen Task' });
+    expect(title).toHaveFocus();
+    workspace.remove();
+  });
+
+  it('keeps focus on the dialog container while Task details are loading', async () => {
+    const workspace = document.createElement('div');
+    document.body.append(workspace);
+    render(
+      <TaskOverlay open focusTaskTitle onClose={vi.fn()} workspaceHost={workspace}>
+        <output>Loading task details…</output>
+      </TaskOverlay>
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: 'Task details' });
+    expect(dialog).toHaveFocus();
+    workspace.remove();
+  });
+
   it('keeps modal focus inside, closes from Escape and restores focus to the opener', async () => {
     const onClose = vi.fn();
     const workspace = document.createElement('div');
@@ -71,6 +106,45 @@ describe('TaskOverlay', () => {
     );
     await waitFor(() => expect(opener).toHaveFocus());
     opener.remove();
+    workspace.remove();
+  });
+
+  it('leaves close focus to the owning workspace when it accepts the handoff', async () => {
+    const workspace = document.createElement('div');
+    document.body.append(workspace);
+    const opener = document.createElement('button');
+    opener.textContent = 'Open selected task';
+    const taskRow = document.createElement('button');
+    taskRow.textContent = 'Task row';
+    document.body.append(opener, taskRow);
+    opener.focus();
+    const onRestoreFocus = vi.fn(() => {
+      taskRow.focus();
+      return true;
+    });
+    const { rerender } = render(
+      <TaskOverlay open onClose={vi.fn()} onRestoreFocus={onRestoreFocus} workspaceHost={workspace}>
+        <p>Details content</p>
+      </TaskOverlay>
+    );
+    await screen.findByRole('dialog', { name: 'Task details' });
+
+    rerender(
+      <TaskOverlay
+        open={false}
+        onClose={vi.fn()}
+        onRestoreFocus={onRestoreFocus}
+        workspaceHost={workspace}
+      >
+        <p>Details content</p>
+      </TaskOverlay>
+    );
+
+    await waitFor(() => expect(taskRow).toHaveFocus());
+    expect(onRestoreFocus).toHaveBeenCalledTimes(1);
+    expect(opener).not.toHaveFocus();
+    opener.remove();
+    taskRow.remove();
     workspace.remove();
   });
 

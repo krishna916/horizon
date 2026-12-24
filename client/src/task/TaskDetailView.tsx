@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTaskFieldEdit } from './useTaskFieldEdit';
 import type { TaskFieldName } from './useTaskFieldEdit';
 import { TaskFieldEditor } from './TaskFieldEditor';
@@ -19,6 +19,7 @@ import { TaskCompletionGateControls, useTaskCompletionGate } from './TaskComplet
 import { TaskTagsField } from './TaskTagsField';
 import { useTaskTagsEdit } from './useTaskTagsEdit';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
+import { focusTargetSafely } from '@/lib/focus';
 
 interface TaskDetailViewProps {
   readonly task: TaskDetail;
@@ -68,6 +69,13 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
     saveRef.current = activeSave;
     cancelRef.current = activeCancel;
   });
+  useLayoutEffect(() => {
+    const detail = detailRef.current;
+    const dialog = detail?.closest<HTMLElement>('[role="dialog"][data-state="open"]');
+    if (!detail || !dialog || document.activeElement !== dialog) return;
+    const title = detail.querySelector<HTMLElement>('[data-task-field-read="title"]');
+    if (title) focusTargetSafely(title, dialog);
+  }, [task.id]);
   let fieldId: string | null = null;
   if (edit.activeField) fieldId = `field:${userId}:${task.id}:${edit.activeField}`;
   else if (descriptionEdit.editing) fieldId = `field:${userId}:${task.id}:description`;
