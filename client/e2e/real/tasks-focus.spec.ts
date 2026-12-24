@@ -40,6 +40,23 @@ async function press(
   await expectUiInvariants(page, { step });
 }
 
+async function tabUntilFocused(
+  page: Page,
+  target: Locator,
+  step: string,
+  maxTabs = 12
+): Promise<void> {
+  let reached = false;
+  for (let tabStop = 0; tabStop < maxTabs && !reached; tabStop += 1) {
+    // g4-exempt: reachability scan
+    await page.keyboard.press('Tab');
+    reached = await target.evaluate((element) => element === document.activeElement);
+    await expectUiInvariants(page, { step: `${step} after Tab ${tabStop + 1}` });
+  }
+  expect(reached).toBe(true);
+  await expect(target).toBeFocused();
+}
+
 test(
   'adds checklist items in a row without leaving the field',
   { tag: ['@BUG-144.1'] },
@@ -399,3 +416,262 @@ test.describe('keeps focus while reordering the checklist', { tag: ['@BUG-144.3'
     });
   }
 });
+
+test.describe('returns focus to Task fields after save and cancel', { tag: ['@BUG-144.4'] }, () => {
+  for (const viewport of checklistViewports) {
+    test(`${viewport.width}x${viewport.height}`, async ({ api, page }) => {
+      await page.setViewportSize(viewport);
+      const task = await api.createTask({
+        title: uniqueTitle(`Task field focus ${viewport.width}x${viewport.height}`),
+        priority: 'HIGH',
+        dueDate: '2027-01-15',
+      });
+      await page.goto(`/tasks?task=${task.id}`);
+      await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading Task fields at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+      if (viewport.width < 845) {
+        await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
+      }
+
+      const initialTitle = task.title;
+      const updatedTitle = uniqueTitle('Updated focus title');
+      const titleRead = (title: string) =>
+        page.getByRole('button', { name: `Task title: ${title}`, exact: true });
+      const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+      await press(
+        page,
+        'Enter',
+        titleInput,
+        titleRead(initialTitle),
+        'after opening the Task title'
+      );
+      await titleInput.fill(updatedTitle);
+      await expectUiInvariants(page, { step: 'after typing the updated Task title' });
+      const titleSave = page.getByRole('button', { name: 'Save', exact: true });
+      await press(page, 'Tab', titleSave, titleInput, 'after tabbing to Task title Save');
+      await press(page, 'Enter', titleRead(updatedTitle), titleSave, 'after saving the Task title');
+      await expect(titleRead(updatedTitle)).toBeVisible();
+
+      await press(
+        page,
+        'Enter',
+        titleInput,
+        titleRead(updatedTitle),
+        'after reopening the Task title editor for Cancel'
+      );
+      await titleInput.fill('Discard this title draft');
+      await expectUiInvariants(page, { step: 'after typing the cancelled Task title' });
+      const cancelTitleSave = page.getByRole('button', { name: 'Save', exact: true });
+      const cancelTitle = page.getByRole('button', { name: 'Cancel', exact: true });
+      await press(page, 'Tab', cancelTitleSave, titleInput, 'after tabbing to Task title Save');
+      await press(page, 'Tab', cancelTitle, cancelTitleSave, 'after tabbing to Task title Cancel');
+      await press(
+        page,
+        'Enter',
+        titleRead(updatedTitle),
+        cancelTitle,
+        'after cancelling the Task title draft'
+      );
+
+      const priorityRead = (value: string) =>
+        page.getByRole('button', { name: `Priority: ${value}`, exact: true });
+      const priority = page.getByRole('combobox', { name: 'Priority', exact: true });
+      await press(page, 'Enter', priority, priorityRead('High'), 'after opening Task priority');
+      await press(page, 'ArrowDown', priority, priority, 'after changing Task priority');
+      const prioritySave = page.getByRole('button', { name: 'Save', exact: true });
+      await press(page, 'Tab', prioritySave, priority, 'after tabbing to Task priority Save');
+      await press(
+        page,
+        'Enter',
+        priorityRead('Medium'),
+        prioritySave,
+        'after saving Task priority'
+      );
+
+      await press(
+        page,
+        'Enter',
+        priority,
+        priorityRead('Medium'),
+        'after reopening Task priority for Cancel'
+      );
+      await press(
+        page,
+        'ArrowUp',
+        priority,
+        priority,
+        'after changing the cancelled priority draft'
+      );
+      const cancelPrioritySave = page.getByRole('button', { name: 'Save', exact: true });
+      const cancelPriority = page.getByRole('button', { name: 'Cancel', exact: true });
+      await press(
+        page,
+        'Tab',
+        cancelPrioritySave,
+        priority,
+        'after tabbing to Task priority Save for Cancel'
+      );
+      await press(
+        page,
+        'Tab',
+        cancelPriority,
+        cancelPrioritySave,
+        'after tabbing to Task priority Cancel'
+      );
+      await press(
+        page,
+        'Enter',
+        priorityRead('Medium'),
+        cancelPriority,
+        'after cancelling the Task priority draft'
+      );
+
+      const dueDateRead = page.getByRole('button', { name: /^Due date:/ });
+      const dueDate = page.locator('input[type="date"][aria-label="Due date"]');
+      await press(page, 'Enter', dueDate, dueDateRead, 'after opening the Task due date');
+      await dueDate.fill('2027-02-04');
+      await expectUiInvariants(page, { step: 'after typing the updated Task due date' });
+      const dueDateSave = page.getByRole('button', { name: 'Save', exact: true });
+      await tabUntilFocused(page, dueDateSave, 'after reaching Task due-date Save', 8);
+      await press(page, 'Enter', dueDateRead, dueDateSave, 'after saving the Task due date');
+
+      await press(
+        page,
+        'Enter',
+        dueDate,
+        dueDateRead,
+        'after reopening the Task due date for Cancel'
+      );
+      await dueDate.fill('2027-03-04');
+      await expectUiInvariants(page, { step: 'after typing the cancelled Task due date' });
+      const cancelDueDateSave = page.getByRole('button', { name: 'Save', exact: true });
+      const cancelDueDate = page.getByRole('button', { name: 'Cancel', exact: true });
+      await tabUntilFocused(
+        page,
+        cancelDueDateSave,
+        'after reaching Task due-date Save for Cancel',
+        8
+      );
+      await press(
+        page,
+        'Tab',
+        cancelDueDate,
+        cancelDueDateSave,
+        'after tabbing to Task due-date Cancel'
+      );
+      await press(
+        page,
+        'Enter',
+        dueDateRead,
+        cancelDueDate,
+        'after cancelling the Task due-date draft'
+      );
+    });
+  }
+});
+
+test.describe(
+  'hands focus to and from the Task description editor',
+  { tag: ['@BUG-144.5'] },
+  () => {
+    for (const viewport of checklistViewports) {
+      test(`${viewport.width}x${viewport.height}`, async ({ api, page }) => {
+        await page.setViewportSize(viewport);
+        const task = await api.createTask({
+          title: uniqueTitle(`Task description focus ${viewport.width}x${viewport.height}`),
+          description: {
+            type: 'doc',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Task details.' }] }],
+          },
+        });
+        await page.goto(`/tasks?task=${task.id}`);
+        await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+        await expectUiInvariants(page, {
+          step: `after loading description at ${viewport.width}x${viewport.height}`,
+          allowBodyFocus: true,
+        });
+        if (viewport.width < 845) {
+          await expect(
+            page.getByRole('dialog', { name: 'Task details', exact: true })
+          ).toBeVisible();
+        }
+
+        const editDescription = page.getByRole('button', {
+          name: 'Edit task description',
+          exact: true,
+        });
+        const editor = page.getByRole('textbox', { name: 'Task description editor', exact: true });
+        await press(
+          page,
+          'Enter',
+          editor,
+          editDescription,
+          'after opening the Task description editor'
+        );
+        await editor.fill('Updated task details.');
+        await expectUiInvariants(page, { step: 'after typing the Task description draft' });
+        const save = page.getByRole('button', { name: 'Save', exact: true });
+        await tabUntilFocused(page, save, 'after reaching Task description Save', 32);
+        await press(page, 'Enter', editDescription, save, 'after saving the Task description');
+
+        await press(
+          page,
+          'Enter',
+          editor,
+          editDescription,
+          'after reopening the Task description editor for Cancel'
+        );
+        await editor.fill('Discard this task description draft.');
+        await expectUiInvariants(page, { step: 'after typing the cancelled description draft' });
+        const cancelSave = page.getByRole('button', { name: 'Save', exact: true });
+        const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+        await tabUntilFocused(
+          page,
+          cancelSave,
+          'after reaching Task description Save for Cancel',
+          32
+        );
+        await press(page, 'Tab', cancel, cancelSave, 'after tabbing to Task description Cancel');
+        await press(
+          page,
+          'Enter',
+          editDescription,
+          cancel,
+          'after cancelling the Task description'
+        );
+
+        const emptyTask = await api.createTask({ title: uniqueTitle('Empty description focus') });
+        await page.goto(`/tasks?task=${emptyTask.id}`);
+        await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+        await expectUiInvariants(page, {
+          step: 'after loading the empty description Task',
+          allowBodyFocus: true,
+        });
+        const addDescription = page.getByRole('button', { name: 'Add description…', exact: true });
+        const emptyEditor = page.getByRole('textbox', {
+          name: 'Task description editor',
+          exact: true,
+        });
+        await press(
+          page,
+          'Enter',
+          emptyEditor,
+          addDescription,
+          'after opening the empty Task description editor'
+        );
+        const emptySave = page.getByRole('button', { name: 'Save', exact: true });
+        await tabUntilFocused(page, emptySave, 'after reaching empty Task description Save', 32);
+        await press(
+          page,
+          'Enter',
+          addDescription,
+          emptySave,
+          'after saving an empty Task description'
+        );
+      });
+    }
+  }
+);

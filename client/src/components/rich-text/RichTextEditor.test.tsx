@@ -17,6 +17,52 @@ describe('RichTextEditor', () => {
     expect(editor).toHaveAttribute('aria-multiline', 'true');
   });
 
+  it('does not take focus by default', async () => {
+    render(<RichTextEditor value={initialDocument} onChange={vi.fn()} ariaLabel="Note content" />);
+
+    const editor = await screen.findByRole('textbox', { name: 'Note content editor' });
+    expect(editor).not.toHaveFocus();
+  });
+
+  it('focuses the document end once when focusOnMount is enabled', async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <>
+        <button type="button">Outside editor</button>
+        <RichTextEditor
+          value={initialDocument}
+          onChange={onChange}
+          ariaLabel="Task description"
+          focusOnMount
+        />
+      </>
+    );
+
+    const editor = await screen.findByRole('textbox', { name: 'Task description editor' });
+    await waitFor(() => {
+      expect(editor).toHaveFocus();
+      expect(window.getSelection()?.anchorNode?.textContent).toBe('Task notes');
+      expect(window.getSelection()?.anchorOffset).toBe('Task notes'.length);
+    });
+    const outside = screen.getByRole('button', { name: 'Outside editor' });
+    outside.focus();
+
+    rerender(
+      <>
+        <button type="button">Outside editor</button>
+        <RichTextEditor
+          value={initialDocument}
+          onChange={onChange}
+          ariaLabel="Task description"
+          focusOnMount
+          disabled
+        />
+      </>
+    );
+
+    expect(outside).toHaveFocus();
+  });
+
   it('does not report content changes when editability changes', async () => {
     const onChange = vi.fn();
     const { rerender } = render(

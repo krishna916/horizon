@@ -54,9 +54,20 @@ test.describe('AC-20.2 per-field save and cancel', { tag: ['@AC-20.2'] }, () => 
     await page.getByRole('textbox', { name: 'Title', exact: true }).fill(updatedTitle);
     await expectUiInvariants(page, {
       step: 'after entering the updated Task title',
-      allowBodyFocus: true,
     });
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const saveTitle = page.getByRole('button', { name: 'Save', exact: true });
+    const updatedTitleRead = page.getByRole('button', {
+      name: `Task title: ${updatedTitle}`,
+      exact: true,
+    });
+    await pressAndExpectFocus(page, 'Tab', saveTitle, {
+      target: page.getByRole('textbox', { name: 'Title', exact: true }),
+      step: 'after tabbing to Task title Save',
+    });
+    await pressAndExpectFocus(page, 'Enter', updatedTitleRead, {
+      target: saveTitle,
+      step: 'after saving the updated Task title',
+    });
 
     await expect(page.getByRole('heading', { name: updatedTitle, exact: true })).toBeVisible();
     const activeSection = page.getByRole('region', { name: 'Active' });
@@ -66,10 +77,8 @@ test.describe('AC-20.2 per-field save and cancel', { tag: ['@AC-20.2'] }, () => 
         exact: true,
       })
     ).toBeVisible();
-    // known defect #144: saving the Task title can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after saving the updated Task title',
-      allowBodyFocus: true,
     });
 
     const after = await requireTask(api, task.id);
@@ -113,17 +122,40 @@ test.describe('AC-20.2 per-field save and cancel', { tag: ['@AC-20.2'] }, () => 
       step: 'after opening the Task priority editor',
       allowBodyFocus: true,
     });
-    await page.getByRole('combobox', { name: 'Priority', exact: true }).selectOption('MEDIUM');
+    const priority = page.getByRole('combobox', { name: 'Priority', exact: true });
+    await pressAndExpectFocus(page, 'ArrowDown', priority, {
+      target: priority,
+      step: 'after selecting the Task priority draft',
+    });
     await expectUiInvariants(page, { step: 'after selecting the Task priority draft' });
-    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    const savePriority = page.getByRole('button', { name: 'Save', exact: true });
+    const cancelPriority = page.getByRole('button', { name: 'Cancel', exact: true });
+    await pressAndExpectFocus(page, 'Tab', savePriority, {
+      target: priority,
+      step: 'after tabbing to Task priority Save',
+    });
+    await pressAndExpectFocus(page, 'Tab', cancelPriority, {
+      target: savePriority,
+      step: 'after tabbing to Task priority Cancel',
+    });
+    await pressAndExpectFocus(
+      page,
+      'Enter',
+      page.getByRole('button', {
+        name: 'Priority: High',
+        exact: true,
+      }),
+      {
+        target: cancelPriority,
+        step: 'after cancelling the Task priority draft',
+      }
+    );
 
     await expect(page.getByRole('button', { name: 'Priority: High', exact: true })).toBeVisible();
     await expect(page.getByRole('combobox', { name: 'Priority', exact: true })).toHaveCount(0);
     expect(await requireTask(api, task.id)).toEqual(before);
-    // known defect #144: cancelling the Task priority draft can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after cancelling the Task priority draft',
-      allowBodyFocus: true,
     });
 
     await page.reload();

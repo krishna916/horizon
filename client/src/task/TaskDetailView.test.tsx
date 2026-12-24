@@ -5,10 +5,23 @@ import { describe, expect, it, vi } from 'vitest';
 import { tagApi } from '@/tag/api';
 import { taskApi } from './api';
 import { TaskCompletionProvider } from './TaskCompletionProvider';
+import { useTaskDraftGuard } from './TaskDraftNavigationGuard';
+import type { TaskDraftRegistration } from './TaskDraftNavigationGuard';
 import type { TaskDetail } from './types';
 import { TaskDetailView } from './TaskDetailView';
 
 vi.mock('@/tag/api', () => ({ tagApi: { suggest: vi.fn() } }));
+vi.mock('./TaskDraftNavigationGuard', () => ({ useTaskDraftGuard: vi.fn(() => null) }));
+
+// JSDOM omits Range geometry methods that ProseMirror calls after focusing the editor at its end.
+if (typeof window.Range.prototype.getClientRects !== 'function') {
+  Object.defineProperty(window.Range.prototype, 'getClientRects', { value: () => [] });
+}
+if (typeof window.Range.prototype.getBoundingClientRect !== 'function') {
+  Object.defineProperty(window.Range.prototype, 'getBoundingClientRect', {
+    value: () => new DOMRect(0, 0, 0, 0),
+  });
+}
 
 const task: TaskDetail = {
   id: 7,
@@ -52,6 +65,178 @@ function createWrapper() {
 }
 
 describe('TaskDetailView', () => {
+  const taskFieldCases = [
+    { field: 'title', label: 'Title', readName: /^Task title:/, draft: 'Updated release title' },
+    { field: 'priority', label: 'Priority', readName: /^Priority:/, draft: 'LOW' },
+    { field: 'dueDate', label: 'Due date', readName: /^Due date:/, draft: '2026-10-26' },
+  ] as const;
+
+  it.each(taskFieldCases)(
+    'returns focus to the $field read control after Save',
+    async (scenario) => {
+      vi.spyOn(taskApi, 'update').mockResolvedValue({ data: task } as never);
+      render(<TaskDetailView task={task} userId={1} />, { wrapper: createWrapper() });
+
+      fireEvent.doubleClick(screen.getByRole('button', { name: scenario.readName }));
+      fireEvent.change(screen.getByLabelText(scenario.label), {
+        target: { value: scenario.draft },
+      });
+      const save = screen.getByRole('button', { name: 'Save' });
+      save.focus();
+      fireEvent.click(save);
+
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: scenario.readName })).toHaveFocus()
+      );
+    }
+  );
+
+  it.each(taskFieldCases)(
+    'returns focus to the $field read control after Cancel',
+    async (scenario) => {
+      render(<TaskDetailView task={task} userId={1} />, { wrapper: createWrapper() });
+
+      fireEvent.doubleClick(screen.getByRole('button', { name: scenario.readName }));
+      fireEvent.change(screen.getByLabelText(scenario.label), {
+        target: { value: scenario.draft },
+      });
+      const cancel = screen.getByRole('button', { name: 'Cancel' });
+      cancel.focus();
+      fireEvent.click(cancel);
+
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: scenario.readName })).toHaveFocus()
+      );
+    }
+  );
+
+  it.each([
+    {
+      content: 'filled description',
+      description: task.description,
+      trigger: 'Edit task description',
+    },
+    { content: 'empty description', description: null, trigger: 'Add description…' },
+  ])('returns focus to the $content target after Save', async ({ description, trigger }) => {
+    render(<TaskDetailView task={{ ...task, description }} userId={1} />, {
+      wrapper: createWrapper(),
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: trigger }));
+    const save = screen.getByRole('button', { name: 'Save' });
+    save.focus();
+    fireEvent.click(save);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: trigger })).toHaveFocus());
+  });
+
+  it.each([
+    {
+      content: 'filled description',
+      description: task.description,
+      trigger: 'Edit task description',
+    },
+    { content: 'empty description', description: null, trigger: 'Add description…' },
+  ])('returns focus to the $content target after Cancel', async ({ description, trigger }) => {
+    render(<TaskDetailView task={{ ...task, description }} userId={1} />, {
+      wrapper: createWrapper(),
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: trigger }));
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    cancel.focus();
+    fireEvent.click(cancel);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: trigger })).toHaveFocus());
+  });
+
+  it('does not move focus when the draft guard saves a field', async () => {
+    const registrationRef = { current: null as TaskDraftRegistration | null };
+    const guard = {
+      register: vi.fn((registration: TaskDraftRegistration | null) => {
+        registrationRef.current = registration;
+      }),
+      clear: vi.fn(),
+      requestAction: vi.fn(),
+      bypass: vi.fn(),
+      handleEscape: vi.fn(),
+      reset: vi.fn(),
+      isBlocked: false,
+      dialogToken: null,
+      isPending: false,
+      blockedCreateTraversal: false,
+    };
+    vi.mocked(useTaskDraftGuard).mockReturnValue(guard as never);
+    vi.spyOn(taskApi, 'update').mockResolvedValue({ data: task } as never);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    function GuardSaveWrapper({ children }: { children: ReactNode }) {
+      return (
+        <>
+          <button type="button">Outside task editor</button>
+          <QueryClientProvider client={queryClient}>
+            <TaskCompletionProvider>{children}</TaskCompletionProvider>
+          </QueryClientProvider>
+        </>
+      );
+    }
+
+    try {
+      render(<TaskDetailView task={task} userId={1} />, { wrapper: GuardSaveWrapper });
+      fireEvent.doubleClick(
+        screen.getByRole('button', { name: 'Task title: Review the release notes' })
+      );
+      fireEvent.change(screen.getByLabelText('Title'), {
+        target: { value: 'Saved by the draft guard' },
+      });
+      await waitFor(() => expect(registrationRef.current?.dirty).toBe(true));
+      const guardSave = registrationRef.current?.save;
+      expect(guardSave).toBeDefined();
+      const outside = screen.getByRole('button', { name: 'Outside task editor' });
+      outside.focus();
+
+      await act(async () => {
+        expect(await guardSave?.()).toBe(true);
+      });
+
+      expect(outside).toHaveFocus();
+    } finally {
+      vi.mocked(useTaskDraftGuard).mockReturnValue(null);
+    }
+  });
+
+  it('guards a second Save while the first field save is pending', async () => {
+    let finishUpdate: (() => void) | null = null;
+    const updateSpy = vi.spyOn(taskApi, 'update').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishUpdate = () => resolve({ data: task } as never);
+        }) as never
+    );
+    render(<TaskDetailView task={task} userId={1} />, { wrapper: createWrapper() });
+
+    fireEvent.doubleClick(
+      screen.getByRole('button', { name: 'Task title: Review the release notes' })
+    );
+    fireEvent.change(screen.getByLabelText('Title'), {
+      target: { value: 'Saved once only' },
+    });
+    const save = screen.getByRole('button', { name: 'Save' });
+    save.focus();
+    act(() => {
+      fireEvent.click(save);
+      fireEvent.click(save);
+    });
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+
+    await act(async () => {
+      finishUpdate?.();
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Task title:/ })).toHaveFocus());
+  });
+
   it('shows all assigned tags in server order and a clear empty state', () => {
     const { unmount } = render(<TaskDetailView task={taggedTask} userId={1} />, {
       wrapper: createWrapper(),
@@ -348,6 +533,7 @@ describe('TaskDetailView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit task description' }));
     const editor = await screen.findByLabelText('Task description editor');
+    await waitFor(() => expect(editor).toHaveFocus());
     fireEvent.keyDown(editor, { key: 'a', ctrlKey: true });
     fireEvent.paste(editor, {
       clipboardData: {
@@ -380,6 +566,7 @@ describe('TaskDetailView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit task description' }));
     const editor = await screen.findByLabelText('Task description editor');
+    await waitFor(() => expect(editor).toHaveFocus());
     fireEvent.keyDown(editor, { key: 'a', ctrlKey: true });
     fireEvent.paste(editor, {
       clipboardData: {
@@ -387,11 +574,15 @@ describe('TaskDetailView', () => {
         getData: (type: string) => (type === 'text/plain' ? 'Keep this draft after failure.' : ''),
       },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const firstSave = screen.getByRole('button', { name: 'Save' });
+    firstSave.focus();
+    fireEvent.click(firstSave);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Your draft is still here');
     expect(screen.getByLabelText('Task description editor')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const retrySave = screen.getByRole('button', { name: 'Save' });
+    expect(retrySave).toHaveFocus();
+    fireEvent.click(retrySave);
     await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(2));
     expect(updateSpy.mock.calls[0]?.[1]).toEqual({
       description: expect.objectContaining({
@@ -402,6 +593,9 @@ describe('TaskDetailView', () => {
         ],
       }),
     });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Edit task description' })).toHaveFocus()
+    );
   });
 
   it('keeps descriptions editable for completed and archived tasks', async () => {

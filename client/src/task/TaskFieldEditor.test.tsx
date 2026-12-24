@@ -77,6 +77,39 @@ describe('TaskFieldEditor read controls', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps Save and Cancel focusable while pending and blocks activation', () => {
+    const onSave = vi.fn();
+    const onCancel = vi.fn();
+    render(
+      <TaskFieldEditor
+        field="title"
+        value="First task"
+        activeField="title"
+        draft="Updated task"
+        dirty
+        pending
+        error={null}
+        onActivate={vi.fn()}
+        onDraftChange={vi.fn()}
+        onSave={onSave}
+        onCancel={onCancel}
+      />
+    );
+
+    const save = screen.getByRole('button', { name: 'Saving…' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    expect(cancel).toHaveAttribute('aria-disabled', 'true');
+    expect(save).not.toBeDisabled();
+    expect(cancel).not.toBeDisabled();
+    expect(screen.getByLabelText('Title')).toBeDisabled();
+
+    fireEvent.click(save);
+    fireEvent.click(cancel);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
   // @covers AC-20.3
   it('does not save the active field when its input blurs', () => {
     const onSave = vi.fn();

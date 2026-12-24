@@ -40,6 +40,7 @@ export function TaskDescriptionField({
           onChange={onChange}
           disabled={pending}
           ariaLabel="Task description"
+          focusOnMount
         />
         {error && (
           <p role="alert" className="text-sm text-destructive">
@@ -49,17 +50,21 @@ export function TaskDescriptionField({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={onSave}
-            disabled={pending}
-            className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            aria-disabled={pending || undefined}
+            onClick={() => {
+              if (!pending) onSave();
+            }}
+            className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           >
             {pending ? 'Saving…' : 'Save'}
           </button>
           <button
             type="button"
-            onClick={onCancel}
-            disabled={pending}
-            className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            aria-disabled={pending || undefined}
+            onClick={() => {
+              if (!pending) onCancel();
+            }}
+            className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           >
             Cancel
           </button>
@@ -84,6 +89,7 @@ export function TaskDescriptionField({
     return (
       <button
         type="button"
+        data-task-description-read="true"
         onClick={onActivate}
         disabled={blocked}
         className="rounded-sm text-left text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
@@ -104,6 +110,7 @@ export function TaskDescriptionField({
       <button
         type="button"
         aria-label="Edit task description"
+        data-task-description-read="true"
         onClick={onActivate}
         disabled={blocked}
         className="rounded-sm text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"

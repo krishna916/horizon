@@ -111,6 +111,28 @@ describe('TaskDescriptionField', () => {
     expect(onActivate).not.toHaveBeenCalled();
   });
 
+  it('keeps Save and Cancel focusable while pending and blocks activation', async () => {
+    const onSave = vi.fn();
+    const onCancel = vi.fn();
+    renderField({ editing: true, pending: true, onSave, onCancel });
+
+    const save = screen.getByRole('button', { name: 'Saving…' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    expect(cancel).toHaveAttribute('aria-disabled', 'true');
+    expect(save).not.toBeDisabled();
+    expect(cancel).not.toBeDisabled();
+    expect(await screen.findByLabelText('Task description editor')).toHaveAttribute(
+      'contenteditable',
+      'false'
+    );
+
+    fireEvent.click(save);
+    fireEvent.click(cancel);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
   it('shows unsupported stored content as unavailable without offering editing', () => {
     const { onActivate } = renderField({ value: unsupportedValue, unavailable: true });
 
