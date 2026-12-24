@@ -35,11 +35,13 @@ const detail = (
 function GateProbe({
   completed = false,
   proceed,
+  onAccepted,
   userId = 1,
   gateTask = task,
 }: {
   completed?: boolean;
   proceed: () => void;
+  onAccepted?: () => void;
   userId?: number;
   gateTask?: TaskSummary;
 }) {
@@ -51,7 +53,7 @@ function GateProbe({
         role="checkbox"
         aria-checked={completed}
         aria-label="Request completion"
-        onClick={(event) => gate.requestToggle(event.currentTarget)}
+        onClick={(event) => gate.requestToggle(event.currentTarget, onAccepted, completed)}
       >
         Request completion
       </button>
@@ -75,12 +77,15 @@ function GateProbe({
   );
 }
 
-function renderGate(proceed = vi.fn(), completed = false) {
+function renderGate(proceed = vi.fn(), completed = false, onAccepted?: () => void) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function Wrapper({ children }: { children: ReactNode }) {
     return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
   }
-  const view = render(<GateProbe completed={completed} proceed={proceed} />, { wrapper: Wrapper });
+  const view = render(
+    <GateProbe completed={completed} proceed={proceed} onAccepted={onAccepted} />,
+    { wrapper: Wrapper }
+  );
   return { ...view, proceed, queryClient };
 }
 
@@ -183,6 +188,24 @@ describe('task completion gate', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Request completion' }));
     expect(getSpy).toHaveBeenCalledTimes(1);
 
+    await act(async () => resolveDetail({ data: detail([]) } as AxiosResponse<TaskDetail>));
+    expect(proceed).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not accept a repeated activation or replace its accepted callback while checking', async () => {
+    let resolveDetail!: (response: AxiosResponse<TaskDetail>) => void;
+    const getSpy = vi
+      .spyOn(taskApi, 'get')
+      .mockImplementation(() => new Promise((resolve) => (resolveDetail = resolve)) as never);
+    const onAccepted = vi.fn();
+    const { proceed } = renderGate(vi.fn(), false, onAccepted);
+    const opener = screen.getByRole('checkbox', { name: 'Request completion' });
+
+    fireEvent.click(opener);
+    fireEvent.click(opener);
+
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    expect(onAccepted).toHaveBeenCalledTimes(1);
     await act(async () => resolveDetail({ data: detail([]) } as AxiosResponse<TaskDetail>));
     expect(proceed).toHaveBeenCalledTimes(1);
   });

@@ -40,7 +40,6 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
   const detailRef = useRef<HTMLDivElement>(null);
   const userSavePendingRef = useRef(false);
   const completion = useTaskCompletion(userId, task);
-  const completionCheckPendingRef = useRef(false);
   const retrySavePendingRef = useRef(false);
   const completionOriginRef = useRef<HTMLElement | null>(null);
   const [checklistEditing, setChecklistEditing] = useState(false);
@@ -76,11 +75,9 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
     cancelRef.current = activeCancel;
   });
   useEffect(() => {
-    if (!gate.checking) completionCheckPendingRef.current = false;
     if (!completion.saving) retrySavePendingRef.current = false;
-  }, [completion.saving, gate.checking]);
+  }, [completion.saving]);
   useEffect(() => {
-    completionCheckPendingRef.current = false;
     retrySavePendingRef.current = false;
     completionOriginRef.current = null;
   }, [task.id, userId]);
@@ -130,16 +127,17 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
   }
 
   function requestCompletion(trigger: HTMLElement) {
-    if (completionCheckPendingRef.current || gate.checking) return;
-    if (!completion.completed) completionCheckPendingRef.current = true;
-    completionOriginRef.current = trigger;
-    gate.requestToggle(trigger);
+    gate.requestToggle(
+      trigger,
+      () => {
+        completionOriginRef.current = trigger;
+      },
+      completion.completed
+    );
   }
 
   function retryChecklistCheck() {
-    if (completionCheckPendingRef.current || gate.checking) return;
-    completionCheckPendingRef.current = true;
-    gate.retry();
+    gate.retry(undefined, completion.completed);
   }
 
   function retryCompletionSave() {

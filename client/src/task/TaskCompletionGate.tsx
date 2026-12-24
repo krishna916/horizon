@@ -14,10 +14,14 @@ interface CompletionIntent {
 }
 
 export interface TaskCompletionGateState {
-  readonly requestToggle: (trigger?: HTMLElement) => void;
+  readonly requestToggle: (
+    trigger?: HTMLElement,
+    onAccepted?: () => void,
+    completedNow?: boolean
+  ) => boolean;
   readonly checking: boolean;
   readonly error: string | null;
-  readonly retry: () => void;
+  readonly retry: (onAccepted?: () => void, completedNow?: boolean) => boolean;
   readonly unfinishedCount: number | null;
   readonly confirm: () => void;
   readonly cancel: () => void;
@@ -45,7 +49,7 @@ export function TaskCompletionGateControls({
           <span>{gate.error}</span>
           <button
             type="button"
-            onClick={onRetry ?? gate.retry}
+            onClick={() => (onRetry ?? gate.retry)()}
             className="underline underline-offset-2"
           >
             Retry checklist check
@@ -82,6 +86,14 @@ export function useTaskCompletionGate(
   const latest = useRef({ userId, task, completed, proceed });
   const identity = useRef({ userId, taskId: task.id });
 
+  const proceedCompletion = useCallback(
+    (current: typeof latest.current, fromConfirmation: boolean) => {
+      latest.current = { ...latest.current, completed: !current.completed };
+      current.proceed(fromConfirmation);
+    },
+    []
+  );
+
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -107,21 +119,23 @@ export function useTaskCompletionGate(
   }, [task.id, userId]);
 
   const requestToggle = useCallback(
-    (trigger?: HTMLElement) => {
-      if (checkingRef.current) return;
+    (trigger?: HTMLElement, onAccepted?: () => void, completedNow?: boolean) => {
+      if (checkingRef.current) return false;
       if (trigger) openerRef.current = trigger;
-      const current = latest.current;
+      const current = { ...latest.current, completed: completedNow ?? latest.current.completed };
       const requestId = ++sequence.current;
       if (current.completed) {
+        onAccepted?.();
         setChecking(false);
         setError(null);
         setConfirmation(null);
-        current.proceed(false);
+        proceedCompletion(current, false);
         openerRef.current = null;
-        return;
+        return true;
       }
 
       checkingRef.current = true;
+      onAccepted?.();
       setChecking(true);
       setError(null);
       setConfirmation(null);
@@ -137,10 +151,10 @@ export function useTaskCompletionGate(
           );
           checkingRef.current = false;
           setChecking(false);
-          if (active.completed) return;
+          if (latest.current.completed) return;
           const unfinishedCount = data.checklist.filter((item) => item.completedAt === null).length;
           if (unfinishedCount === 0) {
-            active.proceed(false);
+            proceedCompletion(latest.current, false);
             openerRef.current = null;
             return;
           }
@@ -157,15 +171,21 @@ export function useTaskCompletionGate(
           setChecking(false);
           setError('Could not check checklist items.');
         });
+      return true;
     },
-    [queryClient]
+    [proceedCompletion, queryClient]
   );
 
-  const retry = useCallback(() => {
-    const opener = openerRef.current;
-    if (opener) requestFocus(() => opener);
-    requestToggle();
-  }, [requestFocus, requestToggle]);
+  const retryChecklistCheck = useCallback(
+    (onAccepted?: () => void, completedNow?: boolean) => {
+      const accepted = requestToggle(undefined, onAccepted, completedNow);
+      if (!accepted) return false;
+      const opener = openerRef.current;
+      if (opener) requestFocus(() => opener);
+      return true;
+    },
+    [requestFocus, requestToggle]
+  );
 
   const cancel = useCallback(() => {
     restoreFocusOnCloseRef.current = true;
@@ -200,9 +220,9 @@ export function useTaskCompletionGate(
       return;
     }
     restoreFocusOnCloseRef.current = false;
-    current.proceed(true);
+    proceedCompletion(current, true);
     openerRef.current = null;
-  }, [confirmation]);
+  }, [confirmation, proceedCompletion]);
 
   const visibleConfirmation =
     confirmation?.userId === userId && confirmation.taskId === task.id ? confirmation : null;
@@ -211,7 +231,7 @@ export function useTaskCompletionGate(
     requestToggle,
     checking,
     error,
-    retry,
+    retry: retryChecklistCheck,
     unfinishedCount: visibleConfirmation?.unfinishedCount ?? null,
     confirm,
     cancel,

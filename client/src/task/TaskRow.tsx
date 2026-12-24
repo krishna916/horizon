@@ -38,7 +38,6 @@ export function TaskRow({
 }: TaskRowProps) {
   const listFocus = useContext(TaskListFocusContext);
   const { request: requestCompletionFocus } = useFocusHandoff();
-  const completionCheckPendingRef = useRef(false);
   const retrySavePendingRef = useRef(false);
   const completionOriginRef = useRef<HTMLElement | null>(null);
   const departureRef = useRef<(() => void) | null>(null);
@@ -64,23 +63,24 @@ export function TaskRow({
   });
 
   useEffect(() => {
-    if (!gate.checking) completionCheckPendingRef.current = false;
     if (!completion.saving) retrySavePendingRef.current = false;
-  }, [completion.saving, gate.checking]);
+  }, [completion.saving]);
 
   function requestCompletion(trigger: HTMLElement) {
-    if (completionCheckPendingRef.current || gate.checking) return;
-    if (!completion.completed) completionCheckPendingRef.current = true;
-    completionOriginRef.current = trigger;
-    departureRef.current = listFocus?.captureDeparture(task.id) ?? null;
-    gate.requestToggle(trigger);
+    gate.requestToggle(
+      trigger,
+      () => {
+        completionOriginRef.current = trigger;
+        departureRef.current = listFocus?.captureDeparture(task.id) ?? null;
+      },
+      completion.completed
+    );
   }
 
   function retryChecklistCheck() {
-    if (completionCheckPendingRef.current || gate.checking) return;
-    completionCheckPendingRef.current = true;
-    departureRef.current = listFocus?.captureDeparture(task.id) ?? null;
-    gate.retry();
+    gate.retry(() => {
+      departureRef.current = listFocus?.captureDeparture(task.id) ?? null;
+    }, completion.completed);
   }
 
   function retryCompletionSave() {

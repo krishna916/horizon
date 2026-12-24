@@ -1,11 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AxiosResponse } from 'axios';
-import { StrictMode, useState } from 'react';
+import { StrictMode, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { taskApi } from './api';
-import { TaskCompletionProvider } from './TaskCompletionProvider';
+import { TaskCompletionProvider, useTaskCompletion } from './TaskCompletionProvider';
 import { TaskLifecycleProvider, useTaskLifecycle } from './TaskLifecycleProvider';
 import { TaskLifecycleNoticeList } from './TaskLifecycleNoticeList';
 import { TaskNoticeFocusProvider } from './TaskNoticeFocusContext';
@@ -1430,6 +1430,59 @@ describe('TaskWorkspace', () => {
     await waitFor(() => expect(taskApi.reopen).toHaveBeenCalledWith(1));
     expect(screen.queryByRole('heading', { name: 'Completed' })).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus();
+  });
+
+  it('accepts a second activation in the tick the completion save starts', async () => {
+    const active = task(1, 'Same-tick completion');
+    const pending = deferred<Awaited<ReturnType<typeof taskApi.complete>>>();
+    const reopening = deferred<Awaited<ReturnType<typeof taskApi.reopen>>>();
+    listSpy.mockResolvedValue(response([active]) as never);
+    const getSpy = vi
+      .spyOn(taskApi, 'get')
+      .mockResolvedValue({ data: detail(1, active.title) } as never);
+    const completeSpy = vi.spyOn(taskApi, 'complete').mockReturnValue(pending.promise);
+    const reopenSpy = vi.spyOn(taskApi, 'reopen').mockReturnValue(reopening.promise as never);
+    const { Wrapper } = createWrapper();
+
+    function ActivateAgainWhenSaveRenders() {
+      const attempted = useRef(false);
+      const completion = useTaskCompletion(1, active);
+      useLayoutEffect(() => {
+        if (!completion.saving || attempted.current) return;
+        attempted.current = true;
+        queueMicrotask(() =>
+          fireEvent.click(screen.getByRole('checkbox', { name: 'Reopen TASK-1' }))
+        );
+      }, [completion.saving]);
+      return null;
+    }
+
+    render(
+      <>
+        <TaskWorkspace />
+        <ActivateAgainWhenSaveRenders />
+      </>,
+      { wrapper: Wrapper }
+    );
+    const checkbox = await screen.findByRole('checkbox', { name: 'Complete TASK-1' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+
+    await waitFor(() => expect(completeSpy).toHaveBeenCalledTimes(1));
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    expect(reopenSpy).not.toHaveBeenCalled();
+    await waitFor(() => expect(checkbox).toHaveAttribute('aria-checked', 'false'));
+    expect(checkbox).toHaveFocus();
+
+    await act(async () =>
+      pending.resolve({ data: detail(1, active.title, todayString() + 'T10:00:00Z') } as never)
+    );
+    await waitFor(() => expect(reopenSpy).toHaveBeenCalledTimes(1));
+    expect(checkbox).toHaveFocus();
+    await act(async () => reopening.resolve({ data: detail(1, active.title) } as never));
+    await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
+    expect(checkbox).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
   });
 
   it('serializes a rapid reopen and complete while keeping focus on the Active checkbox', async () => {
