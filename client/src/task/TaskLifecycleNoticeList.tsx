@@ -1,15 +1,119 @@
+import { useRef, useState } from 'react';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { Button } from '@/components/ui/button';
 import { useTaskLifecycle } from './TaskLifecycleProvider';
+import { useTaskNoticeFocus } from './TaskNoticeFocusContext';
+
+type NoticeAction = 'undo' | 'retry-undo' | 'retry-delete' | 'dismiss';
 
 export function TaskLifecycleNoticeList(): React.JSX.Element | null {
   const lifecycle = useTaskLifecycle();
+  const taskNoticeFocus = useTaskNoticeFocus();
+  const { request: requestFocus } = useFocusHandoff();
+  const pendingNoticesRef = useRef(new Set<string>());
+  const [retryingUndoIds, setRetryingUndoIds] = useState<ReadonlySet<string>>(() => new Set());
   if (lifecycle.notices.length === 0) return null;
+
+  function stillOwnsFocus(source: HTMLElement): boolean {
+    return (
+      document.activeElement === source ||
+      (!source.isConnected && document.activeElement === document.body)
+    );
+  }
+
+  function resolveAction(taskId: number, action: NoticeAction): HTMLElement | null {
+    return document.querySelector<HTMLElement>(
+      `[data-task-notice-task="${taskId}"] [data-task-notice-action="${action}"]`
+    );
+  }
+
+  async function undoNotice(
+    noticeId: string,
+    taskId: number,
+    source: HTMLElement,
+    action: 'undo' | 'retry-undo'
+  ): Promise<void> {
+    if (pendingNoticesRef.current.has(noticeId)) return;
+    pendingNoticesRef.current.add(noticeId);
+    if (action === 'retry-undo') {
+      setRetryingUndoIds((current) => new Set(current).add(noticeId));
+    }
+    try {
+      const succeeded = await lifecycle.undo(noticeId);
+      if (!stillOwnsFocus(source)) return;
+      if (succeeded) {
+        taskNoticeFocus?.focusTask(taskId);
+        if (!taskNoticeFocus) {
+          requestFocus(() => document.querySelector<HTMLElement>('[data-task-field-read="title"]'));
+        }
+      } else if (document.activeElement !== source) {
+        requestFocus(() => resolveAction(taskId, action));
+      }
+    } finally {
+      pendingNoticesRef.current.delete(noticeId);
+      if (action === 'retry-undo') {
+        setRetryingUndoIds((current) => {
+          const next = new Set(current);
+          next.delete(noticeId);
+          return next;
+        });
+      }
+    }
+  }
+
+  async function retryDeleteNotice(
+    noticeId: string,
+    taskId: number,
+    source: HTMLElement
+  ): Promise<void> {
+    if (pendingNoticesRef.current.has(noticeId)) return;
+    pendingNoticesRef.current.add(noticeId);
+    try {
+      const succeeded = await lifecycle.retryDelete(noticeId);
+      if (!stillOwnsFocus(source)) return;
+      if (succeeded) {
+        requestFocus(() => resolveAction(taskId, 'undo'));
+      } else if (document.activeElement !== source) {
+        requestFocus(() => resolveAction(taskId, 'retry-delete'));
+      }
+    } finally {
+      pendingNoticesRef.current.delete(noticeId);
+    }
+  }
+
+  function dismissNotice(noticeId: string, source: HTMLElement): void {
+    const notices = lifecycle.notices;
+    const index = notices.findIndex((notice) => notice.id === noticeId);
+    const nextTaskId = notices[index + 1]?.taskId;
+    const previousTaskId = notices[index - 1]?.taskId;
+    const wasFocused = document.activeElement === source;
+
+    lifecycle.dismiss(noticeId);
+    if (!wasFocused) return;
+
+    requestFocus(() => {
+      if (nextTaskId !== undefined) {
+        const nextDismiss = resolveAction(nextTaskId, 'dismiss');
+        if (nextDismiss) return nextDismiss;
+      }
+      if (previousTaskId !== undefined) {
+        const previousDismiss = resolveAction(previousTaskId, 'dismiss');
+        if (previousDismiss) return previousDismiss;
+      }
+      return (
+        document.querySelector<HTMLElement>('[data-task-list-heading]') ??
+        document.querySelector<HTMLElement>('[data-task-field-read="title"]')
+      );
+    });
+  }
 
   return (
     <div aria-label="Task updates" className="space-y-2" role="region">
       {lifecycle.notices.map((notice) => (
         <div
           key={notice.id}
+          data-task-notice-id={notice.id}
+          data-task-notice-task={notice.taskId}
           className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-background px-3 py-2 text-sm"
           role="status"
         >
@@ -28,24 +132,33 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
               type="button"
               size="sm"
               variant="outline"
-              disabled={notice.retrying}
-              onClick={() => void lifecycle.undo(notice.id)}
+              aria-disabled={notice.retrying}
+              data-task-notice-action="undo"
+              onClick={(event) =>
+                void undoNotice(notice.id, notice.taskId, event.currentTarget, 'undo')
+              }
               aria-label={`Undo ${notice.taskKey} ${notice.action}`}
             >
               {notice.retrying ? 'Restoring…' : 'Undo'}
             </Button>
           )}
-          {(notice.kind === 'delete-unconfirmed' || (notice.kind === 'undo' && notice.error)) && (
+          {(notice.kind === 'delete-unconfirmed' ||
+            (notice.kind === 'undo' && (notice.error || retryingUndoIds.has(notice.id)))) && (
             <Button
               type="button"
               size="sm"
               variant="outline"
-              disabled={notice.retrying}
-              onClick={() =>
-                void (notice.kind === 'delete-unconfirmed'
-                  ? lifecycle.retryDelete(notice.id)
-                  : lifecycle.undo(notice.id))
+              aria-disabled={notice.retrying}
+              data-task-notice-action={
+                notice.kind === 'delete-unconfirmed' ? 'retry-delete' : 'retry-undo'
               }
+              onClick={(event) => {
+                if (notice.kind === 'delete-unconfirmed') {
+                  void retryDeleteNotice(notice.id, notice.taskId, event.currentTarget);
+                } else {
+                  void undoNotice(notice.id, notice.taskId, event.currentTarget, 'retry-undo');
+                }
+              }}
               aria-label={
                 notice.kind === 'delete-unconfirmed'
                   ? `Retry delete for ${notice.taskKey}`
@@ -60,7 +173,8 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
             size="sm"
             variant="ghost"
             disabled={notice.retrying}
-            onClick={() => lifecycle.dismiss(notice.id)}
+            data-task-notice-action="dismiss"
+            onClick={(event) => dismissNotice(notice.id, event.currentTarget)}
             aria-label={`Dismiss ${notice.taskKey} notice`}
           >
             Dismiss

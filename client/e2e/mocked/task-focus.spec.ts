@@ -464,6 +464,190 @@ test(
   }
 );
 
+test(
+  'keeps an Undo notice focused while pending and sends one restore request',
+  { tag: ['@BUG-144.15'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/tasks');
+    await page.waitForLoadState('networkidle');
+    const row = page.locator('[data-task-row="1"]');
+    const opener = row.getByRole('button', { name: /^Open Checklist focus task/ });
+    const moreActions = row.getByRole('button', { name: 'More actions for TASK-1', exact: true });
+    const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+    const sectionToggle = page.getByRole('button', {
+      name: 'Collapse Active section',
+      exact: true,
+    });
+
+    await opener.focus();
+    await pressAndExpectFocus(page, 'Tab', moreActions, {
+      target: opener,
+      step: 'after focusing the mocked Task row before archive',
+    });
+    await pressAndExpectFocus(page, 'Enter', archive, {
+      target: moreActions,
+      step: 'after opening the mocked Task action menu',
+    });
+    await pressAndExpectFocus(page, 'Enter', sectionToggle, {
+      target: archive,
+      step: 'after archiving the mocked Task',
+    });
+
+    let release: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    controls.holdNextLifecycle.restore = (resume) => {
+      release = resume;
+      markStarted?.();
+    };
+    const undo = page.getByRole('button', { name: 'Undo TASK-1 archive', exact: true });
+    await undo.focus();
+    await pressAndExpectFocus(page, 'Enter', undo, {
+      target: undo,
+      step: 'while the mocked Undo request is pending',
+    });
+    await started;
+    try {
+      await expect(undo).toHaveAttribute('aria-disabled', 'true');
+      await expect(undo).toHaveJSProperty('disabled', false);
+      await expect(undo).toBeFocused();
+      await pressAndExpectFocus(page, 'Enter', undo, {
+        target: undo,
+        step: 'after pressing Undo a second time while it is pending',
+      });
+      expect(controls.lifecycleRequests.filter((action) => action === 'restore')).toHaveLength(1);
+    } finally {
+      release?.();
+    }
+
+    await expect(opener).toBeVisible();
+    await expect(opener).toBeFocused();
+    await expectUiInvariants(page, { step: 'after the mocked Task was restored from its notice' });
+  }
+);
+
+test(
+  'keeps Retry undo focused after a second failed restore',
+  { tag: ['@BUG-144.15'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/tasks');
+    await page.waitForLoadState('networkidle');
+    const row = page.locator('[data-task-row="1"]');
+    const opener = row.getByRole('button', { name: /^Open Checklist focus task/ });
+    const moreActions = row.getByRole('button', { name: 'More actions for TASK-1', exact: true });
+    const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+    const sectionToggle = page.getByRole('button', {
+      name: 'Collapse Active section',
+      exact: true,
+    });
+
+    await opener.focus();
+    await pressAndExpectFocus(page, 'Tab', moreActions, { target: opener });
+    await pressAndExpectFocus(page, 'Enter', archive, { target: moreActions });
+    await pressAndExpectFocus(page, 'Enter', sectionToggle, { target: archive });
+
+    controls.failNextLifecycle.add('restore');
+    const undo = page.getByRole('button', { name: 'Undo TASK-1 archive', exact: true });
+    await undo.focus();
+    await pressAndExpectFocus(page, 'Enter', undo, { target: undo });
+    const retry = page.getByRole('button', { name: 'Retry undo for TASK-1', exact: true });
+    await expect(retry).toBeVisible();
+    await pressAndExpectFocus(page, 'Tab', retry, { target: undo });
+
+    let release: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    controls.holdNextLifecycle.restore = (resume) => {
+      release = resume;
+      markStarted?.();
+    };
+    controls.failNextLifecycle.add('restore');
+    await pressAndExpectFocus(page, 'Enter', retry, { target: retry });
+    await started;
+    try {
+      await expect(retry).toHaveAttribute('aria-disabled', 'true');
+      await expect(retry).toHaveJSProperty('disabled', false);
+      await expect(retry).toBeFocused();
+      await pressAndExpectFocus(page, 'Enter', retry, { target: retry });
+      expect(controls.lifecycleRequests.filter((action) => action === 'restore')).toHaveLength(2);
+    } finally {
+      release?.();
+    }
+
+    await expect(retry).toBeFocused();
+    await expectUiInvariants(page, { step: 'after the second mocked Undo retry failed' });
+  }
+);
+
+test(
+  'moves focus from a successful Retry delete to the replacement Undo notice',
+  { tag: ['@BUG-144.15'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/tasks');
+    await page.waitForLoadState('networkidle');
+    const row = page.locator('[data-task-row="1"]');
+    const opener = row.getByRole('button', { name: /^Open Checklist focus task/ });
+    const moreActions = row.getByRole('button', { name: 'More actions for TASK-1', exact: true });
+    const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+    const trash = page.getByRole('menuitem', { name: 'Move to Trash', exact: true });
+    const dialog = page.getByRole('alertdialog');
+    const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+    const confirm = dialog.getByRole('button', { name: /^(Move to Trash|Moving…)/ });
+    controls.failNextLifecycle.add('trash');
+
+    await opener.focus();
+    await pressAndExpectFocus(page, 'Tab', moreActions, { target: opener });
+    await pressAndExpectFocus(page, 'Enter', archive, { target: moreActions });
+    await pressAndExpectFocus(page, 'ArrowDown', trash, { target: archive });
+    await pressAndExpectFocus(page, 'Enter', cancel, { target: trash });
+    await pressAndExpectFocus(page, 'Tab', confirm, { target: cancel });
+    await pressAndExpectFocus(page, 'Enter', confirm, { target: confirm });
+    await expect(dialog).toBeVisible();
+    await pressAndExpectFocus(page, 'Escape', moreActions, {
+      target: confirm,
+      step: 'after closing the failed mocked Trash confirmation',
+    });
+    await expect(dialog).toHaveCount(0);
+    const retry = page.getByRole('button', { name: 'Retry delete for TASK-1', exact: true });
+    await expect(retry).toBeVisible();
+
+    let release: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    controls.holdNextLifecycle.trash = (resume) => {
+      release = resume;
+      markStarted?.();
+    };
+    await retry.focus();
+    await pressAndExpectFocus(page, 'Enter', retry, { target: retry });
+    await started;
+    try {
+      await expect(retry).toHaveAttribute('aria-disabled', 'true');
+      await expect(retry).toHaveJSProperty('disabled', false);
+      await pressAndExpectFocus(page, 'Enter', retry, { target: retry });
+      expect(controls.lifecycleRequests.filter((action) => action === 'trash')).toHaveLength(2);
+    } finally {
+      release?.();
+    }
+
+    const undo = page.getByRole('button', { name: 'Undo TASK-1 delete', exact: true });
+    await expect(undo).toBeFocused();
+    await expectUiInvariants(page, { step: 'after Retry delete replaced its notice with Undo' });
+  }
+);
+
 test('keeps the list row and scroll position through open and close session checks', async ({
   page,
 }) => {

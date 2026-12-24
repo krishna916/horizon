@@ -38,6 +38,9 @@ criteria:
   - id: BUG-144.12
     text: 'Archive, restore and trash from the panel keep their table targets.'
     level: e2e
+  - id: BUG-144.13
+    text: 'Undo, Retry and Dismiss on a notice keep their table targets.'
+    level: e2e
   - id: BUG-144.15
     text: 'Slow or failed list actions keep focus on the control and never steal it after the user moves on.'
     level: any

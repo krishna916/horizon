@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Locator, Page } from '@playwright/test';
+import type { CreatedTask } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { pressAndExpectFocus } from '../support/keyboard';
 import { taskOpenerName } from '../support/task-visibility';
@@ -41,6 +42,18 @@ async function tabUntilFocused(page: Page, target: Locator, step: string): Promi
     await expectUiInvariants(page, { step: `${step} after Tab ${tabStop + 1}` });
   }
   expect(reached, `${step}: Tab reaches the Task row`).toBe(true);
+  await expect(target).toBeFocused();
+}
+
+async function shiftTabUntilFocused(page: Page, target: Locator, step: string): Promise<void> {
+  let reached = false;
+  for (let tabStop = 0; tabStop < 80 && !reached; tabStop += 1) {
+    // g4-exempt: reachability scan
+    await page.keyboard.press('Shift+Tab');
+    reached = await target.evaluate((element) => element === document.activeElement);
+    await expectUiInvariants(page, { step: `${step} after Shift+Tab ${tabStop + 1}` });
+  }
+  expect(reached, `${step}: Shift+Tab reaches the notice action`).toBe(true);
   await expect(target).toBeFocused();
 }
 
@@ -157,6 +170,150 @@ for (const viewport of [
     }
   );
 }
+
+test(
+  'sends notice Undo to All Tasks when the restored section is collapsed',
+  { tag: ['@BUG-144.13'] },
+  async ({ api, page }) => {
+    const target = await api.createTask({ title: uniqueTitle('Collapsed notice target') });
+    const neighbourTask = await api.createTask({
+      title: uniqueTitle('Collapsed notice neighbour'),
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const row = taskOpenButton(page, target);
+    const neighbour = taskOpenButton(page, neighbourTask);
+    const moreActions = page.getByRole('button', {
+      name: `More actions for ${target.key}`,
+      exact: true,
+    });
+    const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+    const collapse = page.getByRole('button', { name: 'Collapse Active section', exact: true });
+    const expand = page.getByRole('button', { name: 'Expand Active section', exact: true });
+    const undo = page.getByRole('button', { name: `Undo ${target.key} archive`, exact: true });
+    const heading = page.getByRole('heading', { name: 'All Tasks', exact: true });
+    await expect(row).toBeVisible();
+    await expect(neighbour).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the Tasks for collapsed notice Undo',
+      allowBodyFocus: true,
+    });
+
+    await row.focus();
+    await press(page, 'Tab', moreActions, row, 'after reaching the target Task actions');
+    await press(page, 'Enter', archive, moreActions, 'after opening the target Task menu');
+    await press(page, 'Enter', neighbour, archive, 'after archiving the notice target');
+    await collapse.focus();
+    await press(page, 'Enter', expand, collapse, 'after collapsing the Active section');
+    await shiftTabUntilFocused(page, undo, 'reaching Undo for the collapsed Task');
+    await press(page, 'Enter', heading, undo, 'after undoing into the collapsed section');
+
+    await expect(row).toHaveCount(0);
+    await expect(heading).toBeFocused();
+  }
+);
+
+test(
+  'returns full-page notice Undo focus to the Task title',
+  { tag: ['@BUG-144.13'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: uniqueTitle('Full-page notice Undo') });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks/${task.id}`);
+    const titleRead = taskTitleReadButton(page, task.title);
+    await expect(titleRead).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading a Task for full-page notice Undo',
+      allowBodyFocus: true,
+    });
+
+    const archive = page.getByRole('button', { name: 'Archive task', exact: true });
+    const restore = page.getByRole('button', { name: 'Restore task', exact: true });
+    await archive.focus();
+    await press(page, 'Enter', restore, archive, 'after archiving from the full Task page');
+    const undo = page.getByRole('button', { name: `Undo ${task.key} archive`, exact: true });
+    await shiftTabUntilFocused(page, undo, 'reaching Undo on the full Task page');
+    await press(page, 'Enter', titleRead, undo, 'after undoing from the full Task page');
+    await expect(titleRead).toBeFocused();
+  }
+);
+
+test(
+  'moves Dismiss focus through neighbouring notices and back to All Tasks',
+  { tag: ['@BUG-144.13'] },
+  async ({ api, page }) => {
+    const tasks: CreatedTask[] = [];
+    for (let index = 1; index <= 3; index += 1) {
+      tasks.push(await api.createTask({ title: uniqueTitle(`Dismiss notice ${index}`) }));
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const activeRows = page.locator('[data-task-section="Active"] [data-task-row]');
+    await expect(activeRows).toHaveCount(3);
+    const taskIds = await activeRows.evaluateAll((rows) =>
+      rows.map((row) => Number((row as HTMLElement).dataset.taskRow))
+    );
+    const tasksInListOrder = taskIds.map((taskId) => {
+      const task = tasks.find((candidate) => candidate.id === taskId);
+      if (!task) throw new Error(`Missing created Task ${taskId}`);
+      return task;
+    });
+
+    for (const task of tasksInListOrder) {
+      const currentIds = await activeRows.evaluateAll((rows) =>
+        rows.map((row) => Number((row as HTMLElement).dataset.taskRow))
+      );
+      const currentIndex = currentIds.indexOf(task.id);
+      const neighbourId = currentIds[currentIndex + 1] ?? currentIds[currentIndex - 1];
+      const expected = neighbourId
+        ? page.locator(`[data-task-row="${neighbourId}"] [data-task-open]`)
+        : page.getByRole('button', { name: 'Collapse Active section', exact: true });
+      const row = taskOpenButton(page, task);
+      const moreActions = page.getByRole('button', {
+        name: `More actions for ${task.key}`,
+        exact: true,
+      });
+      const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+      await row.focus();
+      await press(page, 'Tab', moreActions, row, `after reaching ${task.key} actions for Dismiss`);
+      await press(
+        page,
+        'Enter',
+        archive,
+        moreActions,
+        `after opening ${task.key}'s menu for Dismiss`
+      );
+      await press(page, 'Enter', expected, archive, `after archiving ${task.key} for Dismiss`);
+    }
+
+    const addTask = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+    await addTask.focus();
+    const firstDismiss = page.getByRole('button', {
+      name: `Dismiss ${tasksInListOrder[0]?.key} notice`,
+      exact: true,
+    });
+    const secondDismiss = page.getByRole('button', {
+      name: `Dismiss ${tasksInListOrder[1]?.key} notice`,
+      exact: true,
+    });
+    const thirdUndo = page.getByRole('button', {
+      name: `Undo ${tasksInListOrder[2]?.key} archive`,
+      exact: true,
+    });
+    const thirdDismiss = page.getByRole('button', {
+      name: `Dismiss ${tasksInListOrder[2]?.key} notice`,
+      exact: true,
+    });
+    await shiftTabUntilFocused(page, firstDismiss, 'reaching the first Dismiss notice');
+    await press(page, 'Enter', secondDismiss, firstDismiss, 'after dismissing the first notice');
+    await press(page, 'Tab', thirdUndo, secondDismiss, 'after reaching the last notice Undo');
+    await press(page, 'Tab', thirdDismiss, thirdUndo, 'after reaching the last notice Dismiss');
+    await press(page, 'Enter', secondDismiss, thirdDismiss, 'after dismissing the last notice');
+    const heading = page.getByRole('heading', { name: 'All Tasks', exact: true });
+    await press(page, 'Enter', heading, secondDismiss, 'after dismissing the remaining notice');
+    await expect(heading).toBeFocused();
+  }
+);
 
 for (const viewport of [
   { width: 390, height: 800 },
@@ -280,6 +437,97 @@ for (const viewport of scrollViewports) {
       await expectUiInvariants(page, {
         step: `after returning to the scrolled Task list at ${viewport.width}x${viewport.height}`,
       });
+    }
+  );
+}
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 1280, height: 900 },
+] as const) {
+  test(
+    `keeps focus through repeated archive and Undo notices at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.13'] },
+    async ({ api, page }) => {
+      const tasks: CreatedTask[] = [];
+      for (let index = 1; index <= 3; index += 1) {
+        tasks.push(await api.createTask({ title: uniqueTitle(`Notice sequence ${index}`) }));
+      }
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const activeRows = page.locator('[data-task-section="Active"] [data-task-row]');
+      await expect(activeRows).toHaveCount(3);
+      await expectUiInvariants(page, {
+        step: `after loading notice sequence Tasks at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+
+      const taskIds = await activeRows.evaluateAll((rows) =>
+        rows.map((row) => Number((row as HTMLElement).dataset.taskRow))
+      );
+      for (const taskId of taskIds) {
+        const task = tasks.find((candidate) => candidate.id === taskId);
+        if (!task) throw new Error(`Missing created Task ${taskId}`);
+        const currentIds = await activeRows.evaluateAll((rows) =>
+          rows.map((row) => Number((row as HTMLElement).dataset.taskRow))
+        );
+        const currentIndex = currentIds.indexOf(taskId);
+        const neighbourId = currentIds[currentIndex + 1] ?? currentIds[currentIndex - 1];
+        if (neighbourId === undefined) throw new Error('The notice sequence needs a neighbour row');
+
+        const row = taskOpenButton(page, task);
+        const moreActions = page.getByRole('button', {
+          name: `More actions for ${task.key}`,
+          exact: true,
+        });
+        const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+        const neighbour = page.locator(`[data-task-row="${neighbourId}"] [data-task-open]`);
+        await row.focus();
+        await expectUiInvariants(page, {
+          step: `after focusing ${task.key} before archive at ${viewport.width}x${viewport.height}`,
+        });
+        await press(
+          page,
+          'Tab',
+          moreActions,
+          row,
+          `after reaching More actions for ${task.key} at ${viewport.width}x${viewport.height}`
+        );
+        await press(
+          page,
+          'Enter',
+          archive,
+          moreActions,
+          `after opening ${task.key}'s action menu at ${viewport.width}x${viewport.height}`
+        );
+        await press(
+          page,
+          'Enter',
+          neighbour,
+          archive,
+          `after archiving ${task.key} at ${viewport.width}x${viewport.height}`
+        );
+
+        const undo = page.getByRole('button', { name: `Undo ${task.key} archive`, exact: true });
+        await shiftTabUntilFocused(
+          page,
+          undo,
+          `reaching ${task.key}'s Undo notice at ${viewport.width}x${viewport.height}`
+        );
+        await press(
+          page,
+          'Enter',
+          row,
+          undo,
+          `after undoing ${task.key} archive at ${viewport.width}x${viewport.height}`
+        );
+        await expect(row).toBeVisible();
+        await expect(row).toBeFocused();
+        await expect(undo).toHaveCount(0);
+        await expectUiInvariants(page, {
+          step: `after restoring ${task.key} from its notice at ${viewport.width}x${viewport.height}`,
+        });
+      }
     }
   );
 }

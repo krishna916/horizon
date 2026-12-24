@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, JSX, SetStateAction } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCurrentUser } from '@/user/hooks/useCurrentUser';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { classifyTasks } from './task-view';
@@ -14,7 +15,7 @@ import { TaskSplitView } from './TaskSplitView';
 import { TaskCreateSurface } from './TaskCreateSurface';
 import { TaskPanelShell } from './TaskPanelShell';
 import { Button } from '@/components/ui/button';
-import type { TaskDetail } from './types';
+import type { TaskDetail, TaskListResponse } from './types';
 import { DEFAULT_TASK_VIEW_STATE } from './TasksRouteLayout';
 import type { TaskViewState } from './TasksRouteLayout';
 import {
@@ -22,6 +23,7 @@ import {
   useTaskCompletionSnapshot,
 } from './TaskCompletionProvider';
 import { TaskListFocusContext } from './TaskListFocusContext';
+import { useTaskNoticeFocus } from './TaskNoticeFocusContext';
 
 interface TaskWorkspaceProps {
   readonly selection?: TaskSelection;
@@ -67,6 +69,8 @@ export function TaskWorkspace({
   const updateViewState = setControlledViewState ?? setLocalViewState;
   const currentUser = useCurrentUser();
   const { request: requestTaskFocus } = useFocusHandoff();
+  const taskNoticeFocus = useTaskNoticeFocus();
+  const queryClient = useQueryClient();
   const userId = currentUser.isPending || currentUser.isError ? undefined : currentUser.data?.id;
   const verifiedUserId = useRef<number | undefined>(undefined);
   const taskQuery = useTaskList(userId);
@@ -80,12 +84,18 @@ export function TaskWorkspace({
   if (retention.ownerId !== userId) {
     setRetention({ ownerId: userId, completionReopenRevisions: new Map() });
   }
-  const retainedCompletedIds = new Set(
-    retention.ownerId === userId
-      ? [...retention.completionReopenRevisions]
-          .filter(([taskId, revision]) => revision === (reopenRevisionSnapshot.get(taskId) ?? 0))
-          .map(([taskId]) => taskId)
-      : []
+  const retainedCompletedIds = useMemo(
+    () =>
+      new Set(
+        retention.ownerId === userId
+          ? [...retention.completionReopenRevisions]
+              .filter(
+                ([taskId, revision]) => revision === (reopenRevisionSnapshot.get(taskId) ?? 0)
+              )
+              .map(([taskId]) => taskId)
+          : []
+      ),
+    [reopenRevisionSnapshot, retention, userId]
   );
 
   useLayoutEffect(() => {
@@ -121,6 +131,7 @@ export function TaskWorkspace({
       })
     : undefined;
   const sortedSections = sections ? sortTaskSections(sections, viewState.sortMode) : undefined;
+  const taskItems = taskQuery.data?.items;
   const previousTaskIdRef = useRef<number | null>(null);
   const lastSelectedTaskIdRef = useRef<number | null>(null);
   const deletedTaskClosingRef = useRef<number | null>(null);
@@ -128,14 +139,33 @@ export function TaskWorkspace({
   const removalFocusAfterCloseRef = useRef(new Map<number, () => HTMLElement | null>());
 
   const focusTask = useCallback(
-    (taskId: number) => {
+    (taskId: number | null) => {
+      if (taskId === null) {
+        requestTaskFocus(() => document.querySelector<HTMLElement>('[data-task-list-heading]'));
+        return;
+      }
+
+      const currentItems =
+        (userId === undefined
+          ? undefined
+          : queryClient.getQueryData<TaskListResponse>(['tasks', userId])?.items) ?? taskItems;
+      const currentSections = currentItems
+        ? sortTaskSections(
+            classifyTasks(currentItems, now, retainedCompletedIds, completionSnapshot, {
+              showCompletedHistory: viewState.showCompletedHistory,
+              showArchivedTasks: viewState.showArchivedTasks,
+            }),
+            viewState.sortMode
+          )
+        : undefined;
+
       let section: 'Active' | 'Completed' | 'Archived' | null = null;
-      if (sortedSections?.active.some((task) => task.id === taskId)) section = 'Active';
-      else if (sortedSections?.completed.some((task) => task.id === taskId)) section = 'Completed';
-      else if (sortedSections?.archived.some((task) => task.id === taskId)) section = 'Archived';
+      if (currentSections?.active.some((task) => task.id === taskId)) section = 'Active';
+      else if (currentSections?.completed.some((task) => task.id === taskId)) section = 'Completed';
+      else if (currentSections?.archived.some((task) => task.id === taskId)) section = 'Archived';
 
       const rowsCanRender =
-        sortedSections !== undefined &&
+        currentSections !== undefined &&
         !currentUser.isPending &&
         !currentUser.isError &&
         !taskQuery.isPending &&
@@ -152,12 +182,33 @@ export function TaskWorkspace({
     [
       currentUser.isError,
       currentUser.isPending,
-      sortedSections,
       requestTaskFocus,
       taskQuery.isError,
       taskQuery.isPending,
+      taskItems,
       viewState.expanded,
+      viewState.showArchivedTasks,
+      viewState.showCompletedHistory,
+      viewState.sortMode,
+      userId,
+      queryClient,
+      now,
+      retainedCompletedIds,
+      completionSnapshot,
     ]
+  );
+
+  const latestFocusTaskRef = useRef(focusTask);
+  useLayoutEffect(() => {
+    latestFocusTaskRef.current = focusTask;
+  }, [focusTask]);
+  const registeredFocusTask = useCallback((taskId: number | null) => {
+    latestFocusTaskRef.current(taskId);
+  }, []);
+
+  useLayoutEffect(
+    () => taskNoticeFocus?.registerWorkspaceFocus(registeredFocusTask),
+    [registeredFocusTask, taskNoticeFocus]
   );
 
   const captureDeparture = useCallback(

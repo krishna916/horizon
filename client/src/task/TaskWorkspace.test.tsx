@@ -6,7 +6,9 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { taskApi } from './api';
 import { TaskCompletionProvider } from './TaskCompletionProvider';
-import { TaskLifecycleProvider } from './TaskLifecycleProvider';
+import { TaskLifecycleProvider, useTaskLifecycle } from './TaskLifecycleProvider';
+import { TaskLifecycleNoticeList } from './TaskLifecycleNoticeList';
+import { TaskNoticeFocusProvider } from './TaskNoticeFocusContext';
 import type { TaskDetail, TaskListResponse, TaskSummary } from './types';
 import { TaskWorkspace } from './TaskWorkspace';
 
@@ -1695,6 +1697,150 @@ describe('TaskWorkspace', () => {
     expect(screen.getAllByText('Retained row')).toHaveLength(1);
     expect(screen.getByRole('heading', { name: 'Active' }).parentElement).toHaveTextContent('1');
     expect(screen.getByRole('heading', { name: 'Completed' }).parentElement).toHaveTextContent('1');
+  });
+
+  it('focuses a restored Task row after Undo when its section is visible', async () => {
+    listSpy.mockResolvedValue(
+      response([task(1, 'Notice restore target'), task(2, 'Notice restore neighbour')]) as never
+    );
+    const archived = detail(1, 'Notice restore target');
+    archived.archivedAt = new Date().toISOString();
+    vi.spyOn(taskApi, 'archive').mockResolvedValue({ data: archived } as never);
+    vi.spyOn(taskApi, 'restoreArchive').mockResolvedValue({
+      data: detail(1, 'Notice restore target'),
+    } as never);
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      return (
+        <TaskNoticeFocusProvider>
+          <>
+            <button
+              type="button"
+              onClick={() => void lifecycle.run(1, task(1, 'Notice restore target'), 'archive')}
+            >
+              Archive notice Task
+            </button>
+            <TaskWorkspace />
+            <TaskLifecycleNoticeList />
+          </>
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(
+      <StrictMode>
+        <Harness />
+      </StrictMode>,
+      { wrapper: Wrapper }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Archive notice Task' }));
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-1 archive' });
+    undo.focus();
+    fireEvent.click(undo);
+
+    const restored = await screen.findByRole('button', { name: /^Open Notice restore target\b/ });
+    await waitFor(() => expect(restored).toHaveFocus());
+  });
+
+  it('focuses the All Tasks heading after Undo when the restored section is collapsed', async () => {
+    listSpy.mockResolvedValue(
+      response([
+        task(1, 'Collapsed notice restore target'),
+        task(2, 'Remaining Active Task'),
+      ]) as never
+    );
+    const archived = detail(1, 'Collapsed notice restore target');
+    archived.archivedAt = new Date().toISOString();
+    vi.spyOn(taskApi, 'archive').mockResolvedValue({ data: archived } as never);
+    vi.spyOn(taskApi, 'restoreArchive').mockResolvedValue({
+      data: detail(1, 'Collapsed notice restore target'),
+    } as never);
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      return (
+        <TaskNoticeFocusProvider>
+          <>
+            <button
+              type="button"
+              onClick={() =>
+                void lifecycle.run(1, task(1, 'Collapsed notice restore target'), 'archive')
+              }
+            >
+              Archive notice Task
+            </button>
+            <TaskWorkspace />
+            <TaskLifecycleNoticeList />
+          </>
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(
+      <StrictMode>
+        <Harness />
+      </StrictMode>,
+      { wrapper: Wrapper }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Archive notice Task' }));
+    await screen.findByRole('button', { name: 'Undo TASK-1 archive' });
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse Active section' }));
+    const undo = screen.getByRole('button', { name: 'Undo TASK-1 archive' });
+    undo.focus();
+    fireEvent.click(undo);
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus());
+  });
+
+  it('focuses the All Tasks heading when the restored Task is hidden by a visibility filter', async () => {
+    listSpy.mockResolvedValue(
+      response([task(1, 'Hidden restored Task'), task(2, 'Visible Task')]) as never
+    );
+    const archivedRestore = detail(1, 'Hidden restored Task');
+    archivedRestore.archivedAt = new Date().toISOString();
+    vi.spyOn(taskApi, 'softDelete').mockResolvedValue({ data: undefined } as never);
+    vi.spyOn(taskApi, 'restoreDeleted').mockImplementation(async () => {
+      listSpy.mockResolvedValue(response([archivedRestore, task(2, 'Visible Task')]) as never);
+      return { data: archivedRestore } as never;
+    });
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      return (
+        <TaskNoticeFocusProvider>
+          <>
+            <button
+              type="button"
+              onClick={() => void lifecycle.run(1, task(1, 'Hidden restored Task'), 'delete')}
+            >
+              Trash notice Task
+            </button>
+            <TaskWorkspace />
+            <TaskLifecycleNoticeList />
+          </>
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(
+      <StrictMode>
+        <Harness />
+      </StrictMode>,
+      { wrapper: Wrapper }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Trash notice Task' }));
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-1 delete' });
+    undo.focus();
+    fireEvent.click(undo);
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus());
+    expect(
+      screen.queryByRole('button', { name: /^Open Hidden restored Task\b/ })
+    ).not.toBeInTheDocument();
   });
 
   it('moves focus to the next row after archiving from the row menu', async () => {
