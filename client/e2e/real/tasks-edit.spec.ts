@@ -117,12 +117,13 @@ test.describe('AC-20.2 per-field save and cancel', { tag: ['@AC-20.2'] }, () => 
     const before = await requireTask(api, task.id);
 
     await page.goto(`/tasks?task=${task.id}`);
-    await page.getByRole('button', { name: 'Priority: High', exact: true }).dblclick();
-    await expectUiInvariants(page, {
-      step: 'after opening the Task priority editor',
-      allowBodyFocus: true,
-    });
+    const priorityRead = page.getByRole('button', { name: 'Priority: High', exact: true });
     const priority = page.getByRole('combobox', { name: 'Priority', exact: true });
+    await pressAndExpectFocus(page, 'Enter', priority, {
+      target: priorityRead,
+      step: 'after opening the Task priority editor',
+    });
+    await expectUiInvariants(page, { step: 'after opening the Task priority editor' });
     await pressAndExpectFocus(page, 'ArrowDown', priority, {
       target: priority,
       step: 'after selecting the Task priority draft',

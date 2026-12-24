@@ -483,19 +483,24 @@ test(
     await openTask(page, task, 'Archived');
     await expectChecklistTitles(page, [completedTitle, openTitle]);
 
-    await page
-      .getByRole('checkbox', { name: `Complete checklist item ${openTitle}`, exact: true })
-      .click();
-    await expect(
-      page.getByRole('checkbox', { name: `Reopen checklist item ${openTitle}`, exact: true })
-    ).toBeChecked();
+    const completeOpenItem = page.getByRole('checkbox', {
+      name: `Complete checklist item ${openTitle}`,
+      exact: true,
+    });
+    const reopenOpenItem = page.getByRole('checkbox', {
+      name: `Reopen checklist item ${openTitle}`,
+      exact: true,
+    });
+    await pressAndExpectFocus(page, 'Space', reopenOpenItem, {
+      target: completeOpenItem,
+      step: 'after completing an archived checklist item',
+    });
+    await expect(reopenOpenItem).toBeChecked();
     await expect
       .poll(async () => (await requireChecklistItem(api, task.id, openItemId)).completedAt)
       .not.toBeNull();
-    // known defect #144: completing an archived checklist item can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after completing an archived checklist item',
-      allowBodyFocus: true,
     });
     await page.reload();
     await expectChecklistTitles(page, [completedTitle, openTitle]);

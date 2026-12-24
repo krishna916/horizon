@@ -215,20 +215,28 @@ test(
       allowBodyFocus: true,
     });
     const detail = page.getByTestId('task-detail-pane');
-    await detail.getByRole('button', { name: 'Edit tags' }).click();
+    const editTags = detail.getByRole('button', { name: 'Edit tags', exact: true });
     const taskTagInput = detail.getByRole('combobox', { name: 'Add tags' });
+    await pressAndExpectFocus(page, 'Enter', taskTagInput, {
+      target: editTags,
+      step: 'after opening shared Tag in Task editor',
+    });
     await taskTagInput.fill(noteTagName);
     const suggestion = detail.getByRole('option', { name: noteTagName, exact: true });
     await expect(suggestion).toBeVisible();
     await expectUiInvariants(page, { step: 'after finding shared Tag in Task editor' });
     await suggestion.click();
-    await detail.getByRole('button', { name: 'Save tags' }).click();
-    await expect(detail.getByRole('button', { name: 'Edit tags' })).toBeVisible();
-    // known defect #144: saving tags closes the editor that contained the activated button.
-    await expectUiInvariants(page, {
-      step: 'after saving shared Tag in Task editor',
-      allowBodyFocus: true,
+    const saveTags = detail.getByRole('button', { name: 'Save tags', exact: true });
+    await pressAndExpectFocus(page, 'Tab', saveTags, {
+      target: taskTagInput,
+      step: 'after tabbing to Save shared Task Tag',
     });
+    await pressAndExpectFocus(page, 'Enter', editTags, {
+      target: saveTags,
+      step: 'after saving shared Tag in Task editor',
+    });
+    await expect(editTags).toBeVisible();
+    await expectUiInvariants(page, { step: 'after saving shared Tag in Task editor' });
 
     await expect
       .poll(async () => (await requireTask(api, taskCreated.id)).tags.map((tag) => tag.id))
