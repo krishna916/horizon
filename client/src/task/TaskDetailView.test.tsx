@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { AxiosResponse } from 'axios';
 import { StrictMode } from 'react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -915,6 +916,91 @@ describe('TaskDetailView', () => {
 
     expect(screen.getByLabelText('Title')).toHaveValue('Unsaved title draft');
     expect(onCompletionIntent).toHaveBeenCalledWith(7, true);
+  });
+
+  it('serializes a panel completion followed by an immediate reopen and keeps checkbox focus', async () => {
+    vi.spyOn(taskApi, 'get').mockResolvedValue({ data: task } as never);
+    let finishComplete!: (response: AxiosResponse<TaskDetail>) => void;
+    let finishReopen!: (response: AxiosResponse<TaskDetail>) => void;
+    const calls: string[] = [];
+    const completeSpy = vi.spyOn(taskApi, 'complete').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          calls.push('complete');
+          finishComplete = resolve;
+        })
+    );
+    const reopenSpy = vi.spyOn(taskApi, 'reopen').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          calls.push('reopen');
+          finishReopen = resolve;
+        })
+    );
+    render(<TaskDetailView task={task} userId={1} />, { wrapper: createWrapper() });
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete TASK-7' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    await waitFor(() => expect(completeSpy).toHaveBeenCalledTimes(1));
+    expect(checkbox).toHaveFocus();
+    expect(checkbox).not.toHaveAttribute('aria-disabled', 'true');
+
+    fireEvent.click(checkbox);
+    expect(checkbox).toHaveFocus();
+    expect(checkbox).toHaveAttribute('aria-checked', 'false');
+    expect(reopenSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(document.body);
+
+    await act(async () =>
+      finishComplete({
+        data: { ...task, completedAt: '2026-10-22T10:00:00Z' },
+      } as AxiosResponse<TaskDetail>)
+    );
+    await waitFor(() => expect(reopenSpy).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual(['complete', 'reopen']);
+    expect(screen.getByRole('checkbox', { name: 'Complete TASK-7' })).toBe(checkbox);
+    expect(checkbox).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+
+    await act(async () =>
+      finishReopen({ data: { ...task, completedAt: null } } as AxiosResponse<TaskDetail>)
+    );
+    await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
+    expect(checkbox).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('closes the panel completion dialog on Escape and keeps focus on its checkbox', async () => {
+    vi.spyOn(taskApi, 'get').mockResolvedValue({
+      data: {
+        ...task,
+        checklist: [
+          { id: 11, title: 'Unfinished item', dueDate: null, completedAt: null, position: 0 },
+        ],
+      },
+    } as never);
+    vi.spyOn(taskApi, 'complete').mockResolvedValue({
+      data: { ...task, completedAt: '2026-10-22T10:00:00Z' },
+    } as never);
+    render(<TaskDetailView task={task} userId={1} />, { wrapper: createWrapper() });
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete TASK-7' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(checkbox).not.toHaveFocus();
+
+    fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('checkbox', { name: 'Complete TASK-7' })).toBe(checkbox);
+    await waitFor(() => expect(checkbox).toHaveFocus());
+
+    fireEvent.click(checkbox);
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete Anyway' }));
+    const reopened = await screen.findByRole('checkbox', { name: 'Reopen TASK-7' });
+    expect(reopened).toHaveFocus();
   });
 
   it('keeps another field draft through completion failure and exposes persistent retry', async () => {

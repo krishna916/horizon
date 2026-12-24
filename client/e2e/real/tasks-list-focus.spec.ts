@@ -283,3 +283,130 @@ for (const viewport of scrollViewports) {
     }
   );
 }
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 1280, height: 900 },
+] as const) {
+  test(
+    `keeps focus when completing and reopening a Task at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.10'] },
+    async ({ api, page }) => {
+      const task = await api.createTask({
+        title: uniqueTitle(`Task completion focus ${viewport.width}`),
+      });
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const checkbox = page.locator(`[data-task-row="${task.id}"] [data-task-completion-toggle]`);
+      const active = page.getByRole('region', { name: 'Active', exact: true });
+      const complete = active.getByRole('checkbox', {
+        name: `Complete ${task.key}`,
+        exact: true,
+      });
+      const reopen = active.getByRole('checkbox', { name: `Reopen ${task.key}`, exact: true });
+      await expect(complete).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading a Task to complete at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+
+      await checkbox.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing the completion checkbox at ${viewport.width}x${viewport.height}`,
+      });
+      await press(
+        page,
+        'Space',
+        reopen,
+        checkbox,
+        `after completing a Task at ${viewport.width}x${viewport.height}`
+      );
+      await expect(reopen).toBeChecked();
+      await press(
+        page,
+        'Space',
+        complete,
+        reopen,
+        `after reopening an Active Task at ${viewport.width}x${viewport.height}`
+      );
+      await expect(complete).not.toBeChecked();
+    }
+  );
+
+  test(
+    `returns focus from the row completion dialog at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.10'] },
+    async ({ api, page }) => {
+      const task = await api.createTask({
+        title: uniqueTitle(`Task row completion dialog ${viewport.width}`),
+        checklist: [{ title: uniqueTitle('Unfinished item') }],
+      });
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const checkbox = page.locator(`[data-task-row="${task.id}"] [data-task-completion-toggle]`);
+      const complete = page.getByRole('checkbox', { name: `Complete ${task.key}`, exact: true });
+      const cancel = page.getByRole('button', { name: 'Cancel completion', exact: true });
+      await expect(complete).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading a Task with unfinished checklist items at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+
+      await checkbox.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing the row checkbox at ${viewport.width}x${viewport.height}`,
+      });
+      await press(
+        page,
+        'Space',
+        cancel,
+        checkbox,
+        `after opening the row completion dialog at ${viewport.width}x${viewport.height}`
+      );
+      await expect(page.getByRole('alertdialog')).toBeVisible();
+      await press(
+        page,
+        'Escape',
+        complete,
+        cancel,
+        `after cancelling the row completion dialog at ${viewport.width}x${viewport.height}`
+      );
+      await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    }
+  );
+
+  test(
+    `moves focus to All Tasks when the last Completed Task is reopened at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.10'] },
+    async ({ api, page }) => {
+      const task = await api.createTask({
+        title: uniqueTitle(`Last Completed Task ${viewport.width}`),
+      });
+      await api.completeTask(task.id);
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const checkbox = page.locator(`[data-task-row="${task.id}"] [data-task-completion-toggle]`);
+      const reopen = page.getByRole('checkbox', { name: `Reopen ${task.key}`, exact: true });
+      const heading = page.getByRole('heading', { name: 'All Tasks', exact: true });
+      await expect(reopen).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading the only Completed Task at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+
+      await checkbox.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing the last Completed Task at ${viewport.width}x${viewport.height}`,
+      });
+      await press(
+        page,
+        'Space',
+        heading,
+        checkbox,
+        `after reopening the last Completed Task at ${viewport.width}x${viewport.height}`
+      );
+      await expect(page.getByRole('region', { name: 'Completed', exact: true })).toHaveCount(0);
+      await expect(heading).toBeFocused();
+    }
+  );
+}

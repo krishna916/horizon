@@ -35,6 +35,8 @@ type ApiControls = {
   task: Task;
   failNextCompletion: boolean;
   holdNextCompletion: ((resume: () => void) => void) | null;
+  failNextTaskCompletion: boolean;
+  holdNextTaskCompletion: ((resume: () => void) => void) | null;
   holdNextTaskUpdate: ((resume: () => void) => void) | null;
   holdNextTagUpdate: ((resume: () => void) => void) | null;
 };
@@ -71,6 +73,8 @@ async function installTaskApi(page: Page): Promise<ApiControls> {
     task: task(),
     failNextCompletion: false,
     holdNextCompletion: null,
+    failNextTaskCompletion: false,
+    holdNextTaskCompletion: null,
     holdNextTaskUpdate: null,
     holdNextTagUpdate: null,
   };
@@ -124,6 +128,28 @@ async function installTaskApi(page: Page): Promise<ApiControls> {
         ...(body.title === undefined ? {} : { title: body.title }),
         ...(body.priority === undefined ? {} : { priority: body.priority }),
         ...(tags === undefined ? {} : { tags }),
+        updatedAt: new Date().toISOString(),
+      };
+      await respond(controls.task);
+      return;
+    }
+
+    const taskCompletion = path.match(/^\/tasks\/1\/(complete|reopen)$/);
+    if (taskCompletion && method === 'POST') {
+      if (taskCompletion[1] === 'complete' && controls.holdNextTaskCompletion) {
+        const hold = controls.holdNextTaskCompletion;
+        controls.holdNextTaskCompletion = null;
+        await new Promise<void>((resolve) => hold(resolve));
+      }
+      if (taskCompletion[1] === 'complete' && controls.failNextTaskCompletion) {
+        controls.failNextTaskCompletion = false;
+        await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
+
+      controls.task = {
+        ...controls.task,
+        completedAt: taskCompletion[1] === 'complete' ? new Date().toISOString() : null,
         updatedAt: new Date().toISOString(),
       };
       await respond(controls.task);
@@ -224,6 +250,82 @@ test('keeps focus after a failed save', { tag: ['@BUG-144.7'] }, async ({ page }
   await expect(complete).not.toBeChecked();
   await expect(complete).toBeFocused();
 });
+
+test(
+  'allows reopening while completion retry is pending and keeps checkbox focus',
+  { tag: ['@BUG-144.15'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    const checklistItem = controls.task.checklist[0];
+    if (!checklistItem) throw new Error('The mocked Task needs one checklist item');
+    controls.task = {
+      ...controls.task,
+      checklist: [
+        {
+          ...checklistItem,
+          completedAt: '2026-10-20T11:00:00Z',
+        },
+      ],
+    };
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/tasks');
+    const row = page
+      .getByRole('region', { name: 'Active', exact: true })
+      .locator('[data-task-row="1"]');
+    const complete = row.getByRole('checkbox', { name: 'Complete TASK-1', exact: true });
+    const reopen = row.getByRole('checkbox', { name: 'Reopen TASK-1', exact: true });
+    await expect(complete).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the mocked Task row for completion retry',
+      allowBodyFocus: true,
+    });
+
+    controls.failNextTaskCompletion = true;
+    await pressAndExpectFocus(page, 'Space', complete, {
+      target: complete,
+      step: 'after the mocked Task completion save fails',
+    });
+    await expect(page.getByRole('alert')).toContainText('Could not save TASK-1.');
+    await expect(complete).not.toBeChecked();
+    await expectUiInvariants(page, { step: 'after the failed completion save' });
+
+    let release: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    controls.holdNextTaskCompletion = (resume) => {
+      release = resume;
+      markStarted?.();
+    };
+
+    const retry = row.getByRole('button', {
+      name: 'Retry TASK-1 completion save',
+      exact: true,
+    });
+    await pressAndExpectFocus(page, 'Enter', reopen, {
+      target: retry,
+      step: 'after activating completion retry',
+    });
+    await started;
+    try {
+      await expect(reopen).not.toHaveAttribute('aria-disabled', 'true');
+      await expect(reopen).toHaveJSProperty('disabled', false);
+      await expect(reopen).toBeFocused();
+      await expectUiInvariants(page, { step: 'while the completion retry is pending' });
+      await pressAndExpectFocus(page, 'Space', complete, {
+        target: reopen,
+        step: 'after reopening while the completion retry is pending',
+      });
+    } finally {
+      release?.();
+    }
+
+    await expect(complete).not.toBeChecked();
+    await expect(complete).toBeFocused();
+    await expectUiInvariants(page, { step: 'after the queued reopen succeeds' });
+  }
+);
 
 test(
   'does not steal focus after the user moves on from a held title save',

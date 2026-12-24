@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { AxiosResponse } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { taskApi } from './api';
 import { TaskCompletionProvider } from './TaskCompletionProvider';
 import { TaskLifecycleProvider } from './TaskLifecycleProvider';
-import type { TaskSummary } from './types';
+import type { TaskDetail, TaskSummary } from './types';
 import { TaskRow } from './TaskRow';
 import { TaskSection } from './TaskSection';
 
@@ -331,6 +332,75 @@ describe('TaskRow', () => {
     await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
   });
 
+  it('serializes a row completion followed by an immediate reopen and keeps checkbox focus', async () => {
+    vi.mocked(taskApi.get).mockResolvedValue({
+      data: { ...task(), description: null, deletedAt: null, checklist: [] },
+    } as never);
+    let finishComplete!: (response: AxiosResponse<TaskDetail>) => void;
+    let finishReopen!: (response: AxiosResponse<TaskDetail>) => void;
+    const calls: string[] = [];
+    const completeSpy = vi.spyOn(taskApi, 'complete').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          calls.push('complete');
+          finishComplete = resolve;
+        })
+    );
+    const reopenSpy = vi.spyOn(taskApi, 'reopen').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          calls.push('reopen');
+          finishReopen = resolve;
+        })
+    );
+    renderTaskRow();
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete TASK-7' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    await waitFor(() => expect(completeSpy).toHaveBeenCalledTimes(1));
+    expect(checkbox).toHaveFocus();
+    expect(checkbox).not.toHaveAttribute('aria-disabled', 'true');
+
+    fireEvent.click(checkbox);
+    expect(checkbox).toHaveFocus();
+    expect(checkbox).toHaveAttribute('aria-checked', 'false');
+    expect(reopenSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(document.body);
+
+    await act(async () =>
+      finishComplete({
+        data: {
+          ...task(),
+          completedAt: '2026-10-22T01:00:00Z',
+          description: null,
+          deletedAt: null,
+          checklist: [],
+        },
+      } as never)
+    );
+    await waitFor(() => expect(reopenSpy).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual(['complete', 'reopen']);
+    expect(screen.getByRole('checkbox', { name: 'Complete TASK-7' })).toBe(checkbox);
+    expect(checkbox).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+
+    await act(async () =>
+      finishReopen({
+        data: {
+          ...task(),
+          completedAt: null,
+          description: null,
+          deletedAt: null,
+          checklist: [],
+        },
+      } as never)
+    );
+    await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
+    expect(checkbox).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
   it('keeps the native completion button keyboard-focusable without opening the row', () => {
     const onOpen = vi.fn();
     renderTaskRow({}, { onOpen });
@@ -369,6 +439,37 @@ describe('TaskRow', () => {
       'false'
     );
     expect(screen.getByText(/Could not save TASK-7/)).toBeInTheDocument();
+  });
+
+  it('returns focus to the completion checkbox when a failed save is retried', async () => {
+    vi.mocked(taskApi.get)
+      .mockResolvedValueOnce({
+        data: { ...task(), description: null, deletedAt: null, checklist: [] },
+      } as never)
+      .mockRejectedValueOnce(new Error('offline'));
+    vi.mocked(taskApi.complete)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        data: {
+          ...task(),
+          completedAt: '2026-10-22T01:00:00Z',
+          description: null,
+          deletedAt: null,
+        },
+      } as never);
+    renderTaskRow();
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete TASK-7' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    await screen.findByRole('alert');
+
+    const retry = screen.getByRole('button', { name: 'Retry TASK-7 completion save' });
+    retry.focus();
+    fireEvent.click(retry);
+
+    const reopened = await screen.findByRole('checkbox', { name: 'Reopen TASK-7' });
+    expect(reopened).toHaveFocus();
   });
 
   // @covers AC-19.1

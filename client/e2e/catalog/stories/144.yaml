@@ -29,3 +29,9 @@ criteria:
   - id: BUG-144.9
     text: 'Opening and closing a Task keeps the list scroll position.'
     level: e2e
+  - id: BUG-144.10
+    text: 'Completing and reopening, with and without the dialog, keeps focus at its table target.'
+    level: e2e
+  - id: BUG-144.15
+    text: 'Slow or failed list actions keep focus on the control and never steal it after the user moves on.'
+    level: any

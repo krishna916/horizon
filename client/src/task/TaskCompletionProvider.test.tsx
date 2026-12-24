@@ -120,7 +120,7 @@ function CompletionGateProviderProbe({ value }: { value: TaskDetail }) {
         type="button"
         role="checkbox"
         aria-checked={completion.completed}
-        onClick={gate.requestToggle}
+        onClick={(event) => gate.requestToggle(event.currentTarget)}
       >
         {completion.completed ? 'Reopen' : 'Complete'} {taskQuery.data.key}
       </button>
@@ -129,6 +129,7 @@ function CompletionGateProviderProbe({ value }: { value: TaskDetail }) {
         unfinishedCount={gate.unfinishedCount}
         onConfirm={gate.confirm}
         onCancel={gate.cancel}
+        onRestoreFocus={gate.restoreFocus}
       />
     </>
   );

@@ -1061,3 +1061,96 @@ test(
     expect(caretIsVisibleAndUncovered).toBe(true);
   }
 );
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 1280, height: 900 },
+] as const) {
+  test(
+    `keeps focus when completing from the Task panel at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.10'] },
+    async ({ api, page }) => {
+      const task = await api.createTask({
+        title: uniqueTitle(`Panel completion focus ${viewport.width}`),
+        checklist: [{ title: uniqueTitle('Unfinished panel item') }],
+      });
+      await page.setViewportSize(viewport);
+      await page.goto(`/tasks?task=${task.id}`);
+      const detail = page.getByRole('region', { name: 'Task details', exact: true });
+      const complete = detail.getByRole('checkbox', {
+        name: `Complete ${task.key}`,
+        exact: true,
+      });
+      const reopen = detail.getByRole('checkbox', { name: `Reopen ${task.key}`, exact: true });
+      const cancel = page.getByRole('button', { name: 'Cancel completion', exact: true });
+      const completeAnyway = page.getByRole('button', {
+        name: 'Complete Anyway',
+        exact: true,
+      });
+      await expect(complete).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading a Task panel for completion at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+      if (viewport.width < 845) {
+        await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
+      }
+
+      await complete.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing the panel completion checkbox at ${viewport.width}x${viewport.height}`,
+      });
+      await press(
+        page,
+        'Space',
+        cancel,
+        complete,
+        `after opening the panel completion dialog at ${viewport.width}x${viewport.height}`
+      );
+      await expect(page.getByRole('alertdialog')).toBeVisible();
+      await press(
+        page,
+        'Escape',
+        complete,
+        cancel,
+        `after cancelling the panel completion dialog at ${viewport.width}x${viewport.height}`
+      );
+      await expect(page.getByRole('alertdialog')).toHaveCount(0);
+      await expect(complete).toBeFocused();
+      if (viewport.width < 845) {
+        await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
+      }
+
+      await press(
+        page,
+        'Space',
+        cancel,
+        complete,
+        `after reopening the panel completion dialog at ${viewport.width}x${viewport.height}`
+      );
+      await press(
+        page,
+        'Tab',
+        completeAnyway,
+        cancel,
+        `after reaching Complete Anyway at ${viewport.width}x${viewport.height}`
+      );
+      await press(
+        page,
+        'Enter',
+        reopen,
+        completeAnyway,
+        `after confirming panel completion at ${viewport.width}x${viewport.height}`
+      );
+      await expect(reopen).toBeChecked();
+      await press(
+        page,
+        'Space',
+        complete,
+        reopen,
+        `after reopening the Task from its panel at ${viewport.width}x${viewport.height}`
+      );
+      await expect(complete).not.toBeChecked();
+    }
+  );
+}

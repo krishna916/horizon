@@ -1282,7 +1282,155 @@ describe('TaskWorkspace', () => {
     expect(screen.queryByRole('heading', { name: 'Completed' })).not.toBeInTheDocument();
   });
 
-  it('rapidReopenThenCompleteKeepsLatestCompletionInActive', async () => {
+  it('allows reopening an active completion while its save is pending and keeps focus', async () => {
+    const active = task(1, 'Pending completion');
+    const pending = deferred<Awaited<ReturnType<typeof taskApi.complete>>>();
+    listSpy.mockResolvedValue(response([active]) as never);
+    const completeSpy = vi.spyOn(taskApi, 'complete').mockReturnValue(pending.promise);
+    const reopenSpy = vi.spyOn(taskApi, 'reopen').mockResolvedValue({
+      data: detail(1, active.title),
+    } as never);
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace />, { wrapper: Wrapper });
+    const checkbox = await screen.findByRole('checkbox', { name: 'Complete TASK-1' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+
+    await waitFor(() => expect(completeSpy).toHaveBeenCalledTimes(1));
+    expect(checkbox).not.toHaveAttribute('aria-disabled', 'true');
+    expect(checkbox).toHaveProperty('disabled', false);
+    expect(checkbox).toHaveFocus();
+    fireEvent.click(checkbox);
+    expect(checkbox).toHaveFocus();
+    expect(checkbox).toHaveAttribute('aria-checked', 'false');
+    expect(reopenSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole('checkbox', { name: 'Complete TASK-1' })).toBe(checkbox);
+
+    await act(async () =>
+      pending.resolve({
+        data: detail(1, active.title, todayString() + 'T10:00:00Z'),
+      } as never)
+    );
+    await waitFor(() => expect(reopenSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
+    const reopened = screen.getByRole('checkbox', { name: 'Complete TASK-1' });
+    expect(reopened).toBe(checkbox);
+    expect(reopened).toHaveAttribute('aria-checked', 'false');
+    expect(reopened).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('returns focus to the active row checkbox after confirming completion with unfinished items', async () => {
+    const active = task(1, 'Needs confirmation');
+    listSpy.mockResolvedValue(response([active]) as never);
+    vi.spyOn(taskApi, 'get').mockResolvedValue({
+      data: {
+        ...detail(1, active.title),
+        checklist: [
+          { id: 11, title: 'Unfinished item', dueDate: null, completedAt: null, position: 0 },
+        ],
+      },
+    } as never);
+    vi.spyOn(taskApi, 'complete').mockResolvedValue({
+      data: detail(1, active.title, todayString() + 'T10:00:00Z'),
+    } as never);
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace />, { wrapper: Wrapper });
+    const checkbox = await screen.findByRole('checkbox', { name: 'Complete TASK-1' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete Anyway' }));
+
+    const reopened = await screen.findByRole('checkbox', { name: 'Reopen TASK-1' });
+    expect(reopened).toHaveFocus();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('moves focus to the next available completed-row neighbour when a task leaves Completed', async () => {
+    const completedAt = todayString() + 'T10:00:00Z';
+    listSpy.mockResolvedValue(
+      response([
+        task(1, 'Completed one', { completedAt }),
+        task(2, 'Completed two', { completedAt }),
+        task(3, 'Completed three', { completedAt }),
+      ]) as never
+    );
+    vi.spyOn(taskApi, 'reopen').mockResolvedValue({ data: detail(2, 'Completed two') } as never);
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace />, { wrapper: Wrapper });
+    const checkbox = await screen.findByRole('checkbox', { name: 'Reopen TASK-2' });
+    const row = checkbox.closest('[data-task-row]');
+    const completedRows = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-task-section="Completed"] [data-task-row]')
+    );
+    const rowIndex = completedRows.indexOf(row as HTMLElement);
+    const neighbour = completedRows[rowIndex + 1] ?? completedRows[rowIndex - 1];
+    const neighbourOpener = neighbour?.querySelector<HTMLElement>('[data-task-open]');
+    expect(neighbourOpener).not.toBeNull();
+    checkbox.focus();
+    fireEvent.click(checkbox);
+
+    await waitFor(() => expect(taskApi.reopen).toHaveBeenCalledWith(2));
+    expect(screen.getByRole('checkbox', { name: 'Complete TASK-2' })).toBeInTheDocument();
+    expect(neighbourOpener).toHaveFocus();
+  });
+
+  it('keeps focus on a visible completed-row neighbour when a failed reopen moves the task back', async () => {
+    const completedAt = todayString() + 'T10:00:00Z';
+    listSpy.mockResolvedValue(
+      response([
+        task(1, 'Completed one', { completedAt }),
+        task(2, 'Completed two', { completedAt }),
+      ]) as never
+    );
+    vi.spyOn(taskApi, 'reopen').mockRejectedValue(new Error('offline'));
+    vi.spyOn(taskApi, 'get').mockResolvedValue({
+      data: detail(1, 'Completed one', completedAt),
+    } as never);
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace />, { wrapper: Wrapper });
+    const checkbox = await screen.findByRole('checkbox', { name: 'Reopen TASK-1' });
+    const row = checkbox.closest('[data-task-row]');
+    const completedRows = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-task-section="Completed"] [data-task-row]')
+    );
+    const rowIndex = completedRows.indexOf(row as HTMLElement);
+    const neighbour = completedRows[rowIndex + 1] ?? completedRows[rowIndex - 1];
+    const neighbourOpener = neighbour?.querySelector<HTMLElement>('[data-task-open]');
+    expect(neighbourOpener).not.toBeNull();
+    checkbox.focus();
+    fireEvent.click(checkbox);
+
+    await screen.findByRole('alert');
+    expect(screen.getByRole('checkbox', { name: 'Reopen TASK-1' })).toBeInTheDocument();
+    expect(neighbourOpener).toBeVisible();
+    expect(neighbourOpener).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('falls back to the All Tasks heading when reopening removes the last Completed row', async () => {
+    const completedAt = todayString() + 'T10:00:00Z';
+    listSpy.mockResolvedValue(response([task(1, 'Only completed row', { completedAt })]) as never);
+    vi.spyOn(taskApi, 'reopen').mockResolvedValue({
+      data: detail(1, 'Only completed row'),
+    } as never);
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace />, { wrapper: Wrapper });
+    const checkbox = await screen.findByRole('checkbox', { name: 'Reopen TASK-1' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+
+    await waitFor(() => expect(taskApi.reopen).toHaveBeenCalledWith(1));
+    expect(screen.queryByRole('heading', { name: 'Completed' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus();
+  });
+
+  it('serializes a rapid reopen and complete while keeping focus on the Active checkbox', async () => {
     const active = task(1, 'Rapidly toggled task');
     const completedAt = todayString() + 'T10:00:00Z';
     const reopenPending = deferred<Awaited<ReturnType<typeof taskApi.reopen>>>();
@@ -1298,15 +1446,25 @@ describe('TaskWorkspace', () => {
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Complete TASK-1' }));
     await waitFor(() => expect(taskApi.complete).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Reopen TASK-1' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Complete TASK-1' }));
+    const reopenCheckbox = screen.getByRole('checkbox', { name: 'Reopen TASK-1' });
+    reopenCheckbox.focus();
+    fireEvent.click(reopenCheckbox);
+    const completeCheckbox = screen.getByRole('checkbox', { name: 'Complete TASK-1' });
+    expect(completeCheckbox).toBe(reopenCheckbox);
+    expect(completeCheckbox).not.toHaveAttribute('aria-disabled', 'true');
+    expect(completeCheckbox).toHaveFocus();
+    fireEvent.click(completeCheckbox);
+    expect(completeCheckbox).toHaveFocus();
+    expect(taskApi.complete).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).not.toBe(document.body);
 
     await act(async () => reopenPending.resolve({ data: detail(1, active.title) } as never));
+
     await waitFor(() => expect(taskApi.complete).toHaveBeenCalledTimes(2));
+    expect(completeCheckbox).toHaveFocus();
     await act(async () =>
       completePending.resolve({ data: detail(1, active.title, completedAt) } as never)
     );
-
     await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
     expect(screen.getByRole('heading', { name: 'Active' }).parentElement).toHaveTextContent('1');
     expect(screen.queryByRole('heading', { name: 'Completed' })).not.toBeInTheDocument();
@@ -1314,6 +1472,9 @@ describe('TaskWorkspace', () => {
       'aria-checked',
       'true'
     );
+    expect(taskApi.complete).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('checkbox', { name: 'Reopen TASK-1' })).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
   });
 
   it('failedReopenKeepsPreviouslyRetainedCompletedTaskInActive', async () => {
@@ -1377,6 +1538,7 @@ describe('TaskWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry TASK-1 completion save' }));
 
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
     expect(screen.getByRole('checkbox', { name: 'Complete TASK-1' })).toHaveAttribute(
       'aria-checked',
       'false'

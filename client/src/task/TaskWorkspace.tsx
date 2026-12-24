@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, JSX, SetStateAction } from 'react';
 import { useCurrentUser } from '@/user/hooks/useCurrentUser';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
@@ -21,6 +21,7 @@ import {
   useTaskCompletionReopenSnapshot,
   useTaskCompletionSnapshot,
 } from './TaskCompletionProvider';
+import { TaskListFocusContext } from './TaskListFocusContext';
 
 interface TaskWorkspaceProps {
   readonly selection?: TaskSelection;
@@ -150,6 +151,49 @@ export function TaskWorkspace({
     ]
   );
 
+  const captureDeparture = useCallback(
+    (taskId: number) => {
+      const row = document.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
+      const section = row?.closest<HTMLElement>('[data-task-section]') ?? null;
+      const sectionTitle = section?.dataset.taskSection ?? null;
+      const sectionRows = section
+        ? Array.from(section.querySelectorAll<HTMLElement>('[data-task-row]'))
+        : [];
+      const rowIndex = row ? sectionRows.indexOf(row) : -1;
+      const neighbourIds = [
+        sectionRows[rowIndex + 1]?.dataset.taskRow,
+        sectionRows[rowIndex - 1]?.dataset.taskRow,
+      ].filter((id): id is string => id !== undefined);
+
+      return () => {
+        requestTaskFocus(() => {
+          const currentRow = document.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
+          const currentSection = currentRow?.closest<HTMLElement>('[data-task-section]');
+          if (currentRow && currentSection?.dataset.taskSection === sectionTitle) {
+            return currentRow.querySelector<HTMLElement>('[data-task-completion-toggle]');
+          }
+
+          if (sectionTitle) {
+            for (const neighbourId of neighbourIds) {
+              const neighbour = document.querySelector<HTMLElement>(
+                `[data-task-section="${sectionTitle}"] [data-task-row="${neighbourId}"] [data-task-open]`
+              );
+              if (neighbour) return neighbour;
+            }
+
+            const sectionToggle = document.querySelector<HTMLElement>(
+              `[data-task-section="${sectionTitle}"] [data-task-section-toggle]`
+            );
+            if (sectionToggle) return sectionToggle;
+          }
+
+          return document.querySelector<HTMLElement>('[data-task-list-heading]');
+        });
+      };
+    },
+    [requestTaskFocus]
+  );
+
   const restoreTaskFocus = useCallback(() => {
     const taskId = lastSelectedTaskIdRef.current;
     if (taskId === null) return false;
@@ -266,6 +310,7 @@ export function TaskWorkspace({
     },
     [onDeleted, selection]
   );
+  const listFocusContext = useMemo(() => ({ captureDeparture }), [captureDeparture]);
   let workspaceContent;
 
   if (currentUser.isPending) {
@@ -424,29 +469,31 @@ export function TaskWorkspace({
   }
 
   return (
-    <TaskSplitView
-      list={
-        <div
-          className={
-            selection.kind === 'none'
-              ? 'mx-auto w-full max-w-5xl px-6 py-9 sm:px-8'
-              : 'w-full px-6 py-9 sm:px-8'
-          }
-        >
-          {taskHeader}
-          {visibilityControls}
-          {workspaceContent}
-        </div>
-      }
-      detail={taskPanel ? <div className="h-full min-h-[360px] py-9">{taskPanel}</div> : null}
-      isOpen={selection.kind !== 'none'}
-      listRatio={listRatio}
-      onListRatioChange={onListRatioChange}
-      onCloseOverlay={onClosePanel}
-      focusTaskTitle={selection.kind === 'valid'}
-      focusCreateTitle={selection.kind === 'create'}
-      onRestoreFocus={restoreTaskFocus}
-      overlayLabel={selection.kind === 'create' ? 'Create task' : 'Task details'}
-    />
+    <TaskListFocusContext.Provider value={listFocusContext}>
+      <TaskSplitView
+        list={
+          <div
+            className={
+              selection.kind === 'none'
+                ? 'mx-auto w-full max-w-5xl px-6 py-9 sm:px-8'
+                : 'w-full px-6 py-9 sm:px-8'
+            }
+          >
+            {taskHeader}
+            {visibilityControls}
+            {workspaceContent}
+          </div>
+        }
+        detail={taskPanel ? <div className="h-full min-h-[360px] py-9">{taskPanel}</div> : null}
+        isOpen={selection.kind !== 'none'}
+        listRatio={listRatio}
+        onListRatioChange={onListRatioChange}
+        onCloseOverlay={onClosePanel}
+        focusTaskTitle={selection.kind === 'valid'}
+        focusCreateTitle={selection.kind === 'create'}
+        onRestoreFocus={restoreTaskFocus}
+        overlayLabel={selection.kind === 'create' ? 'Create task' : 'Task details'}
+      />
+    </TaskListFocusContext.Provider>
   );
 }

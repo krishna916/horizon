@@ -46,14 +46,20 @@ function GateProbe({
   const gate = useTaskCompletionGate(userId, gateTask, completed, proceed);
   return (
     <>
-      <button type="button" onClick={gate.requestToggle}>
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={completed}
+        aria-label="Request completion"
+        onClick={(event) => gate.requestToggle(event.currentTarget)}
+      >
         Request completion
       </button>
       {gate.checking && <p role="status">Checking checklist…</p>}
       {gate.error && (
         <div role="alert">
           <p>{gate.error}</p>
-          <button type="button" onClick={gate.retry}>
+          <button type="button" onClick={() => gate.retry()}>
             Retry checklist check
           </button>
         </div>
@@ -63,6 +69,7 @@ function GateProbe({
         unfinishedCount={gate.unfinishedCount}
         onConfirm={gate.confirm}
         onCancel={gate.cancel}
+        onRestoreFocus={gate.restoreFocus}
       />
     </>
   );
@@ -83,7 +90,7 @@ describe('task completion gate', () => {
     const { proceed } = renderGate();
     expect(getSpy).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Request completion' }));
     await waitFor(() => expect(getSpy).toHaveBeenCalledWith(7));
     await waitFor(() => expect(proceed).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
@@ -104,7 +111,7 @@ describe('task completion gate', () => {
     } as never);
     const { proceed } = renderGate();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Request completion' }));
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(
       '1 checklist item is unfinished'
     );
@@ -120,10 +127,32 @@ describe('task completion gate', () => {
       ]),
     } as never);
     const { proceed } = renderGate();
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
+    const opener = screen.getByRole('checkbox', { name: 'Request completion' });
+    opener.focus();
+    fireEvent.click(opener);
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel completion' }));
     expect(proceed).not.toHaveBeenCalled();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it('returns focus to the checkbox opener when Escape cancels completion confirmation', async () => {
+    vi.spyOn(taskApi, 'get').mockResolvedValue({
+      data: detail([
+        { id: 1, title: 'Call florist', dueDate: null, completedAt: null, position: 0 },
+      ]),
+    } as never);
+    const { proceed } = renderGate();
+    const opener = screen.getByRole('checkbox', { name: 'Request completion' });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole('alertdialog');
+
+    fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(proceed).not.toHaveBeenCalled();
+    await waitFor(() => expect(opener).toHaveFocus());
   });
 
   it('does not complete after a failed detail read and allows Retry', async () => {
@@ -132,12 +161,15 @@ describe('task completion gate', () => {
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ data: detail([]) } as never);
     const { proceed } = renderGate();
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
+    const opener = screen.getByRole('checkbox', { name: 'Request completion' });
+    opener.focus();
+    fireEvent.click(opener);
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not check checklist items.');
     expect(proceed).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Retry checklist check' }));
     await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(proceed).toHaveBeenCalledTimes(1));
+    expect(opener).toHaveFocus();
   });
 
   it('coalesces repeated clicks while one checklist read is pending', async () => {
@@ -147,8 +179,8 @@ describe('task completion gate', () => {
       .mockImplementation(() => new Promise((resolve) => (resolveDetail = resolve)) as never);
     const { proceed } = renderGate();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Request completion' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Request completion' }));
     expect(getSpy).toHaveBeenCalledTimes(1);
 
     await act(async () => resolveDetail({ data: detail([]) } as AxiosResponse<TaskDetail>));
@@ -165,7 +197,7 @@ describe('task completion gate', () => {
       detail([], { title: 'Fresh field patch' })
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Request completion' }));
     await waitFor(() => expect(proceed).toHaveBeenCalledTimes(1));
     expect(queryClient.getQueryData<TaskDetail>(['tasks', 1, 'detail', task.id])?.title).toBe(
       'Fresh field patch'
@@ -184,7 +216,7 @@ describe('task completion gate', () => {
     ]);
     queryClient.setQueryData(['tasks', 1, 'detail', task.id], cached);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Request completion' }));
     await waitFor(() => expect(resolveDetail).toBeTypeOf('function'));
     rerender(
       <GateProbe userId={2} gateTask={{ ...task, id: 8, key: 'TASK-8' }} proceed={proceed} />
@@ -200,7 +232,7 @@ describe('task completion gate', () => {
     const getSpy = vi.spyOn(taskApi, 'get');
     const proceed = vi.fn();
     renderGate(proceed, true);
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Request completion' }));
 
     expect(proceed).toHaveBeenCalledTimes(1);
     expect(getSpy).not.toHaveBeenCalled();
@@ -215,7 +247,7 @@ describe('task completion gate', () => {
       ),
     } as never);
     const { proceed } = renderGate();
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Request completion' }));
 
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
     expect(proceed).not.toHaveBeenCalled();
@@ -228,7 +260,7 @@ describe('task completion gate', () => {
     );
     const proceed = vi.fn();
     const { rerender } = renderGate(proceed);
-    fireEvent.click(screen.getByRole('button', { name: 'Request completion' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Request completion' }));
     await waitFor(() => expect(resolveDetail).toBeTypeOf('function'));
     rerender(<GateProbe completed proceed={proceed} />);
 

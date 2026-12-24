@@ -1,10 +1,13 @@
+import { useContext, useEffect, useRef } from 'react';
 import { Calendar } from 'lucide-react';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { formatTaskDueDate } from './task-view';
 import { useTaskCompletion } from './TaskCompletionProvider';
 import { TaskCompletionToggle } from './TaskCompletionToggle';
 import { TaskCompletionFeedback } from './TaskCompletionFeedback';
 import { TaskCompletionGateControls, useTaskCompletionGate } from './TaskCompletionGate';
 import { TaskLifecycleActions } from './TaskLifecycleActions';
+import { TaskListFocusContext } from './TaskListFocusContext';
 import type { TaskPriority, TaskSummary } from './types';
 
 interface TaskRowProps {
@@ -33,11 +36,68 @@ export function TaskRow({
   onDeleted,
   selected,
 }: TaskRowProps) {
+  const listFocus = useContext(TaskListFocusContext);
+  const { request: requestCompletionFocus } = useFocusHandoff();
+  const completionCheckPendingRef = useRef(false);
+  const retrySavePendingRef = useRef(false);
+  const completionOriginRef = useRef<HTMLElement | null>(null);
+  const departureRef = useRef<(() => void) | null>(null);
   const completion = useTaskCompletion(userId, task);
-  const gate = useTaskCompletionGate(userId, task, completion.completed, () => {
+  const gate = useTaskCompletionGate(userId, task, completion.completed, (fromConfirmation) => {
+    const shouldFocus = fromConfirmation || document.activeElement === completionOriginRef.current;
+    const departure = departureRef.current;
     const completed = completion.toggle();
     onCompletionIntent?.(task.id, completed);
+    if (shouldFocus) {
+      if (departure) {
+        departure();
+      } else {
+        requestCompletionFocus(() =>
+          document.querySelector<HTMLElement>(
+            `[data-task-row="${task.id}"] [data-task-completion-toggle]`
+          )
+        );
+      }
+    }
+    completionOriginRef.current = null;
+    departureRef.current = null;
   });
+
+  useEffect(() => {
+    if (!gate.checking) completionCheckPendingRef.current = false;
+    if (!completion.saving) retrySavePendingRef.current = false;
+  }, [completion.saving, gate.checking]);
+
+  function requestCompletion(trigger: HTMLElement) {
+    if (completionCheckPendingRef.current || gate.checking) return;
+    if (!completion.completed) completionCheckPendingRef.current = true;
+    completionOriginRef.current = trigger;
+    departureRef.current = listFocus?.captureDeparture(task.id) ?? null;
+    gate.requestToggle(trigger);
+  }
+
+  function retryChecklistCheck() {
+    if (completionCheckPendingRef.current || gate.checking) return;
+    completionCheckPendingRef.current = true;
+    departureRef.current = listFocus?.captureDeparture(task.id) ?? null;
+    gate.retry();
+  }
+
+  function retryCompletionSave() {
+    if (retrySavePendingRef.current || completion.saving) return;
+    retrySavePendingRef.current = true;
+    const departure = listFocus?.captureDeparture(task.id);
+    completion.retry();
+    if (departure) {
+      departure();
+    } else {
+      requestCompletionFocus(() =>
+        document.querySelector<HTMLElement>(
+          `[data-task-row="${task.id}"] [data-task-completion-toggle]`
+        )
+      );
+    }
+  }
 
   return (
     <li
@@ -47,7 +107,8 @@ export function TaskRow({
       <TaskCompletionToggle
         taskKey={task.key}
         completed={completion.completed}
-        onToggle={gate.requestToggle}
+        pending={gate.checking}
+        onToggle={requestCompletion}
       />
       <div className="min-w-0 flex-1">
         <button
@@ -113,9 +174,9 @@ export function TaskRow({
           taskKey={task.key}
           saving={completion.saving}
           error={completion.error}
-          onRetry={completion.retry}
+          onRetry={retryCompletionSave}
         />
-        <TaskCompletionGateControls taskKey={task.key} gate={gate} />
+        <TaskCompletionGateControls taskKey={task.key} gate={gate} onRetry={retryChecklistCheck} />
       </div>
       <TaskLifecycleActions
         task={task}
