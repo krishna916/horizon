@@ -8,9 +8,18 @@ interface TaskTagsFieldProps {
   readonly userId: number;
   readonly edit: TaskTagsEditState;
   readonly blocked: boolean;
+  readonly onSave: () => void;
+  readonly onCancel: () => void;
 }
 
-export function TaskTagsField({ task, userId, edit, blocked }: TaskTagsFieldProps) {
+export function TaskTagsField({
+  task,
+  userId,
+  edit,
+  blocked,
+  onSave,
+  onCancel,
+}: TaskTagsFieldProps) {
   if (!edit.editing) {
     return (
       <div
@@ -34,6 +43,7 @@ export function TaskTagsField({ task, userId, edit, blocked }: TaskTagsFieldProp
         <button
           type="button"
           aria-label="Edit tags"
+          data-task-tags-read
           disabled={blocked}
           onClick={edit.activate}
           className="rounded-sm px-1.5 py-1 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
@@ -52,6 +62,7 @@ export function TaskTagsField({ task, userId, edit, blocked }: TaskTagsFieldProp
         userId={userId}
         knownTags={task.tags}
         disabled={edit.pending}
+        focusOnMount
       />
       {edit.error && (
         <p role="alert" className="text-sm text-destructive">
@@ -59,15 +70,22 @@ export function TaskTagsField({ task, userId, edit, blocked }: TaskTagsFieldProp
         </p>
       )}
       <div className="flex gap-2">
-        <Button type="button" size="sm" onClick={() => void edit.save()} disabled={edit.pending}>
+        <Button
+          type="button"
+          size="sm"
+          onClick={onSave}
+          aria-disabled={edit.pending}
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        >
           {edit.pending ? 'Saving…' : 'Save tags'}
         </Button>
         <Button
           type="button"
           size="sm"
           variant="outline"
-          onClick={edit.cancel}
-          disabled={edit.pending}
+          onClick={onCancel}
+          aria-disabled={edit.pending}
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         >
           Cancel tags
         </Button>

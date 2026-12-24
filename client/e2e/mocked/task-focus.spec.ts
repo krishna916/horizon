@@ -32,6 +32,7 @@ type ApiControls = {
   task: Task;
   failNextCompletion: boolean;
   holdNextCompletion: ((resume: () => void) => void) | null;
+  holdNextTagUpdate: ((resume: () => void) => void) | null;
 };
 
 function task(): Task {
@@ -66,6 +67,7 @@ async function installTaskApi(page: Page): Promise<ApiControls> {
     task: task(),
     failNextCompletion: false,
     holdNextCompletion: null,
+    holdNextTagUpdate: null,
   };
 
   await page.route('**/api/v1/users/me', (route) =>
@@ -88,6 +90,24 @@ async function installTaskApi(page: Page): Promise<ApiControls> {
       return;
     }
     if (path === '/tasks/1' && method === 'GET') {
+      await respond(controls.task);
+      return;
+    }
+    if (path === '/tasks/1' && method === 'PATCH') {
+      if (controls.holdNextTagUpdate) {
+        const hold = controls.holdNextTagUpdate;
+        controls.holdNextTagUpdate = null;
+        await new Promise<void>((resolve) => hold(resolve));
+      }
+      const body = route.request().postDataJSON() as {
+        tags?: Array<{ id?: number; name?: string }>;
+      };
+      const tags = (body.tags ?? []).flatMap((tag) => {
+        if (tag.id === 21) return [{ id: 21, name: 'Focus tag' }];
+        if (tag.name) return [{ id: 22, name: tag.name }];
+        return [];
+      });
+      controls.task = { ...controls.task, tags, updatedAt: new Date().toISOString() };
       await respond(controls.task);
       return;
     }
@@ -225,3 +245,53 @@ test('does not steal focus after the user moves on', { tag: ['@BUG-144.7'] }, as
   await expect(reopen).toBeChecked();
   await expect(edit).toBeFocused();
 });
+
+test(
+  'does not steal focus during a slow Task tag save',
+  { tag: ['@BUG-144.7'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    controls.task = { ...controls.task, tags: [{ id: 21, name: 'Focus tag' }] };
+    await openTask(page);
+
+    let release: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    controls.holdNextTagUpdate = (resume) => {
+      release = resume;
+      markStarted?.();
+    };
+
+    const edit = page.getByRole('button', { name: 'Edit tags', exact: true });
+    const tagInput = page.getByRole('combobox', { name: 'Add tags', exact: true });
+    const remove = page.getByRole('button', { name: 'Remove tag Focus tag', exact: true });
+    await edit.press('Enter');
+    await expect(tagInput).toBeFocused();
+    await remove.focus();
+    await remove.press('Enter');
+    await expect(tagInput).toBeFocused();
+    const save = page.getByRole('button', { name: 'Save tags', exact: true });
+    await tagInput.press('Tab');
+    await expect(save).toBeFocused();
+    await save.press('Enter');
+    await started;
+    try {
+      const saving = page.getByRole('button', { name: 'Saving…', exact: true });
+      const cancel = page.getByRole('button', { name: 'Cancel tags', exact: true });
+      await expect(saving).toHaveAttribute('aria-disabled', 'true');
+      await expect(saving).toHaveJSProperty('disabled', false);
+      await expect(cancel).toHaveAttribute('aria-disabled', 'true');
+      await expect(cancel).toHaveJSProperty('disabled', false);
+      await expect(tagInput).toHaveJSProperty('disabled', true);
+      const priority = page.getByRole('button', { name: 'Priority: High', exact: true });
+      await priority.focus();
+      release?.();
+      await expect(edit).toBeVisible();
+      await expect(priority).toBeFocused();
+    } finally {
+      release?.();
+    }
+  }
+);

@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { createApi, type NoteDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { pressAndExpectFocus } from '../support/keyboard';
 import { onlyTag, uniqueTagName } from '../support/tag-test-helpers';
 import { requireTask, taskRow, uniqueTitle } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
@@ -47,8 +48,7 @@ async function saveNoteTags(
   api: NotesApi,
   noteId: number,
   expectedNames: string[],
-  action: () => Promise<void>,
-  allowBodyFocus = false
+  action: () => Promise<void>
 ): Promise<NoteDetail> {
   const expected = [...expectedNames].sort();
   const saved = page.waitForResponse(async (response) => {
@@ -61,19 +61,19 @@ async function saveNoteTags(
   await action();
   const savedNote = (await (await saved).json()) as NoteDetail;
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
-  if (allowBodyFocus) {
-    // known defect #144: removing a saved Tag can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after saving Note tag changes',
-      allowBodyFocus: true,
-    });
-  } else {
-    await expectUiInvariants(page, { step: 'after saving Note tag changes' });
-  }
+  await expectUiInvariants(page, { step: 'after saving Note tag changes' });
   const persisted = await requireNote(api, noteId);
   expect(sortedTagNames(persisted)).toEqual(expected);
   expect(persisted.version).toBe(savedNote.version);
   return persisted;
+}
+
+async function removeNoteTag(page: Page, name: string, step: string): Promise<void> {
+  const input = page.getByRole('combobox', { name: 'Add tags' });
+  const remove = page.getByRole('button', { name: `Remove tag ${name}`, exact: true });
+  await remove.focus();
+  await pressAndExpectFocus(page, 'Enter', input, { target: remove, step });
+  await expectUiInvariants(page, { step });
 }
 
 function escapeRegExp(value: string): string {
@@ -265,12 +265,7 @@ test(
     const tagInteractionStart = requests.length;
     await addSuggestedNoteTag(page, sourceTag.name, sourceTag.name);
     await addNewNoteTag(page, stagedTagName);
-    await page.getByRole('button', { name: `Remove tag ${sourceTag.name}`, exact: true }).click();
-    // known defect #144: removing a suggested Tag can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after removing suggested Tag from draft',
-      allowBodyFocus: true,
-    });
+    await removeNoteTag(page, sourceTag.name, 'after removing suggested Tag from draft');
 
     const tagRequests = requests.slice(tagInteractionStart);
     expect(tagRequests.length).toBeGreaterThan(0);
@@ -336,13 +331,8 @@ test(
     expect(afterAddReload.tags).toEqual([originalTag]);
     expect(afterAddReload.version).toBe(afterAdd.version);
 
-    const afterRemove = await saveNoteTags(
-      page,
-      api,
-      firstCreated.id,
-      [],
-      () => page.getByRole('button', { name: `Remove tag ${tagName}`, exact: true }).click(),
-      true
+    const afterRemove = await saveNoteTags(page, api, firstCreated.id, [], () =>
+      removeNoteTag(page, tagName, 'after removing the persisted Note tag')
     );
     expect(afterRemove.version).toBe(afterAdd.version + 1);
     await page.reload();
@@ -398,13 +388,8 @@ test(
       expect(note.version).toBe(previousVersion + 1);
     }
 
-    note = await saveNoteTags(
-      page,
-      api,
-      created.id,
-      [alpha, charlie],
-      () => page.getByRole('button', { name: `Remove tag ${bravo}`, exact: true }).click(),
-      true
+    note = await saveNoteTags(page, api, created.id, [alpha, charlie], () =>
+      removeNoteTag(page, bravo, 'after removing a middle Note tag')
     );
     expect(note.version).toBe(created.version + 4);
     note = await saveNoteTags(page, api, created.id, [alpha, charlie, delta], () =>

@@ -11,6 +11,7 @@ export interface TagSelectorProps {
   readonly knownTags?: Tag[];
   readonly disabled?: boolean;
   readonly createLabel?: 'create' | 'add';
+  readonly focusOnMount?: boolean;
 }
 
 function normalizedName(name: string) {
@@ -44,6 +45,7 @@ export function TagSelector({
   knownTags = [],
   disabled = false,
   createLabel = 'create',
+  focusOnMount = false,
 }: TagSelectorProps): React.JSX.Element {
   const id = useId();
   const [query, setQuery] = useState('');
@@ -51,6 +53,7 @@ export function TagSelector({
   const [activeIndex, setActiveIndex] = useState(-1);
   const [resolvedTags, setResolvedTags] = useState<{ ownerId: number; tag: Tag }[]>([]);
   const selectorRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const prefix = query.trim();
   const suggestionsQuery = useQuery({
     queryKey: ['tags', 'suggestions', userId, prefix],
@@ -112,6 +115,10 @@ export function TagSelector({
   const activeOptionIndex = activeIndex >= 0 && activeIndex < optionCount ? activeIndex : -1;
 
   useEffect(() => {
+    if (focusOnMount) inputRef.current?.focus();
+  }, [focusOnMount]);
+
+  useEffect(() => {
     if (!isSuggestionsOpen) return;
     const dismissWhenPointerLeaves = (event: PointerEvent) => {
       if (event.target instanceof Node && selectorRef.current?.contains(event.target)) return;
@@ -141,6 +148,7 @@ export function TagSelector({
   };
 
   const remove = (index: number) => {
+    inputRef.current?.focus();
     onChange(value.filter((_, currentIndex) => currentIndex !== index));
   };
 
@@ -211,12 +219,14 @@ export function TagSelector({
           );
         })}
         <input
+          ref={inputRef}
           id={`${id}-input`}
           type="text"
           role="combobox"
           aria-label="Add tags"
           aria-autocomplete="list"
           aria-expanded={isSuggestionsOpen}
+          data-handles-escape={isSuggestionsOpen ? '' : undefined}
           aria-controls={listboxId}
           aria-activedescendant={
             activeOptionIndex >= 0 && isSuggestionsOpen

@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { createApi, type CreatedTask, type TaskDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { pressAndExpectFocus } from '../support/keyboard';
 import { expectUiInvariants } from '../support/ui-invariants';
 import { createOtherOwnerContext, onlyTag, uniqueTagName } from '../support/tag-test-helpers';
 import { openTaskCreateForm } from '../support/task-create';
@@ -96,13 +97,20 @@ function detailPane(page: Page) {
 
 /** Saves the tag draft and waits until the field is back in read mode, i.e. the PATCH succeeded. */
 async function saveTags(detail: Locator): Promise<void> {
-  await detail.getByRole('button', { name: 'Save tags' }).click();
-  await expect(detail.getByRole('button', { name: 'Edit tags' })).toBeVisible();
-  // known defect #144: saving tags closes the editor and can leave focus on body.
-  await expectUiInvariants(detail.page(), {
-    step: 'after saving Task tag changes',
-    allowBodyFocus: true,
+  const page = detail.page();
+  const tagInput = detail.getByRole('combobox', { name: 'Add tags' });
+  const save = detail.getByRole('button', { name: 'Save tags' });
+  const read = detail.getByRole('button', { name: 'Edit tags' });
+  await pressAndExpectFocus(page, 'Tab', save, {
+    target: tagInput,
+    step: 'after reaching Save tags',
   });
+  await expectUiInvariants(page, { step: 'after reaching Save tags' });
+  await pressAndExpectFocus(page, 'Enter', read, {
+    target: save,
+    step: 'after saving Task tag changes',
+  });
+  await expectUiInvariants(page, { step: 'after saving Task tag changes' });
 }
 
 async function addTagThroughDetail(
@@ -114,24 +122,27 @@ async function addTagThroughDetail(
 ): Promise<void> {
   await openTaskDetail(page, task);
   const detail = page.getByTestId('task-detail-pane');
-  await detail.getByRole('button', { name: 'Edit tags' }).click();
-  // known defect #144: opening the Task tag editor can leave focus on body.
-  await expectUiInvariants(page, {
-    step: 'after opening the Task tag editor',
-    allowBodyFocus: true,
-  });
-
+  const edit = detail.getByRole('button', { name: 'Edit tags' });
   const tagInput = detail.getByRole('combobox', { name: 'Add tags' });
+  await pressAndExpectFocus(page, 'Enter', tagInput, {
+    target: edit,
+    step: 'after opening the Task tag editor',
+  });
+  await expectUiInvariants(page, { step: 'after opening the Task tag editor' });
+
   await tagInput.fill(inputValue);
   const option = detail.getByRole('option', { name: optionName, exact: true });
   await expect(option).toBeVisible();
   await expectUiInvariants(page, { step: 'after finding the Task tag option' });
-  await option.click();
-  // known defect #144: selecting an Edit tags suggestion can leave focus on body.
-  await expectUiInvariants(page, {
-    step: 'after selecting the Task tag option',
-    allowBodyFocus: true,
+  await pressAndExpectFocus(page, 'ArrowDown', tagInput, {
+    target: tagInput,
+    step: 'after highlighting the Task tag option',
   });
+  await pressAndExpectFocus(page, 'Enter', tagInput, {
+    target: tagInput,
+    step: 'after selecting the Task tag option',
+  });
+  await expectUiInvariants(page, { step: 'after selecting the Task tag option' });
   await saveTags(detail);
   await expect(detail.getByText(displayName, { exact: true })).toBeVisible();
 }
@@ -219,18 +230,24 @@ test(
 
     await openTaskDetail(page, firstTask);
     const detail = detailPane(page);
-    await detail.getByRole('button', { name: 'Edit tags' }).click();
-    // known defect #144: reopening the Task tag editor can leave focus on body.
-    await expectUiInvariants(page, {
+    const edit = detail.getByRole('button', { name: 'Edit tags' });
+    const tagInput = detail.getByRole('combobox', { name: 'Add tags' });
+    await pressAndExpectFocus(page, 'Enter', tagInput, {
+      target: edit,
       step: 'after reopening the Task tag editor',
-      allowBodyFocus: true,
     });
-    await detail.getByRole('button', { name: `Remove tag ${name}`, exact: true }).click();
-    // known defect #144: removing a tag chip can leave focus on body.
-    await expectUiInvariants(page, {
+    await expectUiInvariants(page, { step: 'after reopening the Task tag editor' });
+    const remove = detail.getByRole('button', { name: `Remove tag ${name}`, exact: true });
+    await pressAndExpectFocus(page, 'Shift+Tab', remove, {
+      target: tagInput,
       step: 'after removing the last Task tag',
-      allowBodyFocus: true,
     });
+    await expectUiInvariants(page, { step: 'after reaching the Task tag removal control' });
+    await pressAndExpectFocus(page, 'Enter', tagInput, {
+      target: remove,
+      step: 'after removing the last Task tag',
+    });
+    await expectUiInvariants(page, { step: 'after removing the last Task tag' });
     await saveTags(detail);
 
     await page.reload();
@@ -276,21 +293,21 @@ test(
       allowBodyFocus: true,
     });
 
-    await detailPane(page).getByRole('button', { name: 'Edit tags' }).click();
-    // known defect #144: opening the replacement Task tag editor can leave focus on body.
-    await expectUiInvariants(page, {
+    const detail = detailPane(page);
+    const edit = detail.getByRole('button', { name: 'Edit tags' });
+    const tagInput = detail.getByRole('combobox', { name: 'Add tags' });
+    await pressAndExpectFocus(page, 'Enter', tagInput, {
+      target: edit,
       step: 'after opening the Task tag editor for replacement',
-      allowBodyFocus: true,
     });
-    await detailPane(page)
-      .getByRole('button', { name: `Remove tag ${removedName}`, exact: true })
-      .click();
-    // known defect #144: removing a tag chip can leave focus on body.
-    await expectUiInvariants(page, {
+    await expectUiInvariants(page, { step: 'after opening the Task tag editor for replacement' });
+    const remove = detail.getByRole('button', { name: `Remove tag ${removedName}`, exact: true });
+    await remove.focus();
+    await pressAndExpectFocus(page, 'Enter', tagInput, {
+      target: remove,
       step: 'after removing a Task tag before replacement',
-      allowBodyFocus: true,
     });
-    const tagInput = detailPane(page).getByRole('combobox', { name: 'Add tags' });
+    await expectUiInvariants(page, { step: 'after removing a Task tag before replacement' });
     await tagInput.fill(addedName);
     const createOption = detailPane(page).getByRole('option', {
       name: `Create tag “${addedName}”`,
@@ -298,12 +315,15 @@ test(
     });
     await expect(createOption).toBeVisible();
     await expectUiInvariants(page, { step: 'after finding the replacement Task tag' });
-    await createOption.click();
-    // known defect #144: selecting an Edit tags suggestion can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after selecting the replacement Task tag',
-      allowBodyFocus: true,
+    await pressAndExpectFocus(page, 'ArrowDown', tagInput, {
+      target: tagInput,
+      step: 'after highlighting the replacement Task tag',
     });
+    await pressAndExpectFocus(page, 'Enter', tagInput, {
+      target: tagInput,
+      step: 'after selecting the replacement Task tag',
+    });
+    await expectUiInvariants(page, { step: 'after selecting the replacement Task tag' });
     await saveTags(detailPane(page));
 
     await page.reload();

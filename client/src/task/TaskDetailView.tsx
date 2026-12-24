@@ -98,6 +98,10 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
     return detailRef.current?.querySelector<HTMLElement>('[data-task-description-read]') ?? null;
   }
 
+  function resolveTagsTarget(): HTMLElement | null {
+    return detailRef.current?.querySelector<HTMLElement>('[data-task-tags-read]') ?? null;
+  }
+
   async function saveFromControl(
     save: () => Promise<boolean>,
     resolveTarget: () => HTMLElement | null
@@ -249,6 +253,8 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
                 descriptionEdit.pending ||
                 checklistEditing
               }
+              onSave={() => void saveFromControl(tagsEdit.save, resolveTagsTarget)}
+              onCancel={() => cancelFromControl(tagsEdit.cancel, resolveTagsTarget)}
             />
           </dd>
         </div>

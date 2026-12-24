@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import { createApi, type TaskDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { pressAndExpectFocus } from '../support/keyboard';
+import { uniqueTagName } from '../support/tag-test-helpers';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 type TaskApi = ReturnType<typeof createApi>;
@@ -675,3 +676,80 @@ test.describe(
     }
   }
 );
+
+test.describe('hands focus to and from Task tags', { tag: ['@BUG-144.6'] }, () => {
+  for (const viewport of checklistViewports) {
+    test(`${viewport.width}x${viewport.height}`, async ({ api, page }) => {
+      await page.setViewportSize(viewport);
+      const tagName = uniqueTagName();
+      const task = await api.createTask({
+        title: uniqueTitle(`Task tags focus ${viewport.width}x${viewport.height}`),
+        tags: [{ name: tagName }],
+      });
+
+      await page.goto(`/tasks?task=${task.id}`);
+      await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading Task tags at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+      if (viewport.width < 845) {
+        await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
+      }
+
+      const edit = page.getByRole('button', { name: 'Edit tags', exact: true });
+      const tagInput = page.getByRole('combobox', { name: 'Add tags', exact: true });
+      const remove = page.getByRole('button', { name: `Remove tag ${tagName}`, exact: true });
+      await press(page, 'Enter', tagInput, edit, 'after opening Task tags');
+      await press(page, 'Shift+Tab', remove, tagInput, 'after reaching the Task tag chip');
+      await press(page, 'Enter', tagInput, remove, 'after removing the Task tag chip');
+
+      const save = page.getByRole('button', { name: 'Save tags', exact: true });
+      await press(page, 'Tab', save, tagInput, 'after reaching Save tags');
+      await press(page, 'Enter', edit, save, 'after saving the removed Task tag');
+      expect((await requireTask(api, task.id)).tags).toEqual([]);
+
+      await press(page, 'Enter', tagInput, edit, 'after reopening Task tags');
+      await tagInput.fill(tagName);
+      const suggestion = page.getByRole('option', { name: tagName, exact: true });
+      await expect(suggestion).toBeVisible();
+      await expectUiInvariants(page, { step: 'after finding the Task tag suggestion' });
+      await press(
+        page,
+        'ArrowDown',
+        tagInput,
+        tagInput,
+        'after highlighting the Task tag suggestion'
+      );
+      await press(page, 'Enter', tagInput, tagInput, 'after selecting the Task tag suggestion');
+      await press(page, 'Shift+Tab', remove, tagInput, 'after reaching the restored Task tag chip');
+      await press(page, 'Enter', tagInput, remove, 'after removing the staged Task tag');
+      await press(page, 'Tab', save, tagInput, 'after reaching Save tags for Cancel');
+      const cancel = page.getByRole('button', { name: 'Cancel tags', exact: true });
+      await press(page, 'Tab', cancel, save, 'after reaching Cancel tags');
+      await press(page, 'Enter', edit, cancel, 'after cancelling the Task tag draft');
+      expect((await requireTask(api, task.id)).tags).toEqual([]);
+
+      if (viewport.width === 390) {
+        await press(page, 'Enter', tagInput, edit, 'after reopening Task tags for Escape');
+        await tagInput.fill(tagName);
+        await expect(page.getByRole('option', { name: tagName, exact: true })).toBeVisible();
+        await press(page, 'Escape', tagInput, tagInput, 'after Escape closes Task tag suggestions');
+        await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
+        await expect(page.getByRole('listbox', { name: 'Tag suggestions' })).toHaveCount(0);
+
+        const taskListHeading = page.locator('[data-task-list-heading]');
+        await press(
+          page,
+          'Escape',
+          taskListHeading,
+          tagInput,
+          'after the second Escape closes Task details'
+        );
+        await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toHaveCount(
+          0
+        );
+      }
+    });
+  }
+});

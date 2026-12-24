@@ -262,12 +262,24 @@ describe('TaskDetailView', () => {
     expect(update).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Remove tag Planning' }));
     const tagInput = screen.getByRole('combobox', { name: 'Add tags' });
+    expect(tagInput).toHaveFocus();
     fireEvent.change(tagInput, { target: { value: 'work' } });
     fireEvent.click(await screen.findByRole('option', { name: 'Work' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save tags' }));
+    const save = screen.getByRole('button', { name: 'Save tags' });
+    act(() => save.focus());
+    fireEvent.click(save);
 
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     expect(update).toHaveBeenCalledWith(7, { tags: [{ id: 2 }, { id: 4 }] });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit tags' })).toHaveFocus());
+  });
+
+  it('focuses the Add tags combobox when the Task tag editor opens', async () => {
+    render(<TaskDetailView task={taggedTask} userId={1} />, { wrapper: createWrapper() });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit tags' }));
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Add tags' })).toHaveFocus());
   });
 
   it('discards tag edits without a request and keeps the original tags visible', () => {
@@ -275,11 +287,14 @@ describe('TaskDetailView', () => {
     render(<TaskDetailView task={taggedTask} userId={1} />, { wrapper: createWrapper() });
     fireEvent.click(screen.getByRole('button', { name: 'Edit tags' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove tag Planning' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel tags' }));
+    const cancel = screen.getByRole('button', { name: 'Cancel tags' });
+    act(() => cancel.focus());
+    fireEvent.click(cancel);
 
     expect(update).not.toHaveBeenCalled();
     expect(screen.getByText('Planning')).toBeInTheDocument();
     expect(screen.getByText('Writing')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit tags' })).toHaveFocus();
   });
 
   it('drops an unfinished tag draft when the task or owner changes', async () => {
@@ -311,10 +326,13 @@ describe('TaskDetailView', () => {
     render(<TaskDetailView task={taggedTask} userId={1} />, { wrapper: createWrapper() });
     fireEvent.click(screen.getByRole('button', { name: 'Edit tags' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove tag Planning' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save tags' }));
+    const save = screen.getByRole('button', { name: 'Save tags' });
+    act(() => save.focus());
+    fireEvent.click(save);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('That tag is unavailable.');
     expect(screen.getByRole('button', { name: 'Save tags' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Save tags' })).toHaveFocus();
     expect(update).toHaveBeenCalledWith(7, { tags: [{ id: 2 }] });
     fireEvent.click(screen.getByRole('button', { name: 'Cancel tags' }));
 
@@ -324,6 +342,42 @@ describe('TaskDetailView', () => {
     expect(screen.getByRole('button', { name: 'Edit tags' })).toBeDisabled();
     fireEvent.doubleClick(screen.getByText('Writing'));
     expect(screen.queryByRole('combobox', { name: 'Add tags' })).not.toBeInTheDocument();
+  });
+
+  it('does not take focus when a tag save finishes after the user has moved on', async () => {
+    let finishUpdate: (() => void) | undefined;
+    vi.spyOn(taskApi, 'update').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishUpdate = () =>
+            resolve({ data: { ...taggedTask, tags: [{ id: 2, name: 'Writing' }] } } as never);
+        }) as never
+    );
+    const outside = document.createElement('button');
+    outside.textContent = 'Next control';
+    document.body.append(outside);
+
+    try {
+      render(<TaskDetailView task={taggedTask} userId={1} />, { wrapper: createWrapper() });
+      fireEvent.click(screen.getByRole('button', { name: 'Edit tags' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove tag Planning' }));
+      const save = screen.getByRole('button', { name: 'Save tags' });
+      act(() => save.focus());
+      fireEvent.click(save);
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Saving…' })).toBeInTheDocument()
+      );
+
+      outside.focus();
+      await act(async () => finishUpdate?.());
+
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Edit tags' })).toBeInTheDocument()
+      );
+      expect(outside).toHaveFocus();
+    } finally {
+      outside.remove();
+    }
   });
 
   it('keeps unsupported stored descriptions visible and prevents accidental editing', () => {
