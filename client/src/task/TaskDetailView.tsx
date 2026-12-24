@@ -25,9 +25,17 @@ interface TaskDetailViewProps {
   readonly task: TaskDetail;
   readonly userId: number;
   readonly onCompletionIntent?: (taskId: number, completed: boolean) => void;
+  readonly focusTitleOnMount?: boolean;
+  readonly onTitleAvailable?: (taskId: number, target: HTMLElement) => void;
 }
 
-export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailViewProps) {
+export function TaskDetailView({
+  task,
+  userId,
+  onCompletionIntent,
+  focusTitleOnMount = false,
+  onTitleAvailable,
+}: TaskDetailViewProps) {
   const rawDescription = task.description as RichTextDocument | null;
   const unsupportedDescription =
     rawDescription !== null && !isSupportedRichTextDocument(rawDescription);
@@ -83,11 +91,16 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
   }, [task.id, userId]);
   useLayoutEffect(() => {
     const detail = detailRef.current;
+    const title = detail?.querySelector<HTMLElement>('[data-task-field-read="title"]');
+    if (!detail || !title) return;
+    if (focusTitleOnMount) {
+      onTitleAvailable?.(task.id, title);
+      return;
+    }
     const dialog = detail?.closest<HTMLElement>('[role="dialog"][data-state="open"]');
     if (!detail || !dialog || document.activeElement !== dialog) return;
-    const title = detail.querySelector<HTMLElement>('[data-task-field-read="title"]');
-    if (title) focusTargetSafely(title, dialog);
-  }, [task.id]);
+    focusTargetSafely(title, dialog);
+  }, [focusTitleOnMount, onTitleAvailable, task.id]);
   let fieldId: string | null = null;
   if (edit.activeField) fieldId = `field:${userId}:${task.id}:${edit.activeField}`;
   else if (descriptionEdit.editing) fieldId = `field:${userId}:${task.id}:description`;

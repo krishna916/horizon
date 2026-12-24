@@ -378,6 +378,133 @@ test('keyboard opening Create task focuses Title at 390x800', async ({ owner, pa
   await expect(title).toBeFocused();
 });
 
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 1280, height: 900 },
+] as const) {
+  test(
+    `keeps focus through Task creation at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.14'] },
+    async ({ owner, page }) => {
+      void owner;
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const addTask = page.getByRole('button', {
+        name: 'Add a task to Active…',
+        exact: true,
+      });
+      const title = page.getByRole('textbox', { name: 'Title', exact: true });
+      const openCreate = async (step: string) => {
+        await press(page, 'Enter', title, addTask, `${step}: opening Create task`);
+        await expect(title).toBeVisible();
+      };
+
+      await expect(addTask).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading the Tasks list before Create at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+
+      await openCreate(`Cancel at ${viewport.width}x${viewport.height}`);
+      const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+      await tabUntilFocused(page, cancel, 'reaching Cancel in the create form');
+      await press(page, 'Enter', addTask, cancel, 'after cancelling Create');
+
+      await openCreate(`Close button at ${viewport.width}x${viewport.height}`);
+      const close = page.getByRole('button', { name: 'Close create task', exact: true });
+      await press(page, 'Shift+Tab', close, title, 'after reaching Close create task');
+      await press(page, 'Enter', addTask, close, 'after closing Create from its panel button');
+
+      await openCreate(`Escape at ${viewport.width}x${viewport.height}`);
+      if (viewport.width === 390) {
+        await press(page, 'Escape', addTask, title, 'after closing Create with Escape');
+        await expect(title).not.toBeVisible();
+      } else {
+        await press(page, 'Escape', title, title, 'after Escape in the split Create form');
+        await expect(title).toBeVisible();
+      }
+
+      if (viewport.width === 390) {
+        await openCreate(`Escape with tag suggestions at ${viewport.width}x${viewport.height}`);
+      }
+      const tags = page.getByRole('combobox', { name: 'Add tags', exact: true });
+      await tags.focus();
+      await page.keyboard.type('escape check');
+      await expect(page.getByRole('listbox', { name: 'Tag suggestions' })).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `with create tag suggestions open at ${viewport.width}x${viewport.height}`,
+      });
+      await press(
+        page,
+        'Escape',
+        tags,
+        tags,
+        `after Escape closes tag suggestions at ${viewport.width}x${viewport.height}`
+      );
+      await expect(page.getByRole('listbox', { name: 'Tag suggestions' })).not.toBeVisible();
+      await expect(title).toBeVisible();
+
+      const closeAfterTagEscape = page.getByRole('button', {
+        name: 'Close create task',
+        exact: true,
+      });
+      await shiftTabUntilFocused(page, closeAfterTagEscape, 'reaching Close after tag Escape');
+      await press(
+        page,
+        'Enter',
+        addTask,
+        closeAfterTagEscape,
+        'after closing the Create form after tag Escape'
+      );
+
+      await openCreate(`browser Back at ${viewport.width}x${viewport.height}`);
+      await page.goBack();
+      await expect(page).toHaveURL(/\/tasks$/);
+      await expect(addTask).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after browser Back closes Create at ${viewport.width}x${viewport.height}`,
+      });
+
+      await openCreate(`dirty guard at ${viewport.width}x${viewport.height}`);
+      await page.keyboard.type(uniqueTitle('Unsaved create draft'));
+      await expect(title).toHaveValue(/Unsaved create draft/);
+      const closeDirty = page.getByRole('button', {
+        name: 'Close create task',
+        exact: true,
+      });
+      await press(
+        page,
+        'Shift+Tab',
+        closeDirty,
+        title,
+        'after reaching Close create task for a dirty draft'
+      );
+      const keepEditing = page.getByRole('button', { name: 'Keep editing', exact: true });
+      await press(
+        page,
+        'Enter',
+        keepEditing,
+        closeDirty,
+        'after requesting to close a dirty create'
+      );
+      const discard = page.getByRole('button', { name: 'Discard draft', exact: true });
+      await expect(discard).toBeVisible();
+      await tabUntilFocused(page, discard, 'reaching Discard draft');
+      await press(page, 'Enter', addTask, discard, 'after discarding the create draft');
+
+      await openCreate(`submit at ${viewport.width}x${viewport.height}`);
+      const newTitle = uniqueTitle(`Created through keyboard ${viewport.width}`);
+      await page.keyboard.type(newTitle);
+      const titleRead = taskTitleReadButton(page, newTitle);
+      await press(page, 'Enter', titleRead, title, 'after creating the Task from Title');
+      await expect(titleRead).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after creating a Task at ${viewport.width}x${viewport.height}`,
+      });
+    }
+  );
+}
+
 for (const viewport of scrollViewports) {
   test(
     `keeps the Task list position when opening and closing at ${viewport.width}x${viewport.height}`,

@@ -15,6 +15,8 @@ interface TaskDetailSurfaceProps {
   readonly onOpenFullPage?: () => void;
   readonly onCompletionIntent?: (taskId: number, completed: boolean) => void;
   readonly onDeleted?: () => void;
+  readonly focusTitleOnMount?: boolean;
+  readonly onTitleAvailable?: (taskId: number, target: HTMLElement) => void;
 }
 
 export function TaskDetailSurface({
@@ -24,6 +26,8 @@ export function TaskDetailSurface({
   onOpenFullPage,
   onCompletionIntent,
   onDeleted,
+  focusTitleOnMount = false,
+  onTitleAvailable,
 }: TaskDetailSurfaceProps): JSX.Element {
   const currentUser = useCurrentUser();
   const userId = currentUser.isPending || currentUser.isError ? undefined : currentUser.data?.id;
@@ -36,6 +40,8 @@ export function TaskDetailSurface({
         task={taskQuery.data}
         userId={currentUser.data.id}
         onCompletionIntent={surface === 'panel' ? onCompletionIntent : undefined}
+        focusTitleOnMount={focusTitleOnMount}
+        onTitleAvailable={onTitleAvailable}
       />
     ) : null;
 

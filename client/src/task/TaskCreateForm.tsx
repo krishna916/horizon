@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { RichTextEditor } from '@/components/rich-text/RichTextEditor';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { TaskCreateChecklist } from './TaskCreateChecklist';
 import { TaskTagSelector } from './TaskTagSelector';
 import type { CreateChecklistDraft } from './TaskCreateChecklist';
@@ -95,13 +96,17 @@ export function TaskCreateForm({
   const [tagDraft, setTagDraft] = useState<CreateTaskPayload['tags']>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const focusHandoff = useFocusHandoff();
   const currentUserId = useRef<number | undefined>(userId);
   const onDirtyChangeRef = useRef(onDirtyChange);
   const submitting = useRef(false);
   const cancelled = useRef(false);
   const completed = useRef(false);
   const mounted = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const submittedControlRef = useRef<HTMLElement | null>(null);
+  const failureTargetRef = useRef<(() => HTMLElement | null) | null>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -167,6 +172,25 @@ export function TaskCreateForm({
   const priorityField = form.register('priority');
   const dueDateField = form.register('dueDate');
 
+  const resolveFieldTarget = (field: string): HTMLElement | null => {
+    const formElement = formRef.current;
+    if (!formElement) return null;
+    if (field === 'title') return titleInputRef.current;
+    if (field === 'description') {
+      return formElement.querySelector<HTMLElement>('#task-create-description-editor');
+    }
+    if (field === 'priority') {
+      return formElement.querySelector<HTMLElement>('#task-create-priority');
+    }
+    if (field === 'dueDate') {
+      return formElement.querySelector<HTMLElement>('#task-create-due-date');
+    }
+    if (field === 'tags') {
+      return formElement.querySelector<HTMLElement>('[role="combobox"]');
+    }
+    return null;
+  };
+
   const reportFailure = (error: unknown, snapshot: TaskCreateRecovery) => {
     const errors = fieldErrors(error);
     const recognizedFields = new Set(['title', 'description', 'priority', 'dueDate', 'tags']);
@@ -180,15 +204,23 @@ export function TaskCreateForm({
       }
     }
     if (Object.keys(errors).some((field) => recognizedFields.has(field))) {
+      const firstError = ['title', 'description', 'priority', 'dueDate', 'tags'].find(
+        (field) => typeof errors[field] === 'string'
+      );
+      failureTargetRef.current = firstError ? () => resolveFieldTarget(firstError) : null;
       setRecovery(null);
       if (!errors.tags) setFormError(null);
       return;
     }
     if (isAmbiguousFailure(error)) {
+      failureTargetRef.current = () =>
+        formRef.current?.querySelector<HTMLElement>('[data-task-create-retry]') ?? null;
       setRecovery(snapshot);
       setFormError('We could not confirm whether this task was created. Retry the same request.');
       return;
     }
+    failureTargetRef.current = () =>
+      submittedControlRef.current?.isConnected ? submittedControlRef.current : null;
     setRecovery(null);
     setFormError(errorMessage(error));
   };
@@ -201,6 +233,8 @@ export function TaskCreateForm({
       setFormError('Your session changed. Close this form and try again.');
       return;
     }
+    failureTargetRef.current = null;
+    focusHandoff.request(() => failureTargetRef.current?.() ?? null);
     submitting.current = true;
     setIsSubmitting(true);
     onSubmittingChange(true);
@@ -208,6 +242,7 @@ export function TaskCreateForm({
     try {
       const task = await createTask(snapshot.payload, snapshot.requestKey);
       if (mounted.current && !cancelled.current && currentUserId.current === snapshot.ownerId) {
+        focusHandoff.cancel();
         completed.current = true;
         setRecovery(null);
         onCreated(task);
@@ -253,6 +288,9 @@ export function TaskCreateForm({
   };
 
   const retry = () => {
+    if (submitting.current || completed.current || cancelled.current) return;
+    submittedControlRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (recovery) void send(recovery);
   };
 
@@ -272,11 +310,19 @@ export function TaskCreateForm({
 
   const handleFormSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (submitting.current || completed.current || cancelled.current) return;
+    submittedControlRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     void form.handleSubmit(onSubmit)(event);
   };
 
   return (
-    <form onSubmit={handleFormSubmit} noValidate className="flex h-full min-h-0 flex-col">
+    <form
+      ref={formRef}
+      onSubmit={handleFormSubmit}
+      noValidate
+      className="flex h-full min-h-0 flex-col"
+    >
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-6">
         <div className="space-y-2">
           <label htmlFor="task-create-title" className="text-sm font-medium text-foreground">
@@ -287,7 +333,8 @@ export function TaskCreateForm({
             maxLength={255}
             aria-invalid={Boolean(fieldError('title'))}
             aria-describedby={fieldError('title') ? 'task-create-title-error' : undefined}
-            disabled={fieldsDisabled}
+            disabled={recovery !== null && !isSubmitting}
+            readOnly={isSubmitting}
             {...titleField}
             ref={(element) => {
               titleField.ref(element);
@@ -396,6 +443,7 @@ export function TaskCreateForm({
           items={checklistDrafts}
           onChange={handleChecklistDraftChange}
           disabled={fieldsDisabled}
+          readOnly={isSubmitting}
         />
 
         {formError && (
@@ -413,11 +461,11 @@ export function TaskCreateForm({
           Cancel
         </Button>
         {recovery ? (
-          <Button type="button" onClick={retry} disabled={isSubmitting}>
+          <Button type="button" onClick={retry} aria-disabled={isSubmitting} data-task-create-retry>
             {isSubmitting ? 'Retrying…' : 'Retry creation'}
           </Button>
         ) : (
-          <Button type="submit" disabled={isSubmitting}>
+          <Button type="submit" aria-disabled={isSubmitting}>
             {isSubmitting ? 'Creating…' : 'Create'}
           </Button>
         )}

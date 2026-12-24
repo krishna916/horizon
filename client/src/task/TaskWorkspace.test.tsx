@@ -10,6 +10,7 @@ import { TaskLifecycleProvider, useTaskLifecycle } from './TaskLifecycleProvider
 import { TaskLifecycleNoticeList } from './TaskLifecycleNoticeList';
 import { TaskNoticeFocusProvider } from './TaskNoticeFocusContext';
 import type { TaskDetail, TaskListResponse, TaskSummary } from './types';
+import type { TaskSelection } from './taskNavigation';
 import { TaskWorkspace } from './TaskWorkspace';
 
 const { mockUseCurrentUser } = vi.hoisted(() => ({ mockUseCurrentUser: vi.fn() }));
@@ -241,6 +242,111 @@ describe('TaskWorkspace', () => {
     expect(screen.getByLabelText('Description (optional) editor')).toBe(description);
     expect(description).toHaveTextContent('Keep this through session verification.');
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it('returns focus to the create opener when the create panel closes', async () => {
+    listSpy.mockResolvedValue(response([]));
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'create' });
+      const close = () => setSelection({ kind: 'none' });
+      return <TaskWorkspace selection={selection} onCancelCreate={close} onClosePanel={close} />;
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('textbox', { name: 'Title' });
+    const close = screen.getByRole('button', { name: 'Close create task' });
+    close.focus();
+    fireEvent.click(close);
+
+    const opener = screen.getByRole('button', { name: 'Add a task to Active…' });
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it('focuses the new Task title after its detail finishes loading', async () => {
+    listSpy.mockResolvedValue(response([]));
+    const created = detail(42, 'Created for focus');
+    vi.spyOn(taskApi, 'create').mockResolvedValue({ data: created } as never);
+    const detailRequest = deferred<AxiosResponse<TaskDetail>>();
+    vi.mocked(taskApi.get).mockImplementation((async (taskId: number) =>
+      taskId === 42
+        ? detailRequest.promise
+        : ({ data: detail(taskId, `Task ${taskId}`) } as never)) as never);
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'create' });
+      return (
+        <TaskWorkspace
+          selection={selection}
+          onCreated={(newTask) => setSelection({ kind: 'valid', id: newTask.id })}
+          onCancelCreate={() => setSelection({ kind: 'none' })}
+          onClosePanel={() => setSelection({ kind: 'none' })}
+        />
+      );
+    }
+
+    render(
+      <StrictMode>
+        <Harness />
+      </StrictMode>,
+      { wrapper: Wrapper }
+    );
+    const title = await screen.findByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: created.title } });
+    fireEvent.submit(title.closest('form')!);
+    await waitFor(() => expect(taskApi.create).toHaveBeenCalledOnce());
+    await waitFor(() => expect(taskApi.get).toHaveBeenCalledWith(42));
+
+    await act(async () => detailRequest.resolve({ data: created } as AxiosResponse<TaskDetail>));
+
+    const titleRead = await screen.findByRole('button', {
+      name: `Task title: ${created.title}`,
+    });
+    expect(titleRead).toHaveFocus();
+  });
+
+  it('does not focus the new Task title if the user moved during creation', async () => {
+    listSpy.mockResolvedValue(response([]));
+    const created = detail(43, 'Created after moving focus');
+    vi.spyOn(taskApi, 'create').mockResolvedValue({ data: created } as never);
+    const detailRequest = deferred<AxiosResponse<TaskDetail>>();
+    vi.mocked(taskApi.get).mockImplementation((async (taskId: number) =>
+      taskId === 43
+        ? detailRequest.promise
+        : ({ data: detail(taskId, `Task ${taskId}`) } as never)) as never);
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'create' });
+      return (
+        <TaskWorkspace
+          selection={selection}
+          onCreated={(newTask) => setSelection({ kind: 'valid', id: newTask.id })}
+          onCancelCreate={() => setSelection({ kind: 'none' })}
+          onClosePanel={() => setSelection({ kind: 'none' })}
+        />
+      );
+    }
+
+    render(
+      <StrictMode>
+        <Harness />
+      </StrictMode>,
+      { wrapper: Wrapper }
+    );
+    const title = await screen.findByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: created.title } });
+    fireEvent.submit(title.closest('form')!);
+    await waitFor(() => expect(taskApi.create).toHaveBeenCalledOnce());
+    await waitFor(() => expect(taskApi.get).toHaveBeenCalledWith(43));
+
+    const opener = screen.getByRole('button', { name: 'Add a task to Active…' });
+    opener.focus();
+    await act(async () => detailRequest.resolve({ data: created } as AxiosResponse<TaskDetail>));
+
+    expect(opener).toHaveFocus();
   });
 
   it('autofocuses a newly opened create form during same-owner revalidation', async () => {
@@ -1323,6 +1429,59 @@ describe('TaskWorkspace', () => {
     expect(document.activeElement).not.toBe(document.body);
   });
 
+  it('accepts a second activation in the tick the completion save starts', async () => {
+    const active = task(1, 'Same-tick completion');
+    const pending = deferred<Awaited<ReturnType<typeof taskApi.complete>>>();
+    const reopening = deferred<Awaited<ReturnType<typeof taskApi.reopen>>>();
+    listSpy.mockResolvedValue(response([active]) as never);
+    const getSpy = vi
+      .spyOn(taskApi, 'get')
+      .mockResolvedValue({ data: detail(1, active.title) } as never);
+    const completeSpy = vi.spyOn(taskApi, 'complete').mockReturnValue(pending.promise);
+    const reopenSpy = vi.spyOn(taskApi, 'reopen').mockReturnValue(reopening.promise as never);
+    const { Wrapper } = createWrapper();
+
+    function ActivateAgainWhenSaveRenders() {
+      const attempted = useRef(false);
+      const completion = useTaskCompletion(1, active);
+      useLayoutEffect(() => {
+        if (!completion.saving || attempted.current) return;
+        attempted.current = true;
+        queueMicrotask(() =>
+          fireEvent.click(screen.getByRole('checkbox', { name: 'Reopen TASK-1' }))
+        );
+      }, [completion.saving]);
+      return null;
+    }
+
+    render(
+      <>
+        <TaskWorkspace />
+        <ActivateAgainWhenSaveRenders />
+      </>,
+      { wrapper: Wrapper }
+    );
+    const checkbox = await screen.findByRole('checkbox', { name: 'Complete TASK-1' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+
+    await waitFor(() => expect(completeSpy).toHaveBeenCalledTimes(1));
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    expect(reopenSpy).not.toHaveBeenCalled();
+    await waitFor(() => expect(checkbox).toHaveAttribute('aria-checked', 'false'));
+    expect(checkbox).toHaveFocus();
+
+    await act(async () =>
+      pending.resolve({ data: detail(1, active.title, todayString() + 'T10:00:00Z') } as never)
+    );
+    await waitFor(() => expect(reopenSpy).toHaveBeenCalledTimes(1));
+    expect(checkbox).toHaveFocus();
+    await act(async () => reopening.resolve({ data: detail(1, active.title) } as never));
+    await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
+    expect(checkbox).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
   it('returns focus to the active row checkbox after confirming completion with unfinished items', async () => {
     const active = task(1, 'Needs confirmation');
     listSpy.mockResolvedValue(response([active]) as never);
@@ -1430,59 +1589,6 @@ describe('TaskWorkspace', () => {
     await waitFor(() => expect(taskApi.reopen).toHaveBeenCalledWith(1));
     expect(screen.queryByRole('heading', { name: 'Completed' })).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus();
-  });
-
-  it('accepts a second activation in the tick the completion save starts', async () => {
-    const active = task(1, 'Same-tick completion');
-    const pending = deferred<Awaited<ReturnType<typeof taskApi.complete>>>();
-    const reopening = deferred<Awaited<ReturnType<typeof taskApi.reopen>>>();
-    listSpy.mockResolvedValue(response([active]) as never);
-    const getSpy = vi
-      .spyOn(taskApi, 'get')
-      .mockResolvedValue({ data: detail(1, active.title) } as never);
-    const completeSpy = vi.spyOn(taskApi, 'complete').mockReturnValue(pending.promise);
-    const reopenSpy = vi.spyOn(taskApi, 'reopen').mockReturnValue(reopening.promise as never);
-    const { Wrapper } = createWrapper();
-
-    function ActivateAgainWhenSaveRenders() {
-      const attempted = useRef(false);
-      const completion = useTaskCompletion(1, active);
-      useLayoutEffect(() => {
-        if (!completion.saving || attempted.current) return;
-        attempted.current = true;
-        queueMicrotask(() =>
-          fireEvent.click(screen.getByRole('checkbox', { name: 'Reopen TASK-1' }))
-        );
-      }, [completion.saving]);
-      return null;
-    }
-
-    render(
-      <>
-        <TaskWorkspace />
-        <ActivateAgainWhenSaveRenders />
-      </>,
-      { wrapper: Wrapper }
-    );
-    const checkbox = await screen.findByRole('checkbox', { name: 'Complete TASK-1' });
-    checkbox.focus();
-    fireEvent.click(checkbox);
-
-    await waitFor(() => expect(completeSpy).toHaveBeenCalledTimes(1));
-    expect(getSpy).toHaveBeenCalledTimes(1);
-    expect(reopenSpy).not.toHaveBeenCalled();
-    await waitFor(() => expect(checkbox).toHaveAttribute('aria-checked', 'false'));
-    expect(checkbox).toHaveFocus();
-
-    await act(async () =>
-      pending.resolve({ data: detail(1, active.title, todayString() + 'T10:00:00Z') } as never)
-    );
-    await waitFor(() => expect(reopenSpy).toHaveBeenCalledTimes(1));
-    expect(checkbox).toHaveFocus();
-    await act(async () => reopening.resolve({ data: detail(1, active.title) } as never));
-    await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
-    expect(checkbox).toHaveFocus();
-    expect(document.activeElement).not.toBe(document.body);
   });
 
   it('serializes a rapid reopen and complete while keeping focus on the Active checkbox', async () => {

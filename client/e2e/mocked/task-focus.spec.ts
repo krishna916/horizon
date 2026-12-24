@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import { MockSession, createMockTask } from '../support/mock-session';
 import { pressAndExpectFocus } from '../support/keyboard';
 import { expectUiInvariants } from '../support/ui-invariants';
@@ -35,6 +35,9 @@ type HeldLifecycle = 'archive' | 'restore' | 'trash';
 
 type ApiControls = {
   task: Task;
+  createdTask: Task | null;
+  createRequests: number;
+  holdNextCreate: ((resume: () => void) => void) | null;
   failNextCompletion: boolean;
   holdNextCompletion: ((resume: () => void) => void) | null;
   failNextTaskCompletion: boolean;
@@ -76,6 +79,9 @@ function task(): Task {
 async function installTaskApi(page: Page): Promise<ApiControls> {
   const controls: ApiControls = {
     task: task(),
+    createdTask: null,
+    createRequests: 0,
+    holdNextCreate: null,
     failNextCompletion: false,
     holdNextCompletion: null,
     failNextTaskCompletion: false,
@@ -103,11 +109,56 @@ async function installTaskApi(page: Page): Promise<ApiControls> {
 
     if (path === '/tasks' && method === 'GET') {
       const { description: _, deletedAt: __, checklist: ___, ...summary } = controls.task;
-      await respond({ items: controls.task.deletedAt === null ? [summary] : [] });
+      let createdSummary: TaskSummary | null = null;
+      if (controls.createdTask) {
+        const {
+          description: _createdDescription,
+          deletedAt: _createdDeletedAt,
+          checklist: _createdChecklist,
+          ...created
+        } = controls.createdTask;
+        createdSummary = created;
+      }
+      await respond({
+        items: [
+          ...(controls.task.deletedAt === null ? [summary] : []),
+          ...(controls.createdTask?.deletedAt === null && createdSummary ? [createdSummary] : []),
+        ],
+      });
       return;
     }
-    if (path === '/tasks/1' && method === 'GET') {
-      await respond(controls.task);
+    if (path === '/tasks' && method === 'POST') {
+      controls.createRequests += 1;
+      if (controls.holdNextCreate) {
+        const hold = controls.holdNextCreate;
+        controls.holdNextCreate = null;
+        await new Promise<void>((resolve) => hold(resolve));
+      }
+      const body = route.request().postDataJSON() as { title: string };
+      controls.createdTask = {
+        ...controls.task,
+        id: 2,
+        key: 'TASK-2',
+        title: body.title,
+        priority: null,
+        dueDate: null,
+        completedAt: null,
+        archivedAt: null,
+        deletedAt: null,
+        checklist: [],
+        updatedAt: new Date().toISOString(),
+      };
+      await respond(controls.createdTask, 201);
+      return;
+    }
+    const requestedTaskId = path.match(/^\/tasks\/(\d+)$/)?.[1];
+    if (requestedTaskId && method === 'GET') {
+      const requested = Number(requestedTaskId) === 1 ? controls.task : controls.createdTask;
+      if (!requested || requested.deletedAt !== null) {
+        await respond({}, 404);
+        return;
+      }
+      await respond(requested);
       return;
     }
     if (path === '/tasks/1' && method === 'PATCH') {
@@ -238,6 +289,123 @@ async function openTask(page: Page): Promise<void> {
   await page.goto('/tasks?task=1');
   await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
 }
+
+async function shiftTabUntilFocused(page: Page, target: Locator, step: string): Promise<void> {
+  let reached = false;
+  for (let tabStop = 0; tabStop < 80 && !reached; tabStop += 1) {
+    // g4-exempt: reachability scan
+    await page.keyboard.press('Shift+Tab');
+    reached = await target.evaluate((element) => element === document.activeElement);
+    await expectUiInvariants(page, { step: `${step} after Shift+Tab ${tabStop + 1}` });
+  }
+  expect(reached, `${step}: Shift+Tab reaches the target`).toBe(true);
+  await expect(target).toBeFocused();
+}
+
+test(
+  'creates one Task on a held double Enter and focuses its title when details load',
+  { tag: ['@BUG-144.15'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/tasks');
+    const addTask = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    await expect(addTask).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the mocked Task list before create',
+      allowBodyFocus: true,
+    });
+    await pressAndExpectFocus(page, 'Enter', title, {
+      target: addTask,
+      step: 'after opening the mocked create form',
+    });
+    await expectUiInvariants(page, { step: 'after opening the mocked create form' });
+
+    let release: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    controls.holdNextCreate = (resume) => {
+      release = resume;
+      markStarted?.();
+    };
+    const createdTitle = 'Held create focus target';
+    await page.keyboard.type(createdTitle);
+    await title.press('Enter');
+    await started;
+    try {
+      const createPending = page.getByRole('button', { name: 'Creating…', exact: true });
+      await expect(title).toHaveAttribute('readonly', '');
+      await expect(createPending).toHaveAttribute('aria-disabled', 'true');
+      await expect(createPending).toHaveJSProperty('disabled', false);
+      await pressAndExpectFocus(page, 'Enter', title, {
+        target: title,
+        step: 'after the second Enter during a held create',
+      });
+      await expect(controls.createRequests).toBe(1);
+      await expectUiInvariants(page, { step: 'while the create request is held' });
+    } finally {
+      release?.();
+    }
+
+    const titleRead = page.getByRole('button', {
+      name: `Task title: ${createdTitle}`,
+      exact: true,
+    });
+    await expect(titleRead).toBeFocused();
+    await expectUiInvariants(page, { step: 'after the held create and Task detail load' });
+  }
+);
+
+test(
+  'does not steal focus after the user moves on during a held create',
+  { tag: ['@BUG-144.15'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/tasks');
+    const addTask = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    await pressAndExpectFocus(page, 'Enter', title, {
+      target: addTask,
+      step: 'after opening create before moving focus',
+    });
+
+    let release: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    controls.holdNextCreate = (resume) => {
+      release = resume;
+      markStarted?.();
+    };
+    await page.keyboard.type('Create while focus moves');
+    await title.press('Enter');
+    await started;
+
+    const close = page.getByRole('button', { name: 'Close create task', exact: true });
+    await pressAndExpectFocus(page, 'Shift+Tab', close, {
+      target: title,
+      step: 'after moving from Title to Close create task',
+    });
+    await shiftTabUntilFocused(page, addTask, 'moving back to Add a task to Active');
+    await expectUiInvariants(page, { step: 'after moving focus during the held create' });
+
+    try {
+      release?.();
+      await expect(
+        page.getByRole('button', { name: 'Task title: Create while focus moves', exact: true })
+      ).toBeVisible();
+      await expect(addTask).toBeFocused();
+      await expectUiInvariants(page, { step: 'after create resolves after focus moved on' });
+    } finally {
+      release?.();
+    }
+  }
+);
 
 test('keeps focus during a slow checklist save', { tag: ['@BUG-144.7'] }, async ({ page }) => {
   const controls = await installTaskApi(page);

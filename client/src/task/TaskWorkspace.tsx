@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, JSX, SetStateAction } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCurrentUser } from '@/user/hooks/useCurrentUser';
@@ -48,6 +48,12 @@ interface PendingRemovalFocus {
   succeeded: boolean;
 }
 
+interface CreatedTaskFocusState {
+  readonly origin: Element | null;
+  moved: boolean;
+  createdTaskId: number | null;
+}
+
 export function TaskWorkspace({
   selection = { kind: 'none' },
   onSelectTask = () => {},
@@ -69,9 +75,100 @@ export function TaskWorkspace({
   const updateViewState = setControlledViewState ?? setLocalViewState;
   const currentUser = useCurrentUser();
   const { request: requestTaskFocus } = useFocusHandoff();
+  const [trackCreatedTaskFocus, setTrackCreatedTaskFocus] = useState(false);
+  const [createdTaskFocusId, setCreatedTaskFocusId] = useState<number | null>(null);
+  const createdTaskFocusStateRef = useRef<CreatedTaskFocusState | null>(null);
+  const createdTaskFocusIdRef = useRef<number | null>(null);
+  const lastOpenPanelKindRef = useRef<'none' | 'create' | 'valid'>('none');
   const taskNoticeFocus = useTaskNoticeFocus();
   const queryClient = useQueryClient();
   const userId = currentUser.isPending || currentUser.isError ? undefined : currentUser.data?.id;
+
+  useEffect(() => {
+    if (!trackCreatedTaskFocus) return;
+    const onFocusIn = (event: FocusEvent) => {
+      const pending = createdTaskFocusStateRef.current;
+      if (!pending || event.target === pending.origin || event.target === document.body) return;
+      const originDialog =
+        pending.origin instanceof Element
+          ? pending.origin.closest<HTMLElement>('[role="dialog"][data-state="open"]')
+          : null;
+      if (event.target === originDialog) return;
+      pending.moved = true;
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  }, [trackCreatedTaskFocus]);
+
+  const handleCreationSubmittingChange = useCallback(
+    (pending: boolean) => {
+      if (pending) {
+        createdTaskFocusStateRef.current = {
+          origin: document.activeElement,
+          moved: false,
+          createdTaskId: null,
+        };
+        createdTaskFocusIdRef.current = null;
+        setCreatedTaskFocusId(null);
+        setTrackCreatedTaskFocus(true);
+      } else if (createdTaskFocusIdRef.current === null) {
+        createdTaskFocusStateRef.current = null;
+        setTrackCreatedTaskFocus(false);
+      }
+      onCreationSubmittingChange(pending);
+    },
+    [onCreationSubmittingChange]
+  );
+
+  const handleTaskCreated = useCallback(
+    (createdTask: TaskDetail) => {
+      const pending = createdTaskFocusStateRef.current;
+      if (pending) pending.createdTaskId = createdTask.id;
+      createdTaskFocusIdRef.current = createdTask.id;
+      setCreatedTaskFocusId(createdTask.id);
+      onCreated(createdTask);
+    },
+    [onCreated]
+  );
+
+  const handleCreatedTaskTitleAvailable = useCallback(
+    (taskId: number, target: HTMLElement) => {
+      const pending = createdTaskFocusStateRef.current;
+      if (!pending || pending.createdTaskId !== taskId) return;
+      const activeElement = document.activeElement;
+      const originDialog =
+        pending.origin instanceof Element
+          ? pending.origin.closest<HTMLElement>('[role="dialog"][data-state="open"]')
+          : null;
+      const focusStillOwned =
+        !pending.moved &&
+        (activeElement === pending.origin ||
+          activeElement === document.body ||
+          activeElement === originDialog);
+      createdTaskFocusStateRef.current = null;
+      createdTaskFocusIdRef.current = null;
+      setCreatedTaskFocusId(null);
+      setTrackCreatedTaskFocus(false);
+      if (focusStillOwned) requestTaskFocus(() => (target.isConnected ? target : null));
+    },
+    [requestTaskFocus]
+  );
+
+  useLayoutEffect(() => {
+    const createdTaskId = createdTaskFocusIdRef.current;
+    if (
+      createdTaskId === null ||
+      selection.kind === 'create' ||
+      (selection.kind === 'valid' && selection.id === createdTaskId)
+    ) {
+      return;
+    }
+    createdTaskFocusStateRef.current = null;
+    createdTaskFocusIdRef.current = null;
+    setCreatedTaskFocusId(null);
+    setTrackCreatedTaskFocus(false);
+  }, [selection]);
+
   const verifiedUserId = useRef<number | undefined>(undefined);
   const taskQuery = useTaskList(userId);
   const now = useLocalDay();
@@ -340,7 +437,16 @@ export function TaskWorkspace({
     [requestTaskFocus]
   );
 
+  const focusCreateOpener = useCallback(() => {
+    requestTaskFocus(() => document.querySelector<HTMLElement>('[data-task-create-opener]'));
+  }, [requestTaskFocus]);
+
   const restoreTaskFocus = useCallback(() => {
+    if (lastOpenPanelKindRef.current === 'create') {
+      lastOpenPanelKindRef.current = 'none';
+      focusCreateOpener();
+      return true;
+    }
     const taskId = lastSelectedTaskIdRef.current;
     if (taskId === null) return false;
     if (deletedTaskClosingRef.current === taskId) {
@@ -352,6 +458,7 @@ export function TaskWorkspace({
     focusTask(taskId);
     return true;
   }, [
+    focusCreateOpener,
     finishRemovalDepartureAfterClose,
     focusTask,
     markRemovalDialogClosed,
@@ -360,10 +467,12 @@ export function TaskWorkspace({
 
   useLayoutEffect(() => {
     if (selection.kind === 'valid') {
+      lastOpenPanelKindRef.current = 'valid';
       if (previousTaskIdRef.current !== selection.id) deletedTaskClosingRef.current = null;
       previousTaskIdRef.current = selection.id;
       lastSelectedTaskIdRef.current = selection.id;
     } else if (selection.kind === 'create') {
+      lastOpenPanelKindRef.current = 'create';
       previousTaskIdRef.current = null;
       lastSelectedTaskIdRef.current = null;
     } else {
@@ -586,7 +695,7 @@ export function TaskWorkspace({
           Stay organized and clear the path ahead.
         </p>
       </div>
-      <Button type="button" onClick={onOpenCreate}>
+      <Button type="button" data-task-create-opener onClick={onOpenCreate}>
         Add a task to Active…
       </Button>
     </header>
@@ -600,9 +709,9 @@ export function TaskWorkspace({
           <TaskCreateSurface
             key={userId}
             userId={userId}
-            onCreated={onCreated}
+            onCreated={handleTaskCreated}
             onDirtyChange={onCreationDirtyChange}
-            onSubmittingChange={onCreationSubmittingChange}
+            onSubmittingChange={handleCreationSubmittingChange}
             onCancel={onCancelCreate}
             onDismiss={onClosePanel ?? (() => {})}
           />
@@ -632,6 +741,8 @@ export function TaskWorkspace({
         <TaskDetailSurface
           taskId={selection.kind === 'valid' ? selection.id : null}
           surface="panel"
+          focusTitleOnMount={selection.kind === 'valid' && createdTaskFocusId === selection.id}
+          onTitleAvailable={handleCreatedTaskTitleAvailable}
           onClose={onClosePanel}
           onDeleted={() => {
             if (selection.kind === 'valid') handleRowDeleted(selection.id);
