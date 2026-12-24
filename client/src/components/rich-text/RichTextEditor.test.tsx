@@ -1,7 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { RichTextDocument } from './richTextDocument';
 import { RichTextEditor } from './RichTextEditor';
+
+// JSDOM omits Range geometry methods that ProseMirror calls when focusOnMount scrolls to the cursor.
+if (typeof window.Range.prototype.getClientRects !== 'function') {
+  Object.defineProperty(window.Range.prototype, 'getClientRects', { value: () => [] });
+}
+if (typeof window.Range.prototype.getBoundingClientRect !== 'function') {
+  Object.defineProperty(window.Range.prototype, 'getBoundingClientRect', {
+    value: () => new DOMRect(0, 0, 0, 0),
+  });
+}
 
 const initialDocument: RichTextDocument = {
   type: 'doc',
@@ -15,6 +26,52 @@ describe('RichTextEditor', () => {
     const editor = await screen.findByRole('textbox', { name: 'Note content editor' });
     expect(editor).toHaveAttribute('contenteditable', 'true');
     expect(editor).toHaveAttribute('aria-multiline', 'true');
+  });
+
+  it('does not take focus by default', async () => {
+    render(<RichTextEditor value={initialDocument} onChange={vi.fn()} ariaLabel="Note content" />);
+
+    const editor = await screen.findByRole('textbox', { name: 'Note content editor' });
+    expect(editor).not.toHaveFocus();
+  });
+
+  it('focuses the document end once when focusOnMount is enabled', async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <StrictMode>
+        <button type="button">Outside editor</button>
+        <RichTextEditor
+          value={initialDocument}
+          onChange={onChange}
+          ariaLabel="Task description"
+          focusOnMount
+        />
+      </StrictMode>
+    );
+
+    const editor = await screen.findByRole('textbox', { name: 'Task description editor' });
+    await waitFor(() => {
+      expect(editor).toHaveFocus();
+      expect(window.getSelection()?.anchorNode?.textContent).toBe('Task notes');
+      expect(window.getSelection()?.anchorOffset).toBe('Task notes'.length);
+    });
+    const outside = screen.getByRole('button', { name: 'Outside editor' });
+    outside.focus();
+
+    rerender(
+      <StrictMode>
+        <button type="button">Outside editor</button>
+        <RichTextEditor
+          value={initialDocument}
+          onChange={onChange}
+          ariaLabel="Task description"
+          focusOnMount
+          disabled
+        />
+      </StrictMode>
+    );
+
+    expect(outside).toHaveFocus();
   });
 
   it('does not report content changes when editability changes', async () => {

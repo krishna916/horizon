@@ -6,6 +6,7 @@ import type { ChecklistItem } from './types';
 interface ChecklistItemRowProps {
   readonly item: ChecklistItem;
   readonly disabled: boolean;
+  readonly pending: boolean;
   readonly editingTitle: boolean;
   readonly titleDraft: string;
   readonly onTitleDraftChange: (value: string) => void;
@@ -21,6 +22,7 @@ interface ChecklistItemRowProps {
 export function ChecklistItemRow({
   item,
   disabled,
+  pending,
   editingTitle,
   titleDraft,
   onTitleDraftChange,
@@ -40,14 +42,22 @@ export function ChecklistItemRow({
   }, [editingTitle]);
 
   return (
-    <li className="flex min-h-11 items-center gap-2 rounded-md px-1 py-1">
+    <li
+      data-checklist-item={item.id}
+      className="flex min-h-11 items-center gap-2 rounded-md px-1 py-1"
+    >
       <input
         type="checkbox"
         checked={completed}
         disabled={disabled || editingTitle}
+        aria-disabled={pending || undefined}
         aria-label={`${completed ? 'Reopen' : 'Complete'} checklist item ${item.title}`}
-        onChange={() => (completed ? onReopen() : onComplete())}
-        className="size-4 shrink-0 accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        onChange={() => {
+          if (pending) return;
+          if (completed) onReopen();
+          else onComplete();
+        }}
+        className="size-4 shrink-0 accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
       />
       <div className="min-w-0 flex-1">
         {editingTitle ? (
@@ -55,9 +65,15 @@ export function ChecklistItemRow({
             ref={titleInputRef}
             value={titleDraft}
             aria-label="Checklist item title"
+            data-handles-escape
             disabled={disabled}
-            onChange={(event) => onTitleDraftChange(event.currentTarget.value)}
+            readOnly={pending}
+            onChange={(event) => {
+              if (pending) return;
+              onTitleDraftChange(event.currentTarget.value);
+            }}
             onKeyDown={(event) => {
+              if (pending) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
                 onSaveTitle();
@@ -65,7 +81,7 @@ export function ChecklistItemRow({
                 onCancelTitle();
               }
             }}
-            className="min-h-9 w-full rounded-md border border-border bg-background px-2 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            className="min-h-9 w-full rounded-md border border-border bg-background px-2 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 read-only:cursor-not-allowed read-only:opacity-50"
           />
         ) : (
           <div className="flex min-w-0 items-center gap-2">
@@ -78,8 +94,13 @@ export function ChecklistItemRow({
               type="button"
               aria-label={`Edit checklist item ${item.title}`}
               disabled={disabled}
-              onClick={onBeginTitleEdit}
-              className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              data-checklist-edit
+              aria-disabled={pending || undefined}
+              onClick={() => {
+                if (pending) return;
+                onBeginTitleEdit();
+              }}
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
             >
               <Pencil aria-hidden="true" className="size-4" />
             </button>
@@ -92,8 +113,12 @@ export function ChecklistItemRow({
             type="button"
             aria-label="Save checklist item title"
             disabled={disabled || !titleDraft.trim()}
-            onClick={onSaveTitle}
-            className="inline-flex size-8 items-center justify-center rounded-md text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            aria-disabled={pending || undefined}
+            onClick={() => {
+              if (pending) return;
+              onSaveTitle();
+            }}
+            className="inline-flex size-8 items-center justify-center rounded-md text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           >
             <Check aria-hidden="true" className="size-4" />
           </button>
@@ -101,8 +126,12 @@ export function ChecklistItemRow({
             type="button"
             aria-label="Cancel checklist item title"
             disabled={disabled}
-            onClick={onCancelTitle}
-            className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            aria-disabled={pending || undefined}
+            onClick={() => {
+              if (pending) return;
+              onCancelTitle();
+            }}
+            className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           >
             <span aria-hidden="true" className="text-lg leading-none">
               ×
@@ -116,14 +145,19 @@ export function ChecklistItemRow({
             itemTitle={item.title}
             value={item.dueDate}
             disabled={disabled}
+            pending={pending}
             onChange={onDueDateChange}
           />
           <button
             type="button"
             aria-label={`Remove checklist item ${item.title}`}
             disabled={disabled}
-            onClick={onRemove}
-            className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            aria-disabled={pending || undefined}
+            onClick={() => {
+              if (pending) return;
+              onRemove();
+            }}
+            className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           >
             <Trash2 aria-hidden="true" className="size-4" />
           </button>

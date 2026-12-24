@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTaskFieldEdit } from './useTaskFieldEdit';
+import type { TaskFieldName } from './useTaskFieldEdit';
 import { TaskFieldEditor } from './TaskFieldEditor';
 import type { TaskDetail } from './types';
 import { TaskDescriptionField } from './TaskDescriptionField';
@@ -17,6 +18,7 @@ import { ChecklistSection } from './ChecklistSection';
 import { TaskCompletionGateControls, useTaskCompletionGate } from './TaskCompletionGate';
 import { TaskTagsField } from './TaskTagsField';
 import { useTaskTagsEdit } from './useTaskTagsEdit';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
 
 interface TaskDetailViewProps {
   readonly task: TaskDetail;
@@ -33,6 +35,9 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
   const descriptionEdit = useTaskDescriptionEdit(task, userId);
   const tagsEdit = useTaskTagsEdit(task, userId);
   const draftGuard = useTaskDraftGuard();
+  const focusHandoff = useFocusHandoff();
+  const detailRef = useRef<HTMLDivElement>(null);
+  const userSavePendingRef = useRef(false);
   const completion = useTaskCompletion(userId, task);
   const [checklistEditing, setChecklistEditing] = useState(false);
   const gate = useTaskCompletionGate(userId, task, completion.completed, () => {
@@ -82,6 +87,41 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
     if (!fieldId) return;
     return () => clearDraft?.(fieldId);
   }, [clearDraft, fieldId]);
+
+  function resolveFieldTarget(field: TaskFieldName): HTMLElement | null {
+    return (
+      detailRef.current?.querySelector<HTMLElement>(`[data-task-field-read="${field}"]`) ?? null
+    );
+  }
+
+  function resolveDescriptionTarget(): HTMLElement | null {
+    return detailRef.current?.querySelector<HTMLElement>('[data-task-description-read]') ?? null;
+  }
+
+  function resolveTagsTarget(): HTMLElement | null {
+    return detailRef.current?.querySelector<HTMLElement>('[data-task-tags-read]') ?? null;
+  }
+
+  async function saveFromControl(
+    save: () => Promise<boolean>,
+    resolveTarget: () => HTMLElement | null
+  ) {
+    if (userSavePendingRef.current) return;
+    userSavePendingRef.current = true;
+    focusHandoff.request(resolveTarget);
+    try {
+      if (!(await save())) focusHandoff.cancel();
+    } finally {
+      userSavePendingRef.current = false;
+    }
+  }
+
+  function cancelFromControl(cancel: () => void, resolveTarget: () => HTMLElement | null) {
+    if (userSavePendingRef.current) return;
+    focusHandoff.request(resolveTarget);
+    cancel();
+  }
+
   const editorProps = {
     completed: completion.completed,
     activeField: edit.activeField,
@@ -101,12 +141,14 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
       }
     },
     onDraftChange: edit.setDraft,
-    onSave: () => void edit.save(),
-    onCancel: edit.cancel,
+    onSave: () =>
+      void saveFromControl(edit.save, () => resolveFieldTarget(edit.activeField ?? 'title')),
+    onCancel: () =>
+      cancelFromControl(edit.cancel, () => resolveFieldTarget(edit.activeField ?? 'title')),
   };
 
   return (
-    <div className="space-y-6 px-6 py-7">
+    <div ref={detailRef} className="space-y-6 px-6 py-7">
       {edit.activeField === 'title' ? (
         <div
           role="heading"
@@ -166,8 +208,8 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
           if (!edit.activeField && !edit.pending && !checklistEditing) descriptionEdit.activate();
         }}
         onChange={descriptionEdit.change}
-        onSave={() => void descriptionEdit.save()}
-        onCancel={descriptionEdit.cancel}
+        onSave={() => void saveFromControl(descriptionEdit.save, resolveDescriptionTarget)}
+        onCancel={() => cancelFromControl(descriptionEdit.cancel, resolveDescriptionTarget)}
       />
       <ChecklistSection
         taskId={task.id}
@@ -211,6 +253,8 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
                 descriptionEdit.pending ||
                 checklistEditing
               }
+              onSave={() => void saveFromControl(tagsEdit.save, resolveTagsTarget)}
+              onCancel={() => cancelFromControl(tagsEdit.cancel, resolveTagsTarget)}
             />
           </dd>
         </div>

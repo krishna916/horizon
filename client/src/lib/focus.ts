@@ -3,17 +3,22 @@ const MODAL_SELECTOR =
 const FOCUSABLE_SELECTOR =
   '[data-note-modal-initial-focus], button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
 
-function isExposed(target: HTMLElement): boolean {
+export interface FocusOptions {
+  readonly allowAriaDisabled?: boolean;
+}
+
+function isExposed(target: HTMLElement, options?: FocusOptions): boolean {
   if (!target.isConnected || target.hidden || target.inert || target.matches(':disabled'))
     return false;
-  if (target.getAttribute('aria-disabled') === 'true') return false;
+  if (target.getAttribute('aria-disabled') === 'true' && !options?.allowAriaDisabled) return false;
 
   for (let current: HTMLElement | null = target; current; current = current.parentElement) {
     if (
       current.hidden ||
       current.inert ||
       current.getAttribute('aria-hidden') === 'true' ||
-      current.getAttribute('aria-disabled') === 'true'
+      (current.getAttribute('aria-disabled') === 'true' &&
+        !(current === target && options?.allowAriaDisabled))
     ) {
       return false;
     }
@@ -47,12 +52,14 @@ function isExposed(target: HTMLElement): boolean {
 
 export function isValidFocusTarget(
   target: HTMLElement | null,
-  permittedScope?: HTMLElement | null
+  permittedScope?: HTMLElement | null,
+  options?: FocusOptions
 ): target is HTMLElement {
-  if (!target || !isExposed(target)) return false;
+  if (!target || !isExposed(target, options)) return false;
   if (!permittedScope) return true;
   return (
-    isExposed(permittedScope) && (target === permittedScope || permittedScope.contains(target))
+    isExposed(permittedScope, permittedScope === target ? options : undefined) &&
+    (target === permittedScope || permittedScope.contains(target))
   );
 }
 
@@ -64,8 +71,12 @@ export function findOpenModal(exclude?: HTMLElement | null): HTMLElement | null 
   return modals.find((modal) => modal.contains(activeElement)) ?? modals.at(-1) ?? null;
 }
 
-export function focusTargetSafely(target: HTMLElement | null, scope?: HTMLElement | null): boolean {
-  if (!isValidFocusTarget(target, scope)) return false;
+export function focusTargetSafely(
+  target: HTMLElement | null,
+  scope?: HTMLElement | null,
+  options?: FocusOptions
+): boolean {
+  if (!isValidFocusTarget(target, scope, options)) return false;
   try {
     target.focus({ preventScroll: true });
   } catch {

@@ -31,6 +31,7 @@ interface RichTextEditorProps {
   readonly value: RichTextDocument | null;
   readonly onChange: (next: RichTextDocument | null) => void;
   readonly disabled?: boolean;
+  readonly focusOnMount?: boolean;
   readonly ariaLabel: string;
   readonly id?: string;
   readonly externalReplacementKey?: number;
@@ -92,6 +93,7 @@ export function RichTextEditor({
   value,
   onChange,
   disabled = false,
+  focusOnMount = false,
   ariaLabel,
   id,
   externalReplacementKey,
@@ -115,6 +117,7 @@ export function RichTextEditor({
   const retryUnknownRemovalButton = useRef<HTMLButtonElement>(null);
   const onChangeRef = useRef(onChange);
   const lastEmittedDocument = useRef<string | null>(null);
+  const focusedOnMount = useRef(false);
   const replacementKey = useRef(externalReplacementKey);
   useEffect(() => {
     if (!unresolvedRemoval) return;
@@ -184,6 +187,12 @@ export function RichTextEditor({
     },
   });
   const focusEditor = useCallback(() => editor?.commands.focus(), [editor]);
+
+  useEffect(() => {
+    if (!focusOnMount || !editor || focusedOnMount.current) return;
+    focusedOnMount.current = true;
+    editor.commands.focus('end', { scrollIntoView: true });
+  }, [editor, focusOnMount]);
 
   useEffect(() => {
     onChangeRef.current = onChange;

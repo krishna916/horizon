@@ -1,0 +1,25 @@
+issue: 144
+title: '[Bug] Keyboard focus falls to the page body while editing a Task'
+snapshotAt: 2026-12-24
+criteria:
+  - id: BUG-144.1
+    text: 'Several checklist items can be typed in a row with Enter without leaving the Add checklist item field.'
+    level: e2e
+  - id: BUG-144.2
+    text: 'Completing, renaming, dating, removing and restoring a checklist item keeps focus at its expected control.'
+    level: e2e
+  - id: BUG-144.3
+    text: 'Reordering keeps focus on the moved item, and leaving reorder mode returns focus to Reorder checklist.'
+    level: e2e
+  - id: BUG-144.4
+    text: 'Saving or cancelling a Task title, priority, or due date returns focus to that field.'
+    level: e2e
+  - id: BUG-144.5
+    text: 'Opening the Task description focuses its editor, and saving or cancelling returns focus to its read control.'
+    level: e2e
+  - id: BUG-144.6
+    text: 'Opening Task tags focuses the combobox, chip removal keeps focus there, and saving or cancelling returns focus to Edit tags.'
+    level: e2e
+  - id: BUG-144.7
+    text: 'A slow or failed checklist save keeps focus on the activated control and never steals focus after the user moves on.'
+    level: any

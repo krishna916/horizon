@@ -1,0 +1,320 @@
+import { expect, test, type Page, type Route } from '@playwright/test';
+
+type ChecklistItem = {
+  id: number;
+  title: string;
+  dueDate: string | null;
+  completedAt: string | null;
+  position: number;
+};
+
+type TaskSummary = {
+  id: number;
+  key: string;
+  title: string;
+  priority: 'HIGH' | null;
+  dueDate: string | null;
+  inbox: boolean;
+  completedAt: string | null;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  tags: Array<{ id: number; name: string }>;
+};
+
+type Task = TaskSummary & {
+  description: null;
+  deletedAt: null;
+  checklist: ChecklistItem[];
+};
+
+type ApiControls = {
+  task: Task;
+  failNextCompletion: boolean;
+  holdNextCompletion: ((resume: () => void) => void) | null;
+  holdNextTaskUpdate: ((resume: () => void) => void) | null;
+  holdNextTagUpdate: ((resume: () => void) => void) | null;
+};
+
+function task(): Task {
+  return {
+    id: 1,
+    key: 'TASK-1',
+    title: 'Checklist focus task',
+    priority: 'HIGH',
+    dueDate: null,
+    inbox: false,
+    completedAt: null,
+    archivedAt: null,
+    createdAt: '2026-10-20T10:00:00Z',
+    updatedAt: '2026-10-20T10:00:00Z',
+    tags: [],
+    description: null,
+    deletedAt: null,
+    checklist: [
+      {
+        id: 11,
+        title: 'Focus checklist item',
+        dueDate: null,
+        completedAt: null,
+        position: 0,
+      },
+    ],
+  };
+}
+
+async function installTaskApi(page: Page): Promise<ApiControls> {
+  const controls: ApiControls = {
+    task: task(),
+    failNextCompletion: false,
+    holdNextCompletion: null,
+    holdNextTaskUpdate: null,
+    holdNextTagUpdate: null,
+  };
+
+  await page.route('**/api/v1/users/me', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 1, email: 'task-focus@example.com' }),
+    })
+  );
+  await page.route('**/api/v1/tasks**', async (route: Route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace('/api/v1', '');
+    const method = route.request().method();
+    const respond = (data: unknown, status = 200) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
+
+    if (path === '/tasks' && method === 'GET') {
+      const { description: _, deletedAt: __, checklist: ___, ...summary } = controls.task;
+      await respond({ items: [summary] });
+      return;
+    }
+    if (path === '/tasks/1' && method === 'GET') {
+      await respond(controls.task);
+      return;
+    }
+    if (path === '/tasks/1' && method === 'PATCH') {
+      if (controls.holdNextTaskUpdate) {
+        const hold = controls.holdNextTaskUpdate;
+        controls.holdNextTaskUpdate = null;
+        await new Promise<void>((resolve) => hold(resolve));
+      }
+      if (controls.holdNextTagUpdate) {
+        const hold = controls.holdNextTagUpdate;
+        controls.holdNextTagUpdate = null;
+        await new Promise<void>((resolve) => hold(resolve));
+      }
+      const body = route.request().postDataJSON() as {
+        title?: string;
+        priority?: 'HIGH' | null;
+        tags?: Array<{ id?: number; name?: string }>;
+      };
+      const tags = body.tags?.flatMap((tag) => {
+        if (tag.id === 21) return [{ id: 21, name: 'Focus tag' }];
+        if (tag.name) return [{ id: 22, name: tag.name }];
+        return [];
+      });
+      controls.task = {
+        ...controls.task,
+        ...(body.title === undefined ? {} : { title: body.title }),
+        ...(body.priority === undefined ? {} : { priority: body.priority }),
+        ...(tags === undefined ? {} : { tags }),
+        updatedAt: new Date().toISOString(),
+      };
+      await respond(controls.task);
+      return;
+    }
+
+    const completion = path.match(/^\/tasks\/1\/checklist-items\/11\/(complete|reopen)$/);
+    if (completion && method === 'POST') {
+      if (completion[1] === 'complete' && controls.holdNextCompletion) {
+        const hold = controls.holdNextCompletion;
+        controls.holdNextCompletion = null;
+        await new Promise<void>((resolve) => hold(resolve));
+      }
+      if (completion[1] === 'complete' && controls.failNextCompletion) {
+        controls.failNextCompletion = false;
+        await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+        return;
+      }
+
+      const item = controls.task.checklist[0];
+      if (!item) {
+        await respond({}, 404);
+        return;
+      }
+      const updatedItem = {
+        ...item,
+        completedAt: completion[1] === 'complete' ? new Date().toISOString() : null,
+      };
+      controls.task = {
+        ...controls.task,
+        checklist: [updatedItem],
+        updatedAt: new Date().toISOString(),
+      };
+      await respond(updatedItem);
+      return;
+    }
+
+    await route.fallback();
+  });
+
+  return controls;
+}
+
+async function openTask(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/tasks?task=1');
+  await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+}
+
+test('keeps focus during a slow checklist save', { tag: ['@BUG-144.7'] }, async ({ page }) => {
+  const controls = await installTaskApi(page);
+  await openTask(page);
+
+  let release: (() => void) | undefined;
+  let markStarted: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  controls.holdNextCompletion = (resume) => {
+    release = resume;
+    markStarted?.();
+  };
+
+  const complete = page.getByRole('checkbox', {
+    name: 'Complete checklist item Focus checklist item',
+    exact: true,
+  });
+  const reopen = page.getByRole('checkbox', {
+    name: 'Reopen checklist item Focus checklist item',
+    exact: true,
+  });
+  await complete.press('Space');
+  await started;
+  try {
+    await expect(complete).toHaveAttribute('aria-disabled', 'true');
+    await expect(complete).toHaveJSProperty('disabled', false);
+    await expect(complete).toBeFocused();
+  } finally {
+    release?.();
+  }
+
+  await expect(reopen).toBeChecked();
+  await expect(reopen).toBeFocused();
+});
+
+test('keeps focus after a failed save', { tag: ['@BUG-144.7'] }, async ({ page }) => {
+  const controls = await installTaskApi(page);
+  await openTask(page);
+  controls.failNextCompletion = true;
+
+  const complete = page.getByRole('checkbox', {
+    name: 'Complete checklist item Focus checklist item',
+    exact: true,
+  });
+  await complete.press('Space');
+
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(complete).not.toBeChecked();
+  await expect(complete).toBeFocused();
+});
+
+test(
+  'does not steal focus after the user moves on from a held title save',
+  { tag: ['@BUG-144.7'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    await openTask(page);
+
+    let release: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    controls.holdNextTaskUpdate = (resume) => {
+      release = resume;
+      markStarted?.();
+    };
+
+    const titleRead = page.getByRole('button', {
+      name: 'Task title: Checklist focus task',
+      exact: true,
+    });
+    await titleRead.press('Enter');
+    const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+    await expect(titleInput).toBeFocused();
+    await titleInput.fill('Renamed focus task');
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    await save.press('Enter');
+    await started;
+    const priority = page.getByRole('button', { name: 'Priority: High', exact: true });
+    try {
+      const saving = page.getByRole('button', { name: 'Saving…', exact: true });
+      await saving.press('Tab');
+      const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+      await expect(cancel).toBeFocused();
+      await priority.focus();
+      await expect(priority).toBeFocused();
+    } finally {
+      release?.();
+    }
+
+    await expect(
+      page.getByRole('button', { name: 'Task title: Renamed focus task' })
+    ).toBeVisible();
+    await expect(priority).toBeFocused();
+  }
+);
+
+test(
+  'does not steal focus during a slow Task tag save',
+  { tag: ['@BUG-144.7'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    controls.task = { ...controls.task, tags: [{ id: 21, name: 'Focus tag' }] };
+    await openTask(page);
+
+    let release: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    controls.holdNextTagUpdate = (resume) => {
+      release = resume;
+      markStarted?.();
+    };
+
+    const edit = page.getByRole('button', { name: 'Edit tags', exact: true });
+    const tagInput = page.getByRole('combobox', { name: 'Add tags', exact: true });
+    const remove = page.getByRole('button', { name: 'Remove tag Focus tag', exact: true });
+    await edit.press('Enter');
+    await expect(tagInput).toBeFocused();
+    await remove.focus();
+    await remove.press('Enter');
+    await expect(tagInput).toBeFocused();
+    const save = page.getByRole('button', { name: 'Save tags', exact: true });
+    await tagInput.press('Tab');
+    await expect(save).toBeFocused();
+    await save.press('Enter');
+    await started;
+    try {
+      const saving = page.getByRole('button', { name: 'Saving…', exact: true });
+      const cancel = page.getByRole('button', { name: 'Cancel tags', exact: true });
+      await expect(saving).toHaveAttribute('aria-disabled', 'true');
+      await expect(saving).toHaveJSProperty('disabled', false);
+      await expect(cancel).toHaveAttribute('aria-disabled', 'true');
+      await expect(cancel).toHaveJSProperty('disabled', false);
+      await expect(tagInput).toHaveJSProperty('disabled', true);
+      const priority = page.getByRole('button', { name: 'Priority: High', exact: true });
+      await priority.focus();
+      release?.();
+      await expect(edit).toBeVisible();
+      await expect(priority).toBeFocused();
+    } finally {
+      release?.();
+    }
+  }
+);

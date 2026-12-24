@@ -103,6 +103,7 @@ export function TaskFieldEditor({
       <button
         type="button"
         aria-label={`${field === 'title' ? 'Task title' : label}: ${content}`}
+        data-task-field-read={field}
         onDoubleClick={() => onActivate(field)}
         onKeyDown={(event) => handleReadKeyDown(event, () => onActivate(field))}
         className={
@@ -171,17 +172,21 @@ export function TaskFieldEditor({
       <div className="flex items-center gap-2">
         <button
           type="button"
-          onClick={onSave}
-          disabled={pending}
-          className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          aria-disabled={pending || undefined}
+          onClick={() => {
+            if (!pending) onSave();
+          }}
+          className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         >
           {pending ? 'Saving…' : 'Save'}
         </button>
         <button
           type="button"
-          onClick={onCancel}
-          disabled={pending}
-          className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          aria-disabled={pending || undefined}
+          onClick={() => {
+            if (!pending) onCancel();
+          }}
+          className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         >
           Cancel
         </button>

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { TaskOverlay } from './TaskOverlay';
 
@@ -70,6 +71,46 @@ describe('TaskOverlay', () => {
     );
     await waitFor(() => expect(opener).toHaveFocus());
     opener.remove();
+    workspace.remove();
+  });
+
+  it('keeps the overlay open when Escape is handled by a marked inline editor', async () => {
+    const onClose = vi.fn();
+    const onEscape = vi.fn();
+    const workspace = document.createElement('div');
+    document.body.append(workspace);
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <TaskOverlay
+          open={open}
+          onClose={() => {
+            onClose();
+            setOpen(false);
+          }}
+          workspaceHost={workspace}
+        >
+          <input
+            aria-label="Checklist item title"
+            data-handles-escape
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') onEscape();
+            }}
+          />
+        </TaskOverlay>
+      );
+    }
+    render(<Harness />);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Task details' });
+    const titleInput = screen.getByRole('textbox', { name: 'Checklist item title' });
+    titleInput.focus();
+    fireEvent.keyDown(titleInput, { key: 'Escape' });
+
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog).toBeInTheDocument();
+    expect(titleInput).toHaveFocus();
     workspace.remove();
   });
 

@@ -1,7 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TaskOverlay } from '@/task/TaskOverlay';
 import { tagApi } from './api';
 import type { Tag } from './types';
 import { TagSelector } from './TagSelector';
@@ -87,5 +89,81 @@ describe('TagSelector', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(screen.queryByRole('option', { name: 'Planning' })).not.toBeInTheDocument();
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('does not take focus by default and focuses the combobox when requested', async () => {
+    const defaultView = renderSelector();
+    const defaultInput = screen.getByRole('combobox', { name: 'Add tags' });
+    expect(defaultInput).not.toHaveFocus();
+    defaultView.unmount();
+
+    renderSelector({ focusOnMount: true });
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Add tags' })).toHaveFocus());
+  });
+
+  it('focuses the combobox after removing a chip', () => {
+    renderSelector({ value: [{ id: 12 }], knownTags: [{ id: 12, name: 'Planning' }] });
+    const input = screen.getByRole('combobox', { name: 'Add tags' });
+    const remove = screen.getByRole('button', { name: 'Remove tag Planning' });
+    remove.focus();
+
+    fireEvent.click(remove);
+
+    expect(input).toHaveFocus();
+  });
+
+  it('handles Escape for suggestions before the Task overlay, then lets the next Escape close it', async () => {
+    vi.mocked(tagApi.suggest).mockResolvedValue(response([{ id: 12, name: 'Planning' }]) as never);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const workspace = document.createElement('div');
+    document.body.append(workspace);
+    const onClose = vi.fn();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <QueryClientProvider client={queryClient}>
+          <TaskOverlay
+            open={open}
+            onClose={() => {
+              onClose();
+              setOpen(false);
+            }}
+            workspaceHost={workspace}
+          >
+            <TagSelector value={[]} onChange={vi.fn()} userId={7} />
+          </TaskOverlay>
+        </QueryClientProvider>
+      );
+    }
+    const view = render(<Harness />);
+
+    try {
+      const dialog = await screen.findByRole('dialog', { name: 'Task details' });
+      const input = screen.getByRole('combobox', { name: 'Add tags' });
+      input.focus();
+      fireEvent.change(input, { target: { value: 'plan' } });
+      expect(await screen.findByRole('option', { name: 'Planning' })).toBeInTheDocument();
+      expect(input).toHaveAttribute('data-handles-escape');
+
+      fireEvent.keyDown(input, { key: 'Escape' });
+
+      expect(screen.queryByRole('option', { name: 'Planning' })).not.toBeInTheDocument();
+      expect(input).not.toHaveAttribute('data-handles-escape');
+      expect(dialog).toBeInTheDocument();
+      expect(input).toHaveFocus();
+      expect(onClose).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(input, { key: 'Escape' });
+
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog', { name: 'Task details' })).toBeNull()
+      );
+    } finally {
+      view.unmount();
+      workspace.remove();
+    }
   });
 });

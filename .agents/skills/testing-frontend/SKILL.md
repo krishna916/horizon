@@ -88,6 +88,27 @@ For real Playwright UI tests, apply the shared layout and focus checks from `cli
 
 The catalogue workflow is in the [e2e-coverage skill](../e2e-coverage/SKILL.md); its [G9 test-design review](../e2e-coverage/SKILL.md#g9-test-design-review) and [G8 task verification](../e2e-coverage/SKILL.md#g8-task-scoped-verification) procedures are documented there.
 
+### Focus after an action
+
+Every UI action has a decided focus target. Build and test it with these rules:
+
+1. **Still there:** focus stays on the activated control, including while its save runs and after it fails.
+2. **Editor opened or closed:** opening moves focus into the editor; Save or Cancel returns it to the control that opens the editor.
+3. **Item removed or moved to another section:** focus goes to the next item, else the previous item, else the section's main control. An explicit reorder follows the moved item.
+4. **Undo:** focus goes to the restored item when it is visible.
+5. **Page changed:** focus goes to the new page's main heading, or its first safe control when it has no heading.
+6. **Layer closed:** focus goes back inside the layer underneath. A guard keeps focus on every backdrop click.
+7. **Never** hand focus to a destructive or state-changing control (Archive, Remove, Delete).
+8. **Never steal focus:** if the user has already moved focus elsewhere, leave it there.
+
+How to implement them:
+
+- Name the target from the user's own action handler with `useFocusHandoff` (`client/src/lib/useFocusHandoff.ts`): `request(() => target)` before the change, and `cancel()` when the action fails. Don't add a global listener or refocus from effects that watch data.
+- While a save runs, use `aria-disabled` on buttons and checkboxes and `readOnly` on a text input that saves on Enter, ignore activation in the handler, and block a second save with a synchronous ref. Native `disabled` drops focus; keep it for controls blocked for another reason.
+- An inline editor that handles Escape itself needs `data-handles-escape` while it does so. Otherwise the Task overlay reacts to the same key press first.
+
+Two Playwright facts: `toBeDisabled()` also matches `aria-disabled="true"`, so check the native property with `toHaveJSProperty('disabled', false)`. Chromium date inputs have several internal tab stops, so reach the next control with a bounded reachability scan.
+
 ---
 
 ## Common Mistakes & Red Flags

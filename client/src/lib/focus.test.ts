@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { findOpenModal, focusFirstInScope, isValidFocusTarget } from './focus';
+import { findOpenModal, focusFirstInScope, focusTargetSafely, isValidFocusTarget } from './focus';
 
 describe('focus helpers', () => {
   it('accepts only connected, visible targets inside the permitted scope', () => {
@@ -45,6 +45,24 @@ describe('focus helpers', () => {
     ariaHiddenParent.remove();
     transparentParent.remove();
     expect(isValidFocusTarget(valid, scope)).toBe(false);
+  });
+
+  it('allows an aria-disabled target only when explicitly requested', () => {
+    const scope = document.createElement('section');
+    const target = document.createElement('button');
+    target.setAttribute('aria-disabled', 'true');
+    scope.append(target);
+    document.body.append(scope);
+
+    expect(isValidFocusTarget(target)).toBe(false);
+    expect(isValidFocusTarget(target, scope, { allowAriaDisabled: true })).toBe(true);
+    expect(focusTargetSafely(target, scope, { allowAriaDisabled: true })).toBe(true);
+    expect(target).toHaveFocus();
+
+    scope.setAttribute('aria-disabled', 'true');
+    expect(isValidFocusTarget(target, scope, { allowAriaDisabled: true })).toBe(false);
+
+    scope.remove();
   });
 
   it('finds the modal containing focus and excludes a closing modal', () => {

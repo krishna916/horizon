@@ -37,6 +37,23 @@ async function pastePlainText(editor: Locator, value: string): Promise<void> {
   }, value);
 }
 
+async function tabUntilFocused(
+  page: Page,
+  target: Locator,
+  step: string,
+  maxTabs = 32
+): Promise<void> {
+  let reached = false;
+  for (let tabStop = 0; tabStop < maxTabs && !reached; tabStop += 1) {
+    // g4-exempt: reachability scan
+    await page.keyboard.press('Tab');
+    reached = await target.evaluate((element) => element === document.activeElement);
+    await expectUiInvariants(page, { step: `${step} after Tab ${tabStop + 1}` });
+  }
+  expect(reached).toBe(true);
+  await expect(target).toBeFocused();
+}
+
 async function openPanel(page: Page, task: CreatedTask): Promise<void> {
   await page.goto(`/tasks?task=${task.id}`);
   await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
@@ -54,14 +71,16 @@ async function expectRichViewer(page: Page): Promise<Locator> {
 }
 
 async function editDescriptionWithMarkdown(page: Page, markdown: string): Promise<void> {
-  await page.getByRole('button', { name: 'Edit task description', exact: true }).click();
-  const editor = page.getByLabel('Task description editor', { exact: true });
-  await expect(editor).toBeVisible();
-  // known defect #144: opening the description editor can leave focus on body.
-  await expectUiInvariants(page, {
-    step: 'after opening the Task description editor',
-    allowBodyFocus: true,
+  const editDescription = page.getByRole('button', {
+    name: 'Edit task description',
+    exact: true,
   });
+  const editor = page.getByLabel('Task description editor', { exact: true });
+  await pressAndExpectFocus(page, 'Enter', editor, {
+    target: editDescription,
+    step: 'after opening the Task description editor',
+  });
+  await expectUiInvariants(page, { step: 'after opening the Task description editor' });
   await pressAndExpectFocus(page, 'Control+a', editor, {
     target: editor,
     step: 'after Control+A in the Task description editor',
@@ -69,15 +88,16 @@ async function editDescriptionWithMarkdown(page: Page, markdown: string): Promis
   await expectUiInvariants(page, { step: 'after selecting Task description text' });
   await pastePlainText(editor, markdown);
   await expectUiInvariants(page, { step: 'after replacing Task description text' });
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await tabUntilFocused(page, save, 'after reaching Task description Save');
+  await pressAndExpectFocus(page, 'Enter', editDescription, {
+    target: save,
+    step: 'after saving the Task description',
+  });
   await expect(
     page.getByRole('button', { name: 'Edit task description', exact: true })
   ).toBeVisible();
-  // known defect #144: saving closes the editor and can leave focus on body.
-  await expectUiInvariants(page, {
-    step: 'after saving the Task description',
-    allowBodyFocus: true,
-  });
+  await expectUiInvariants(page, { step: 'after saving the Task description' });
 }
 
 const validDescription = {
@@ -259,8 +279,7 @@ async function expectAllFormats(page: Page): Promise<void> {
   await expect(content.locator('a[href^="javascript:"]')).toHaveCount(0);
 }
 
-// Known defect #144: opening the description editor can leave focus on body.
-test.fail('focuses the Task description editor after opening it', async ({ api, page }) => {
+test('focuses the Task description editor after opening it', async ({ api, page }) => {
   const title = uniqueTitle('Description editor focus');
   const task = await api.createTask({
     title,
@@ -272,10 +291,16 @@ test.fail('focuses the Task description editor after opening it', async ({ api, 
   await page.goto(`/tasks?task=${task.id}`);
   await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Edit task description', exact: true }).click();
+  const editDescription = page.getByRole('button', {
+    name: 'Edit task description',
+    exact: true,
+  });
   const editor = page.getByLabel('Task description editor', { exact: true });
-  await expect(editor).toBeVisible();
-  expect(await editor.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+  await pressAndExpectFocus(page, 'Enter', editor, {
+    target: editDescription,
+    step: 'after opening the Task description editor',
+  });
+  await expectUiInvariants(page, { step: 'after opening the Task description editor' });
 });
 
 test(
@@ -413,13 +438,16 @@ test(
       allowBodyFocus: true,
     });
 
-    await page.getByRole('button', { name: 'Edit task description', exact: true }).click();
-    // known defect #144: opening the description editor can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after opening the rich Task description editor',
-      allowBodyFocus: true,
+    const editDescription = page.getByRole('button', {
+      name: 'Edit task description',
+      exact: true,
     });
     const editor = page.getByLabel('Task description editor', { exact: true });
+    await pressAndExpectFocus(page, 'Enter', editor, {
+      target: editDescription,
+      step: 'after opening the rich Task description editor',
+    });
+    await expectUiInvariants(page, { step: 'after opening the rich Task description editor' });
     const finalParagraph = editor.locator('p').filter({ hasText: 'Final paragraph' });
     await finalParagraph.click();
     await expectUiInvariants(page, { step: 'after focusing the final Task description paragraph' });
@@ -429,15 +457,16 @@ test(
     await expectUiInvariants(page, { step: 'after moving to the end of the Task description' });
     await page.keyboard.type(' saved');
     await expectUiInvariants(page, { step: 'after typing at the end of the Task description' });
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    await tabUntilFocused(page, save, 'after reaching rich Task description Save');
+    await pressAndExpectFocus(page, 'Enter', editDescription, {
+      target: save,
+      step: 'after saving all Task description formats',
+    });
     await expect(
       page.getByRole('button', { name: 'Edit task description', exact: true })
     ).toBeVisible();
-    // known defect #144: saving closes the editor and can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after saving all Task description formats',
-      allowBodyFocus: true,
-    });
+    await expectUiInvariants(page, { step: 'after saving all Task description formats' });
 
     const stored = await requireTask(api, task.id);
     const types = collectRichTextTypes(stored.description);

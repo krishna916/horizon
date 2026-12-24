@@ -72,9 +72,23 @@ describe('TaskTagSelector', () => {
       onChange,
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remove tag Planning' }));
+    const input = screen.getByRole('combobox', { name: 'Add tags' });
+    const remove = screen.getByRole('button', { name: 'Remove tag Planning' });
+    remove.focus();
+    fireEvent.click(remove);
 
     expect(onChange).toHaveBeenCalledWith([]);
+    expect(input).toHaveFocus();
+  });
+
+  it('keeps focusOnMount off by default and forwards an explicit request', async () => {
+    const defaultView = renderSelector();
+    const defaultInput = screen.getByRole('combobox', { name: 'Add tags' });
+    expect(defaultInput).not.toHaveFocus();
+    defaultView.unmount();
+
+    renderSelector({ focusOnMount: true });
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Add tags' })).toHaveFocus());
   });
 
   it('sorts resolved and draft chips case-insensitively with stable display-name tie breaks', async () => {

@@ -86,6 +86,9 @@ export function TaskOverlay({
             if (!modal) event.preventDefault();
           }}
           onEscapeKeyDown={(event) => {
+            if (event.target instanceof Element && event.target.closest('[data-handles-escape]')) {
+              event.preventDefault();
+            }
             if (!modal) {
               event.preventDefault();
               // This layer is highest during the guard handoff, so send Escape back to the guard.
@@ -124,10 +127,10 @@ export function TaskOverlay({
             const canRestoreToOpener = opener?.isConnected && opener !== document.body;
             (canRestoreToOpener ? opener : fallback)?.focus();
           }}
-          className="absolute inset-y-0 right-0 z-50 flex h-full max-h-full w-[min(640px,100%)] max-w-full flex-col overflow-y-auto border-l border-border bg-background shadow-2xl outline-none"
+          className="absolute inset-y-0 right-0 z-50 flex h-full max-h-full w-[min(640px,100%)] max-w-full flex-col overflow-y-auto scroll-py-3 border-l border-border bg-background shadow-2xl outline-none"
         >
           <Dialog.Title className="sr-only">{ariaLabel}</Dialog.Title>
-          <div ref={onDetailSlotChange} className="min-h-0 flex-1 overflow-y-auto">
+          <div ref={onDetailSlotChange} className="min-h-0 flex-1 overflow-y-auto scroll-py-3">
             {children}
           </div>
         </Dialog.Content>
