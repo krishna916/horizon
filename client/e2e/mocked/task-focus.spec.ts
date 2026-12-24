@@ -32,6 +32,7 @@ type ApiControls = {
   task: Task;
   failNextCompletion: boolean;
   holdNextCompletion: ((resume: () => void) => void) | null;
+  holdNextTaskUpdate: ((resume: () => void) => void) | null;
   holdNextTagUpdate: ((resume: () => void) => void) | null;
 };
 
@@ -67,6 +68,7 @@ async function installTaskApi(page: Page): Promise<ApiControls> {
     task: task(),
     failNextCompletion: false,
     holdNextCompletion: null,
+    holdNextTaskUpdate: null,
     holdNextTagUpdate: null,
   };
 
@@ -94,20 +96,33 @@ async function installTaskApi(page: Page): Promise<ApiControls> {
       return;
     }
     if (path === '/tasks/1' && method === 'PATCH') {
+      if (controls.holdNextTaskUpdate) {
+        const hold = controls.holdNextTaskUpdate;
+        controls.holdNextTaskUpdate = null;
+        await new Promise<void>((resolve) => hold(resolve));
+      }
       if (controls.holdNextTagUpdate) {
         const hold = controls.holdNextTagUpdate;
         controls.holdNextTagUpdate = null;
         await new Promise<void>((resolve) => hold(resolve));
       }
       const body = route.request().postDataJSON() as {
+        title?: string;
+        priority?: 'HIGH' | null;
         tags?: Array<{ id?: number; name?: string }>;
       };
-      const tags = (body.tags ?? []).flatMap((tag) => {
+      const tags = body.tags?.flatMap((tag) => {
         if (tag.id === 21) return [{ id: 21, name: 'Focus tag' }];
         if (tag.name) return [{ id: 22, name: tag.name }];
         return [];
       });
-      controls.task = { ...controls.task, tags, updatedAt: new Date().toISOString() };
+      controls.task = {
+        ...controls.task,
+        ...(body.title === undefined ? {} : { title: body.title }),
+        ...(body.priority === undefined ? {} : { priority: body.priority }),
+        ...(tags === undefined ? {} : { tags }),
+        updatedAt: new Date().toISOString(),
+      };
       await respond(controls.task);
       return;
     }
@@ -207,44 +222,52 @@ test('keeps focus after a failed save', { tag: ['@BUG-144.7'] }, async ({ page }
   await expect(complete).toBeFocused();
 });
 
-test('does not steal focus after the user moves on', { tag: ['@BUG-144.7'] }, async ({ page }) => {
-  const controls = await installTaskApi(page);
-  await openTask(page);
+test(
+  'does not steal focus after the user moves on from a held title save',
+  { tag: ['@BUG-144.7'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    await openTask(page);
 
-  let release: (() => void) | undefined;
-  let markStarted: (() => void) | undefined;
-  const started = new Promise<void>((resolve) => {
-    markStarted = resolve;
-  });
-  controls.holdNextCompletion = (resume) => {
-    release = resume;
-    markStarted?.();
-  };
+    let release: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    controls.holdNextTaskUpdate = (resume) => {
+      release = resume;
+      markStarted?.();
+    };
 
-  const complete = page.getByRole('checkbox', {
-    name: 'Complete checklist item Focus checklist item',
-    exact: true,
-  });
-  const edit = page.getByRole('button', {
-    name: 'Edit checklist item Focus checklist item',
-    exact: true,
-  });
-  const reopen = page.getByRole('checkbox', {
-    name: 'Reopen checklist item Focus checklist item',
-    exact: true,
-  });
-  await complete.press('Space');
-  await started;
-  try {
-    await complete.press('Tab');
-    await expect(edit).toBeFocused();
-  } finally {
-    release?.();
+    const titleRead = page.getByRole('button', {
+      name: 'Task title: Checklist focus task',
+      exact: true,
+    });
+    await titleRead.press('Enter');
+    const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+    await expect(titleInput).toBeFocused();
+    await titleInput.fill('Renamed focus task');
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    await save.press('Enter');
+    await started;
+    const priority = page.getByRole('button', { name: 'Priority: High', exact: true });
+    try {
+      const saving = page.getByRole('button', { name: 'Saving…', exact: true });
+      await saving.press('Tab');
+      const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+      await expect(cancel).toBeFocused();
+      await priority.focus();
+      await expect(priority).toBeFocused();
+    } finally {
+      release?.();
+    }
+
+    await expect(
+      page.getByRole('button', { name: 'Task title: Renamed focus task' })
+    ).toBeVisible();
+    await expect(priority).toBeFocused();
   }
-
-  await expect(reopen).toBeChecked();
-  await expect(edit).toBeFocused();
-});
+);
 
 test(
   'does not steal focus during a slow Task tag save',

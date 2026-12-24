@@ -37,6 +37,7 @@ export function ChecklistReorder({
   onDraftStateChange,
 }: ChecklistReorderProps) {
   const baselineIds = useMemo(() => items.map((item) => item.id), [items]);
+  const initialFirstIdRef = useRef<number | undefined>(baselineIds[0]);
   const [orderedIds, setOrderedIds] = useState(baselineIds);
   const [pending, setPending] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
@@ -61,10 +62,10 @@ export function ChecklistReorder({
   }, []);
 
   useLayoutEffect(() => {
-    const firstId = baselineIds[0];
+    const firstId = initialFirstIdRef.current;
     if (firstId === undefined) return;
     requestFocus(() => resolveMoveButton(firstId, 'down'));
-  }, [baselineIds, requestFocus, resolveMoveButton]);
+  }, [requestFocus, resolveMoveButton]);
 
   const cancel = useCallback(
     (returnFocus = false) => {
@@ -155,13 +156,12 @@ export function ChecklistReorder({
     if (nextIds === orderedIds) return;
 
     const nextIndex = nextIds.indexOf(itemId);
-    const focusDirection =
-      (direction === 'up' && nextIndex === 0) ||
-      (direction === 'down' && nextIndex === nextIds.length - 1)
-        ? direction === 'up'
-          ? 'down'
-          : 'up'
-        : direction;
+    let focusDirection: 'up' | 'down' = direction;
+    if (direction === 'up' && nextIndex === 0) {
+      focusDirection = 'down';
+    } else if (direction === 'down' && nextIndex === nextIds.length - 1) {
+      focusDirection = 'up';
+    }
     requestFocus(() => resolveMoveButton(itemId, focusDirection));
     announceMove(itemId, nextIds);
   }

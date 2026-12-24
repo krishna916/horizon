@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChecklistItem } from './types';
 
 interface ChecklistUndoProps {
   readonly removedItem: ChecklistItem | null;
   readonly pending: boolean;
-  readonly onUndo: () => Promise<void>;
+  readonly onUndo: () => Promise<boolean>;
   readonly onDismiss: () => void;
   readonly onExpire: (focusAddField: boolean) => void;
 }
@@ -28,6 +28,15 @@ export function ChecklistUndo({
   const onUndoRef = useRef(onUndo);
   const removedItemId = removedItem?.id;
 
+  const armExpiry = useCallback((delay: number) => {
+    timeoutRef.current = window.setTimeout(() => {
+      timeoutRef.current = null;
+      if (phaseRef.current === 'idle') {
+        onExpireRef.current(document.activeElement === undoButtonRef.current);
+      }
+    }, delay);
+  }, []);
+
   useEffect(() => {
     onDismissRef.current = onDismiss;
     onExpireRef.current = onExpire;
@@ -36,18 +45,13 @@ export function ChecklistUndo({
 
   useEffect(() => {
     if (removedItemId === undefined) return;
-    timeoutRef.current = window.setTimeout(() => {
-      timeoutRef.current = null;
-      if (phaseRef.current === 'idle') {
-        onExpireRef.current(document.activeElement === undoButtonRef.current);
-      }
-    }, 8_000);
+    armExpiry(8_000);
     return () => {
       if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
       attemptRef.current += 1;
     };
-  }, [removedItemId]);
+  }, [armExpiry, removedItemId]);
 
   async function undo() {
     if (
@@ -58,14 +62,19 @@ export function ChecklistUndo({
     ) {
       return;
     }
+    const previousPhase = phaseRef.current;
     phaseRef.current = 'restoring';
     setPhase('restoring');
-    if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
-    timeoutRef.current = null;
     const attempt = ++attemptRef.current;
     try {
-      await onUndoRef.current();
+      const restored = await onUndoRef.current();
       if (attempt !== attemptRef.current) return;
+      if (!restored) {
+        phaseRef.current = previousPhase;
+        setPhase(previousPhase);
+        if (timeoutRef.current === null && previousPhase === 'idle') armExpiry(0);
+        return;
+      }
       phaseRef.current = 'resolved';
       setPhase('resolved');
       onDismissRef.current();
@@ -84,6 +93,7 @@ export function ChecklistUndo({
       <button
         type="button"
         ref={undoButtonRef}
+        data-checklist-undo
         aria-label={`Undo removing ${removedItem.title}`}
         aria-disabled={pending || phase === 'restoring' || phase === 'resolved' || undefined}
         onClick={() => void undo()}

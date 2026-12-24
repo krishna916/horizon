@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ChecklistItem } from './types';
 import { ChecklistReorder } from './ChecklistReorder';
@@ -29,6 +30,57 @@ describe('ChecklistReorder', () => {
     renderReorder();
 
     expect(screen.getByRole('button', { name: 'Move Call florist down' })).toHaveFocus();
+  });
+
+  it('focuses the first Move down control when mounted in StrictMode', () => {
+    render(
+      <StrictMode>
+        <ChecklistReorder
+          items={items}
+          onSave={vi.fn().mockResolvedValue(true)}
+          onCancel={vi.fn()}
+          onRequestReturnFocus={vi.fn()}
+          onSessionChange={vi.fn()}
+          onDraftStateChange={vi.fn()}
+        />
+      </StrictMode>
+    );
+
+    expect(screen.getByRole('button', { name: 'Move Call florist down' })).toHaveFocus();
+  });
+
+  it('does not repeat entry focus when item data changes while Save is focused', async () => {
+    const onSave = vi.fn().mockResolvedValue(false);
+    const view = renderReorder(onSave);
+    fireEvent.click(screen.getByRole('button', { name: 'Move Book a table up' }));
+    const save = screen.getByRole('button', { name: 'Save checklist order' });
+    save.focus();
+    fireEvent.click(save);
+    await screen.findByRole('alert');
+    expect(save).toHaveFocus();
+
+    view.rerender(
+      <ChecklistReorder
+        items={[
+          items[1]!,
+          {
+            id: 6,
+            title: 'Buy flowers',
+            dueDate: null,
+            completedAt: null,
+            position: 1,
+          },
+          { ...items[0]!, title: 'Call florist soon' },
+        ]}
+        onSave={onSave}
+        onCancel={vi.fn()}
+        onRequestReturnFocus={vi.fn()}
+        onSessionChange={vi.fn()}
+        onDraftStateChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Save checklist order' })).toHaveFocus();
   });
 
   it('changes only the local draft during desktop drag and saves one exact order', async () => {

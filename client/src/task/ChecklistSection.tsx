@@ -44,6 +44,7 @@ export function ChecklistSection({
   const addInputRef = useRef<HTMLInputElement>(null);
   const actionPendingRef = useRef(false);
   const retryRef = useRef<(() => Promise<unknown>) | null>(null);
+  const retryingTitleIdRef = useRef<number | null>(null);
   const reorderActionRef = useRef(checklist.reorderItems);
   const focusHandoff = useFocusHandoff();
   const requestFocus = focusHandoff.request;
@@ -136,8 +137,43 @@ export function ChecklistSection({
     );
   }
 
-  async function run(action: () => Promise<unknown>) {
-    if (mutationIsPending()) return;
+  function resolveTitleInput(itemId: number): HTMLInputElement | null {
+    return (
+      sectionRef.current?.querySelector<HTMLInputElement>(
+        `[data-checklist-item="${itemId}"] input[aria-label="Checklist item title"]`
+      ) ?? null
+    );
+  }
+
+  function resolveChecklistFallback(): HTMLElement | null {
+    const titleInput = sectionRef.current?.querySelector<HTMLInputElement>(
+      'input[aria-label="Checklist item title"]'
+    );
+    return (
+      titleInput ??
+      sectionRef.current?.querySelector<HTMLElement>('#task-checklist-heading') ??
+      null
+    );
+  }
+
+  function resolveAvailableEditButton(itemId: number): HTMLElement | null {
+    const editButton = resolveEditButton(itemId);
+    if (editButton && !editButton.matches(':disabled')) return editButton;
+    return resolveChecklistFallback();
+  }
+
+  function resolveAddOrFallback(): HTMLElement | null {
+    const addInput = addInputRef.current;
+    if (addInput && !addInput.disabled) return addInput;
+    return resolveChecklistFallback();
+  }
+
+  function resolveUndoButton(): HTMLElement | null {
+    return sectionRef.current?.querySelector<HTMLElement>('[data-checklist-undo]') ?? null;
+  }
+
+  async function run(action: () => Promise<unknown>): Promise<boolean> {
+    if (mutationIsPending()) return false;
     actionPendingRef.current = true;
     setActionPending(true);
     retryRef.current = action;
@@ -145,9 +181,11 @@ export function ChecklistSection({
     try {
       await action();
       retryRef.current = null;
+      return true;
     } catch {
       setActionError(true);
       focusHandoff.cancel();
+      return false;
     } finally {
       actionPendingRef.current = false;
       setActionPending(false);
@@ -165,11 +203,17 @@ export function ChecklistSection({
   }
 
   function saveTitle() {
-    if (!titleEdit || !titleEdit.draft.trim() || blocked || mutationIsPending()) return;
+    if (!titleEdit?.draft.trim() || blocked || mutationIsPending()) return;
     const { itemId, draft } = titleEdit;
     focusHandoff.request(() => resolveEditButton(itemId));
     void run(async () => {
       await checklist.patchItem(itemId, { title: draft.trim() });
+      if (
+        retryingTitleIdRef.current === itemId &&
+        document.activeElement === resolveTitleInput(itemId)
+      ) {
+        focusHandoff.request(() => resolveAvailableEditButton(itemId));
+      }
       setTitleEdit(null);
     });
   }
@@ -225,10 +269,12 @@ export function ChecklistSection({
     if (blocked || isTitleEditing || mutationIsPending()) return;
     const itemIndex = orderedItems.findIndex((candidate) => candidate.id === item.id);
     const nextItemId = orderedItems[itemIndex + 1]?.id ?? orderedItems[itemIndex - 1]?.id;
-    focusHandoff.request(() =>
-      nextItemId === undefined ? addInputRef.current : resolveEditButton(nextItemId)
-    );
+    const resolveNeighbor = () =>
+      nextItemId === undefined ? addInputRef.current : resolveEditButton(nextItemId);
+    focusHandoff.request(resolveNeighbor);
+    let removeStarted = false;
     void run(async () => {
+      removeStarted = true;
       setHiddenItemIds((current) => new Set(current).add(item.id));
       setRemovedItem(null);
       try {
@@ -242,13 +288,17 @@ export function ChecklistSection({
         });
         throw error;
       }
+    }).then((saved) => {
+      if (!saved && removeStarted && document.activeElement === resolveNeighbor()) {
+        focusHandoff.request(() => resolveEditButton(item.id));
+      }
     });
   }
 
-  async function undoRemovedItem() {
-    if (!removedItem || blocked || mutationIsPending()) return;
+  async function undoRemovedItem(): Promise<boolean> {
+    if (!removedItem || mutationIsPending()) return false;
     const itemId = removedItem.id;
-    focusHandoff.request(() => resolveEditButton(itemId));
+    focusHandoff.request(() => resolveUndoButton());
     actionPendingRef.current = true;
     setActionPending(true);
     try {
@@ -258,6 +308,10 @@ export function ChecklistSection({
         next.delete(itemId);
         return next;
       });
+      if (document.activeElement === resolveUndoButton()) {
+        focusHandoff.request(() => resolveAvailableEditButton(itemId));
+      }
+      return true;
     } catch (error) {
       focusHandoff.cancel();
       throw error;
@@ -269,23 +323,34 @@ export function ChecklistSection({
 
   const dismissUndo = useCallback(() => setRemovedItem(null), []);
   function expireUndo(focusAddField: boolean) {
-    if (focusAddField) focusHandoff.request(() => addInputRef.current);
+    if (focusAddField) focusHandoff.request(resolveAddOrFallback);
     setRemovedItem(null);
   }
 
   function retryChecklistAction() {
     if (blocked || mutationIsPending() || !retryRef.current) return;
     const retry = retryRef.current;
-    focusHandoff.request(() => addInputRef.current);
-    void run(async () => {
-      await retry();
+    const retryingItemId = titleEdit?.itemId;
+    retryingTitleIdRef.current = retryingItemId ?? null;
+    focusHandoff.request(() => {
+      if (retryingItemId !== undefined) {
+        return resolveTitleInput(retryingItemId) ?? resolveAvailableEditButton(retryingItemId);
+      }
+      return resolveAddOrFallback();
+    });
+    void run(async () => retry()).then(() => {
+      retryingTitleIdRef.current = null;
     });
   }
 
   return (
     <section ref={sectionRef} aria-labelledby="task-checklist-heading" className="space-y-3">
       <header className="flex items-center justify-between gap-3">
-        <h2 id="task-checklist-heading" className="text-base font-semibold text-foreground">
+        <h2
+          id="task-checklist-heading"
+          tabIndex={-1}
+          className="text-base font-semibold text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        >
           Checklist
         </h2>
         {!reordering && orderedItems.length > 1 && (

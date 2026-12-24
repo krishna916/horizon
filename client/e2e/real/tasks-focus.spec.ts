@@ -35,24 +35,50 @@ async function press(
   key: string,
   expected: Locator,
   target: Locator,
-  step: string
+  step: string,
+  clockControlled = false
 ): Promise<void> {
   await pressAndExpectFocus(page, key, expected, { target, step });
-  await expectUiInvariants(page, { step });
+  await expectUiInvariants(page, { step, clockControlled });
 }
 
 async function tabUntilFocused(
   page: Page,
   target: Locator,
   step: string,
-  maxTabs = 12
+  maxTabs = 12,
+  clockControlled = false
 ): Promise<void> {
   let reached = false;
   for (let tabStop = 0; tabStop < maxTabs && !reached; tabStop += 1) {
     // g4-exempt: reachability scan
     await page.keyboard.press('Tab');
     reached = await target.evaluate((element) => element === document.activeElement);
-    await expectUiInvariants(page, { step: `${step} after Tab ${tabStop + 1}` });
+    await expectUiInvariants(page, {
+      step: `${step} after Tab ${tabStop + 1}`,
+      clockControlled,
+    });
+  }
+  expect(reached).toBe(true);
+  await expect(target).toBeFocused();
+}
+
+async function shiftTabUntilFocused(
+  page: Page,
+  target: Locator,
+  step: string,
+  maxTabs = 12,
+  clockControlled = false
+): Promise<void> {
+  let reached = false;
+  for (let tabStop = 0; tabStop < maxTabs && !reached; tabStop += 1) {
+    // g4-exempt: reachability scan
+    await page.keyboard.press('Shift+Tab');
+    reached = await target.evaluate((element) => element === document.activeElement);
+    await expectUiInvariants(page, {
+      step: `${step} after Shift+Tab ${tabStop + 1}`,
+      clockControlled,
+    });
   }
   expect(reached).toBe(true);
   await expect(target).toBeFocused();
@@ -334,6 +360,178 @@ test.describe('keeps focus while editing checklist items', { tag: ['@BUG-144.2']
     });
   }
 });
+
+test(
+  'restores a removed checklist item while Priority is open',
+  { tag: ['@BUG-144.2'] },
+  async ({ api, page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const removedTitle = uniqueTitle('Undo during Priority edit');
+    const remainingTitle = uniqueTitle('Remaining checklist item');
+    const task = await api.createTask({
+      title: uniqueTitle('Undo while Priority is open'),
+      priority: 'HIGH',
+      checklist: [{ title: removedTitle }, { title: remainingTitle }],
+    });
+    await page.goto(`/tasks?task=${task.id}`);
+    await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the Task for Undo during Priority edit',
+      allowBodyFocus: true,
+    });
+
+    const remove = page.getByRole('button', {
+      name: `Remove checklist item ${removedTitle}`,
+      exact: true,
+    });
+    const remainingEdit = page.getByRole('button', {
+      name: `Edit checklist item ${remainingTitle}`,
+      exact: true,
+    });
+    await press(
+      page,
+      'Enter',
+      remainingEdit,
+      remove,
+      'after removing an item before Priority edit'
+    );
+
+    const priority = page.getByRole('button', { name: 'Priority: High', exact: true });
+    const prioritySelect = page.getByRole('combobox', { name: 'Priority', exact: true });
+    await press(page, 'Enter', prioritySelect, priority, 'after opening the Priority editor');
+
+    const undo = page.getByRole('button', {
+      name: `Undo removing ${removedTitle}`,
+      exact: true,
+    });
+    await shiftTabUntilFocused(page, undo, 'while reaching Undo with Priority open');
+    const checklistHeading = page.getByRole('heading', { name: 'Checklist', exact: true });
+    await press(page, 'Enter', checklistHeading, undo, 'after restoring during Priority edit');
+
+    await expect(checklistRows(page)).toHaveCount(2);
+    expect((await requireTask(api, task.id)).checklist.map(({ title }) => title)).toContain(
+      removedTitle
+    );
+    await expectUiInvariants(page, { step: 'after restoring the item during Priority edit' });
+  }
+);
+
+test(
+  'restores a removed checklist item while a reorder draft is dirty',
+  { tag: ['@BUG-144.2', '@BUG-144.3'] },
+  async ({ api, page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const firstTitle = uniqueTitle('First dirty reorder item');
+    const secondTitle = uniqueTitle('Second dirty reorder item');
+    const removedTitle = uniqueTitle('Undo during dirty reorder');
+    const task = await api.createTask({
+      title: uniqueTitle('Undo while reorder is dirty'),
+      checklist: [{ title: firstTitle }, { title: secondTitle }, { title: removedTitle }],
+    });
+    await page.goto(`/tasks?task=${task.id}`);
+    await expect(checklistRows(page)).toHaveCount(3);
+    await expectUiInvariants(page, {
+      step: 'after loading the Task for Undo during reorder',
+      allowBodyFocus: true,
+    });
+
+    const remove = page.getByRole('button', {
+      name: `Remove checklist item ${removedTitle}`,
+      exact: true,
+    });
+    const secondEdit = page.getByRole('button', {
+      name: `Edit checklist item ${secondTitle}`,
+      exact: true,
+    });
+    await press(page, 'Enter', secondEdit, remove, 'after removing an item before reordering');
+
+    const reorder = page.getByRole('button', { name: 'Reorder checklist', exact: true });
+    const firstDown = page.getByRole('button', { name: `Move ${firstTitle} down`, exact: true });
+    await press(page, 'Enter', firstDown, reorder, 'after entering reorder mode before Undo');
+    const secondUp = page.getByRole('button', { name: `Move ${secondTitle} up`, exact: true });
+    const secondDown = page.getByRole('button', { name: `Move ${secondTitle} down`, exact: true });
+    await press(page, 'Enter', secondDown, secondUp, 'after making the reorder draft dirty');
+
+    const undo = page.getByRole('button', {
+      name: `Undo removing ${removedTitle}`,
+      exact: true,
+    });
+    await tabUntilFocused(page, undo, 'while reaching Undo with a dirty reorder draft');
+    const checklistHeading = page.getByRole('heading', { name: 'Checklist', exact: true });
+    await press(page, 'Enter', checklistHeading, undo, 'after restoring during dirty reorder');
+
+    expect((await requireTask(api, task.id)).checklist.map(({ title }) => title)).toContain(
+      removedTitle
+    );
+    await expectUiInvariants(page, { step: 'after restoring the item during dirty reorder' });
+  }
+);
+
+test(
+  'drops an expired checklist handoff before an unchanged Priority save',
+  { tag: ['@BUG-144.2', '@BUG-144.7'] },
+  async ({ api, page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const removedTitle = uniqueTitle('Undo expires during Priority edit');
+    const task = await api.createTask({
+      title: uniqueTitle('Expired Undo before Priority save'),
+      priority: 'HIGH',
+      checklist: [{ title: removedTitle }],
+    });
+    await page.goto(`/tasks?task=${task.id}`);
+    await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+    await page.clock.install();
+    await expectUiInvariants(page, {
+      step: 'after installing the Task focus test clock',
+      clockControlled: true,
+      allowBodyFocus: true,
+    });
+
+    const remove = page.getByRole('button', {
+      name: `Remove checklist item ${removedTitle}`,
+      exact: true,
+    });
+    const addItem = page.getByRole('textbox', { name: 'Add checklist item', exact: true });
+    await press(page, 'Enter', addItem, remove, 'after removing the item before Undo expiry', true);
+
+    const priority = page.getByRole('button', { name: 'Priority: High', exact: true });
+    const prioritySelect = page.getByRole('combobox', { name: 'Priority', exact: true });
+    await press(
+      page,
+      'Enter',
+      prioritySelect,
+      priority,
+      'after opening Priority before Undo expiry',
+      true
+    );
+    const undo = page.getByRole('button', {
+      name: `Undo removing ${removedTitle}`,
+      exact: true,
+    });
+    await shiftTabUntilFocused(page, undo, 'while reaching Undo with Priority open', 12, true);
+    await page.clock.fastForward(8_000);
+    const checklistHeading = page.getByRole('heading', { name: 'Checklist', exact: true });
+    await expect(checklistHeading).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after Undo expires while Priority is open',
+      clockControlled: true,
+    });
+
+    const prioritySave = page.getByRole('button', { name: 'Save', exact: true });
+    await press(
+      page,
+      'Enter',
+      priority,
+      prioritySave,
+      'after saving the unchanged Priority value after Undo expiry',
+      true
+    );
+    await expectUiInvariants(page, {
+      step: 'after saving unchanged Priority following Undo expiry',
+      clockControlled: true,
+    });
+  }
+);
 
 test.describe('keeps focus while reordering the checklist', { tag: ['@BUG-144.3'] }, () => {
   for (const viewport of checklistViewports) {

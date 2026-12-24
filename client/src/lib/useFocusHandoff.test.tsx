@@ -47,6 +47,27 @@ describe('useFocusHandoff', () => {
     expect(target).toHaveFocus();
   });
 
+  it('drops an unresolved request on the first focus move even if focus returns to its origin', () => {
+    const origin = document.createElement('button');
+    const target = document.createElement('button');
+    const other = document.createElement('button');
+    target.disabled = true;
+    document.body.append(origin, target, other);
+    origin.focus();
+
+    const { result, rerender } = renderHook(() => useFocusHandoff());
+    act(() => result.current.request(() => target));
+    expect(origin).toHaveFocus();
+
+    other.focus();
+    origin.focus();
+    target.disabled = false;
+    rerender();
+
+    expect(origin).toHaveFocus();
+    expect(target).not.toHaveFocus();
+  });
+
   it('drops the request when the user has moved focus', () => {
     const origin = document.createElement('button');
     const target = document.createElement('button');

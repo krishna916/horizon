@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { RichTextDocument } from './richTextDocument';
 import { RichTextEditor } from './RichTextEditor';
@@ -37,7 +38,7 @@ describe('RichTextEditor', () => {
   it('focuses the document end once when focusOnMount is enabled', async () => {
     const onChange = vi.fn();
     const { rerender } = render(
-      <>
+      <StrictMode>
         <button type="button">Outside editor</button>
         <RichTextEditor
           value={initialDocument}
@@ -45,7 +46,7 @@ describe('RichTextEditor', () => {
           ariaLabel="Task description"
           focusOnMount
         />
-      </>
+      </StrictMode>
     );
 
     const editor = await screen.findByRole('textbox', { name: 'Task description editor' });
@@ -58,7 +59,7 @@ describe('RichTextEditor', () => {
     outside.focus();
 
     rerender(
-      <>
+      <StrictMode>
         <button type="button">Outside editor</button>
         <RichTextEditor
           value={initialDocument}
@@ -67,7 +68,7 @@ describe('RichTextEditor', () => {
           focusOnMount
           disabled
         />
-      </>
+      </StrictMode>
     );
 
     expect(outside).toHaveFocus();
