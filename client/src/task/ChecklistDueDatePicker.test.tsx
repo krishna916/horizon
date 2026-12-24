@@ -5,10 +5,12 @@ import { ChecklistDueDatePicker } from './ChecklistDueDatePicker';
 function renderPicker({
   value = null,
   disabled = false,
+  pending = false,
   onChange = vi.fn(),
 }: {
   value?: string | null;
   disabled?: boolean;
+  pending?: boolean;
   onChange?: (next: string | null) => void;
 } = {}) {
   return {
@@ -20,6 +22,7 @@ function renderPicker({
           itemId={4}
           value={value}
           disabled={disabled}
+          pending={pending}
           onChange={onChange}
         />
         <button type="button">Outside</button>
@@ -94,6 +97,20 @@ describe('ChecklistDueDatePicker', () => {
 
     fireEvent.click(trigger);
 
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByLabelText('Due date for Call florist')).not.toBeInTheDocument();
+  });
+
+  it('keeps the date trigger focusable and blocks opening while pending', () => {
+    renderPicker({ pending: true });
+    const trigger = screen.getByRole('button', { name: 'Set due date for Call florist' });
+
+    expect(trigger).toHaveAttribute('aria-disabled', 'true');
+    expect(trigger).not.toBeDisabled();
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    expect(trigger).toHaveFocus();
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByLabelText('Due date for Call florist')).not.toBeInTheDocument();
   });

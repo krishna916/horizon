@@ -86,6 +86,9 @@ export function TaskOverlay({
             if (!modal) event.preventDefault();
           }}
           onEscapeKeyDown={(event) => {
+            if (event.target instanceof Element && event.target.closest('[data-handles-escape]')) {
+              event.preventDefault();
+            }
             if (!modal) {
               event.preventDefault();
               // This layer is highest during the guard handoff, so send Escape back to the guard.

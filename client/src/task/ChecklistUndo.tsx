@@ -3,31 +3,44 @@ import type { ChecklistItem } from './types';
 
 interface ChecklistUndoProps {
   readonly removedItem: ChecklistItem | null;
+  readonly pending: boolean;
   readonly onUndo: () => Promise<void>;
   readonly onDismiss: () => void;
+  readonly onExpire: (focusAddField: boolean) => void;
 }
 
 type UndoPhase = 'idle' | 'restoring' | 'failed' | 'resolved';
 
-export function ChecklistUndo({ removedItem, onUndo, onDismiss }: ChecklistUndoProps) {
+export function ChecklistUndo({
+  removedItem,
+  pending,
+  onUndo,
+  onDismiss,
+  onExpire,
+}: ChecklistUndoProps) {
   const [phase, setPhase] = useState<UndoPhase>('idle');
   const phaseRef = useRef<UndoPhase>('idle');
   const attemptRef = useRef(0);
   const timeoutRef = useRef<number | null>(null);
+  const undoButtonRef = useRef<HTMLButtonElement>(null);
   const onDismissRef = useRef(onDismiss);
+  const onExpireRef = useRef(onExpire);
   const onUndoRef = useRef(onUndo);
   const removedItemId = removedItem?.id;
 
   useEffect(() => {
     onDismissRef.current = onDismiss;
+    onExpireRef.current = onExpire;
     onUndoRef.current = onUndo;
-  }, [onDismiss, onUndo]);
+  }, [onDismiss, onExpire, onUndo]);
 
   useEffect(() => {
     if (removedItemId === undefined) return;
     timeoutRef.current = window.setTimeout(() => {
       timeoutRef.current = null;
-      if (phaseRef.current === 'idle') onDismissRef.current();
+      if (phaseRef.current === 'idle') {
+        onExpireRef.current(document.activeElement === undoButtonRef.current);
+      }
     }, 8_000);
     return () => {
       if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
@@ -37,7 +50,14 @@ export function ChecklistUndo({ removedItem, onUndo, onDismiss }: ChecklistUndoP
   }, [removedItemId]);
 
   async function undo() {
-    if (!removedItem || phaseRef.current === 'restoring' || phaseRef.current === 'resolved') return;
+    if (
+      pending ||
+      !removedItem ||
+      phaseRef.current === 'restoring' ||
+      phaseRef.current === 'resolved'
+    ) {
+      return;
+    }
     phaseRef.current = 'restoring';
     setPhase('restoring');
     if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
@@ -63,10 +83,11 @@ export function ChecklistUndo({ removedItem, onUndo, onDismiss }: ChecklistUndoP
       <p>Removed {removedItem.title}</p>
       <button
         type="button"
+        ref={undoButtonRef}
         aria-label={`Undo removing ${removedItem.title}`}
-        disabled={phase === 'restoring' || phase === 'resolved'}
+        aria-disabled={pending || phase === 'restoring' || phase === 'resolved' || undefined}
         onClick={() => void undo()}
-        className="rounded-md px-2 py-1 font-medium underline underline-offset-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="rounded-md px-2 py-1 font-medium underline underline-offset-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
       >
         Undo
       </button>
@@ -75,8 +96,9 @@ export function ChecklistUndo({ removedItem, onUndo, onDismiss }: ChecklistUndoP
           <p>Could not undo checklist removal.</p>
           <button
             type="button"
+            aria-disabled={pending || undefined}
             onClick={() => void undo()}
-            className="rounded-md border border-border px-2 py-1 font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="rounded-md border border-border px-2 py-1 font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           >
             Retry undo checklist removal
           </button>

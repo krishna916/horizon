@@ -7,6 +7,7 @@ interface ChecklistDueDatePickerProps {
   readonly itemId: number;
   readonly value: string | null;
   readonly disabled: boolean;
+  readonly pending: boolean;
   readonly onChange: (next: string | null) => void;
 }
 
@@ -15,6 +16,7 @@ export function ChecklistDueDatePicker({
   itemId,
   value,
   disabled,
+  pending,
   onChange,
 }: ChecklistDueDatePickerProps) {
   const [open, setOpen] = useState(false);
@@ -28,14 +30,21 @@ export function ChecklistDueDatePicker({
 
   return (
     <div className="flex items-center gap-1">
-      <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Root
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (pending) return;
+          setOpen(nextOpen);
+        }}
+      >
         <Popover.Trigger asChild>
           <button
             type="button"
             ref={triggerRef}
             aria-label={`Set due date for ${itemTitle}`}
             disabled={disabled}
-            className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            aria-disabled={pending || undefined}
+            className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           >
             <CalendarDays aria-hidden="true" className="size-4" />
             {value ? <span>{value}</span> : <span className="sr-only">Add date</span>}
@@ -59,11 +68,13 @@ export function ChecklistDueDatePicker({
               aria-label={`Due date for ${itemTitle}`}
               value={value ?? ''}
               disabled={disabled}
+              aria-disabled={pending || undefined}
               onChange={(event) => {
+                if (pending) return;
                 onChange(event.currentTarget.value || null);
                 setOpen(false);
               }}
-              className="block min-h-9 rounded-md border border-border bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              className="block min-h-9 rounded-md border border-border bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
             />
           </label>
           {value && (
@@ -71,11 +82,13 @@ export function ChecklistDueDatePicker({
               type="button"
               aria-label={`Clear due date for ${itemTitle}`}
               disabled={disabled}
+              aria-disabled={pending || undefined}
               onClick={() => {
+                if (pending) return;
                 onChange(null);
                 setOpen(false);
               }}
-              className="rounded-sm px-2 py-1 text-sm text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-sm px-2 py-1 text-sm text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
             >
               Clear date
             </button>

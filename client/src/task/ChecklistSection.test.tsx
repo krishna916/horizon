@@ -58,6 +58,7 @@ function renderChecklist(items: ChecklistItem[] = [item]) {
 }
 
 beforeEach(() => {
+  vi.useRealTimers();
   vi.clearAllMocks();
   actions.addItem.mockResolvedValue({ ...item, id: 5 });
   actions.patchItem.mockImplementation(async (_id: number, patch: Partial<ChecklistItem>) => ({
@@ -77,11 +78,40 @@ describe('ChecklistSection', () => {
   it('adds a trimmed title on Enter without a separate Save action', async () => {
     renderChecklist([]);
     const input = screen.getByRole('textbox', { name: 'Add checklist item' });
+    input.focus();
     fireEvent.change(input, { target: { value: '  Book a table  ' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
     await waitFor(() => expect(actions.addItem).toHaveBeenCalledWith('Book a table'));
+    expect(input).toHaveFocus();
     expect(screen.queryByRole('button', { name: 'Save checklist item' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the Add field focused and ignores a second Enter while adding', async () => {
+    const pendingAdd = deferred<ChecklistItem>();
+    actions.addItem.mockReturnValueOnce(pendingAdd.promise);
+    renderChecklist([]);
+    const input = screen.getByRole('textbox', { name: 'Add checklist item' });
+    input.focus();
+    fireEvent.change(input, { target: { value: 'Book a table' } });
+
+    act(() => {
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.keyDown(input, { key: 'Enter' });
+    });
+
+    expect(actions.addItem).toHaveBeenCalledTimes(1);
+    expect(input).toHaveAttribute('readonly');
+    expect(input).not.toBeDisabled();
+    expect(input).toHaveFocus();
+
+    await act(async () => {
+      pendingAdd.resolve({ ...item, id: 5 });
+      await pendingAdd.promise;
+      await Promise.resolve();
+    });
+    expect(input).toHaveValue('');
+    expect(input).toHaveFocus();
   });
 
   it('does not submit a blank quick-add title', () => {
@@ -93,19 +123,23 @@ describe('ChecklistSection', () => {
   });
 
   it('requires explicit Save for a title rename and Cancel discards the draft', async () => {
-    const { onEditSessionChange } = renderChecklist();
-    fireEvent.click(screen.getByRole('button', { name: 'Edit checklist item Call florist' }));
+    const { onEditSessionChange, setItems } = renderChecklist();
+    const editButton = screen.getByRole('button', { name: 'Edit checklist item Call florist' });
+    fireEvent.click(editButton);
     const input = screen.getByRole('textbox', { name: 'Checklist item title' });
+    expect(input).toHaveFocus();
     fireEvent.change(input, { target: { value: 'Call the florist' } });
     expect(actions.patchItem).not.toHaveBeenCalled();
     expect(onEditSessionChange).toHaveBeenCalledWith(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel checklist item title' }));
     expect(screen.getByText('Call florist')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit checklist item Call florist' })).toHaveFocus();
     expect(actions.patchItem).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit checklist item Call florist' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Checklist item title' }), {
+    const secondInput = screen.getByRole('textbox', { name: 'Checklist item title' });
+    fireEvent.change(secondInput, {
       target: { value: 'Call the florist' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save checklist item title' }));
@@ -113,42 +147,153 @@ describe('ChecklistSection', () => {
       expect(actions.patchItem).toHaveBeenCalledWith(4, { title: 'Call the florist' })
     );
     await waitFor(() => expect(onEditSessionChange).toHaveBeenLastCalledWith(false));
+    const editButtonAfterSave = screen.getByRole('button', {
+      name: 'Edit checklist item Call florist',
+    });
+    expect(editButtonAfterSave).toHaveFocus();
+    setItems([{ ...item, title: 'Call the florist' }]);
+    expect(
+      screen.getByRole('button', { name: 'Edit checklist item Call the florist' })
+    ).toHaveFocus();
+  });
+
+  it('cancels a checklist title edit with Escape and returns focus to Edit', () => {
+    renderChecklist();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit checklist item Call florist' }));
+    const input = screen.getByRole('textbox', { name: 'Checklist item title' });
+    input.focus();
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+
+    expect(screen.getByRole('button', { name: 'Edit checklist item Call florist' })).toHaveFocus();
+    expect(actions.patchItem).not.toHaveBeenCalled();
+  });
+
+  it('keeps the title input and Save button focusable during a pending title save', async () => {
+    const pendingPatch = deferred<ChecklistItem>();
+    actions.patchItem.mockReturnValueOnce(pendingPatch.promise);
+    renderChecklist();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit checklist item Call florist' }));
+    const input = screen.getByRole('textbox', { name: 'Checklist item title' });
+    fireEvent.change(input, { target: { value: 'Call the florist' } });
+    const saveButton = screen.getByRole('button', { name: 'Save checklist item title' });
+    saveButton.focus();
+    fireEvent.click(saveButton);
+
+    expect(input).toHaveAttribute('readonly');
+    expect(saveButton).toHaveAttribute('aria-disabled', 'true');
+    expect(saveButton).not.toBeDisabled();
+    fireEvent.click(saveButton);
+    expect(actions.patchItem).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pendingPatch.resolve({ ...item, title: 'Call the florist' });
+      await pendingPatch.promise;
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: 'Edit checklist item Call florist' })).toHaveFocus();
   });
 
   it('persists a selected date and Clear immediately', async () => {
     const view = renderChecklist();
-    fireEvent.click(screen.getByRole('button', { name: 'Set due date for Call florist' }));
+    const trigger = screen.getByRole('button', { name: 'Set due date for Call florist' });
+    trigger.focus();
+    fireEvent.click(trigger);
     fireEvent.change(screen.getByLabelText('Due date for Call florist'), {
       target: { value: '2026-10-28' },
     });
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute('aria-disabled', 'true');
     await waitFor(() =>
       expect(actions.patchItem).toHaveBeenCalledWith(4, { dueDate: '2026-10-28' })
     );
 
     view.setItems([{ ...item, dueDate: '2026-10-28' }]);
-    fireEvent.click(screen.getByRole('button', { name: 'Set due date for Call florist' }));
+    fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole('button', { name: 'Clear due date for Call florist' }));
+    expect(trigger).toHaveFocus();
     await waitFor(() => expect(actions.patchItem).toHaveBeenLastCalledWith(4, { dueDate: null }));
   });
 
-  it('toggles completion immediately from its accessible checkbox', async () => {
-    renderChecklist();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Complete checklist item Call florist' }));
-    await waitFor(() => expect(actions.completeItem).toHaveBeenCalledWith(4));
+  it('completes and reopens an item without losing checkbox focus', async () => {
+    const pendingComplete = deferred<ChecklistItem>();
+    actions.completeItem.mockReturnValueOnce(pendingComplete.promise);
+    const { setItems } = renderChecklist();
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete checklist item Call florist' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    expect(actions.completeItem).toHaveBeenCalledWith(4);
+    expect(checkbox).toHaveAttribute('aria-disabled', 'true');
+    expect(checkbox).not.toBeDisabled();
+    fireEvent.click(checkbox);
+    expect(actions.completeItem).toHaveBeenCalledTimes(1);
+    expect(checkbox).toHaveFocus();
+
+    await act(async () => {
+      pendingComplete.resolve({ ...item, completedAt: '2026-10-23T00:00:00Z' });
+      await pendingComplete.promise;
+      await Promise.resolve();
+    });
+
+    const completedItem = { ...item, completedAt: '2026-10-23T00:00:00Z' };
+    setItems([completedItem]);
+    const reopenCheckbox = screen.getByRole('checkbox', {
+      name: 'Reopen checklist item Call florist',
+    });
+    reopenCheckbox.focus();
+    fireEvent.click(reopenCheckbox);
+    await waitFor(() => expect(actions.reopenItem).toHaveBeenCalledWith(4));
+    expect(reopenCheckbox).toHaveFocus();
+    setItems([item]);
   });
 
   it('keeps a failed mutation recoverable with Retry', async () => {
     actions.addItem.mockRejectedValueOnce(new Error('write failed')).mockResolvedValueOnce(item);
     renderChecklist([]);
     const input = screen.getByRole('textbox', { name: 'Add checklist item' });
+    input.focus();
     fireEvent.change(input, { target: { value: 'Book a table' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Could not save checklist changes.');
-    fireEvent.click(screen.getByRole('button', { name: 'Retry checklist change' }));
+    expect(input).toHaveValue('Book a table');
+    expect(input).toHaveFocus();
+    const retry = screen.getByRole('button', { name: 'Retry checklist change' });
+    retry.focus();
+    fireEvent.click(retry);
     await waitFor(() => expect(actions.addItem).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(input).toHaveFocus();
+  });
+
+  it('focuses Add as soon as Retry starts while the retry is pending', async () => {
+    const pendingRetry = deferred<ChecklistItem>();
+    actions.addItem
+      .mockRejectedValueOnce(new Error('write failed'))
+      .mockReturnValueOnce(pendingRetry.promise);
+    renderChecklist([]);
+    const input = screen.getByRole('textbox', { name: 'Add checklist item' });
+    input.focus();
+    fireEvent.change(input, { target: { value: 'Book a table' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    const retry = await screen.findByRole('button', { name: 'Retry checklist change' });
+    retry.focus();
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(input).toHaveAttribute('readonly');
+    expect((input as HTMLInputElement).readOnly).toBe(true);
+    expect(
+      screen.queryByRole('button', { name: 'Retry checklist change' })
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Saving checklist…');
+    expect(actions.addItem).toHaveBeenCalledTimes(2);
+
+    pendingRetry.resolve(item);
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+    expect(input).toHaveFocus();
   });
 
   it('exposes keyboard-operable item controls with accessible names', () => {
@@ -160,25 +305,125 @@ describe('ChecklistSection', () => {
     expect(screen.getByRole('button', { name: 'Set due date for Call florist' })).toBeEnabled();
   });
 
-  it('hides a deleted item immediately and shows Undo', async () => {
+  it('hides the last removed item and shows Undo after the save succeeds', async () => {
     renderChecklist();
-    fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
+    const removeButton = screen.getByRole('button', { name: 'Remove checklist item Call florist' });
+    removeButton.focus();
+    fireEvent.click(removeButton);
 
     expect(screen.queryByText('Call florist')).not.toBeInTheDocument();
+    const addInput = screen.getByRole('textbox', { name: 'Add checklist item' });
+    await waitFor(() => expect(addInput).toHaveFocus());
     expect(
       await screen.findByRole('button', { name: 'Undo removing Call florist' })
     ).toBeInTheDocument();
     await waitFor(() => expect(actions.removeItem).toHaveBeenCalledWith(4));
+    expect(addInput).toHaveFocus();
+  });
+
+  it('hides the row and focuses its neighbour while remove is pending', async () => {
+    const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
+    const third: ChecklistItem = { ...item, id: 6, title: 'Buy flowers', position: 2 };
+    const pendingRemove = deferred<void>();
+    actions.removeItem.mockResolvedValueOnce(undefined).mockReturnValueOnce(pendingRemove.promise);
+    renderChecklist([item, second, third]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
+    await screen.findByRole('button', { name: 'Undo removing Call florist' });
+
+    const removeSecond = screen.getByRole('button', { name: 'Remove checklist item Book a table' });
+    const nextEdit = screen.getByRole('button', { name: 'Edit checklist item Buy flowers' });
+    removeSecond.focus();
+    fireEvent.click(removeSecond);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Book a table')).not.toBeInTheDocument();
+      expect(nextEdit).toHaveFocus();
+    });
+    expect(
+      screen.queryByRole('button', { name: 'Undo removing Call florist' })
+    ).not.toBeInTheDocument();
+    expect(nextEdit).toHaveAttribute('aria-disabled', 'true');
+    expect((nextEdit as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByRole('status')).toHaveTextContent('Saving checklist…');
+    expect(actions.removeItem).toHaveBeenCalledTimes(2);
+
+    pendingRemove.resolve(undefined);
+    await screen.findByRole('button', { name: 'Undo removing Book a table' });
+    expect(nextEdit).toHaveFocus();
+  });
+
+  it('restores the row after remove fails and keeps focus on the neighbour', async () => {
+    const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
+    const pendingRemove = deferred<void>();
+    actions.removeItem.mockReturnValueOnce(pendingRemove.promise);
+    renderChecklist([item, second]);
+
+    const removeButton = screen.getByRole('button', { name: 'Remove checklist item Book a table' });
+    const previousEdit = screen.getByRole('button', { name: 'Edit checklist item Call florist' });
+    removeButton.focus();
+    fireEvent.click(removeButton);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Book a table')).not.toBeInTheDocument();
+      expect(previousEdit).toHaveFocus();
+    });
+    pendingRemove.reject(new Error('remove failed'));
+
+    await waitFor(() => expect(screen.getByText('Book a table')).toBeInTheDocument());
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not save checklist changes.');
+    expect(previousEdit).toHaveFocus();
+  });
+
+  it('removes an item to the next Edit control', async () => {
+    const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
+    const third: ChecklistItem = { ...item, id: 6, title: 'Buy flowers', position: 2 };
+    renderChecklist([item, second, third]);
+    const removeButton = screen.getByRole('button', { name: 'Remove checklist item Book a table' });
+    removeButton.focus();
+    fireEvent.click(removeButton);
+
+    const nextEdit = await screen.findByRole('button', { name: 'Edit checklist item Buy flowers' });
+    await waitFor(() => expect(screen.queryByText('Book a table')).not.toBeInTheDocument());
+    expect(nextEdit).toHaveFocus();
+  });
+
+  it('removes the last item to the previous Edit control', async () => {
+    const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
+    renderChecklist([item, second]);
+    const removeButton = screen.getByRole('button', { name: 'Remove checklist item Book a table' });
+    removeButton.focus();
+    fireEvent.click(removeButton);
+
+    const previousEdit = screen.getByRole('button', { name: 'Edit checklist item Call florist' });
+    await waitFor(() => expect(screen.queryByText('Book a table')).not.toBeInTheDocument());
+    expect(previousEdit).toHaveFocus();
   });
 
   it('restores the same item identity and position when Undo is selected before eight seconds', async () => {
+    const pendingRestore = deferred<ChecklistItem>();
+    actions.restoreItem.mockReturnValueOnce(pendingRestore.promise);
     renderChecklist();
     fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
     await waitFor(() => expect(actions.removeItem).toHaveBeenCalledWith(4));
-    fireEvent.click(await screen.findByRole('button', { name: 'Undo removing Call florist' }));
+    const undoButton = await screen.findByRole('button', { name: 'Undo removing Call florist' });
+    undoButton.focus();
+    fireEvent.click(undoButton);
+    expect(actions.restoreItem).toHaveBeenCalledTimes(1);
+    expect(undoButton).toHaveAttribute('aria-disabled', 'true');
+    expect(undoButton).not.toBeDisabled();
+    expect(undoButton).toHaveFocus();
+    fireEvent.click(undoButton);
+    expect(actions.restoreItem).toHaveBeenCalledTimes(1);
 
-    await waitFor(() => expect(actions.restoreItem).toHaveBeenCalledWith(4));
+    await act(async () => {
+      pendingRestore.resolve(item);
+      await pendingRestore.promise;
+      await Promise.resolve();
+    });
+    expect(actions.restoreItem).toHaveBeenCalledWith(4);
     expect(screen.getByText('Call florist')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit checklist item Call florist' })).toHaveFocus();
     expect(actions.addItem).not.toHaveBeenCalled();
   });
 
@@ -197,16 +442,58 @@ describe('ChecklistSection', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('returns focus to Add when an Undo offer expires while Undo has focus', async () => {
+    vi.useFakeTimers();
+    renderChecklist();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
+      await Promise.resolve();
+    });
+    const undoButton = screen.getByRole('button', { name: 'Undo removing Call florist' });
+    undoButton.focus();
+
+    await act(async () => vi.advanceTimersByTimeAsync(8_000));
+
+    expect(screen.getByRole('textbox', { name: 'Add checklist item' })).toHaveFocus();
+  });
+
+  it('does not steal focus when an Undo offer expires while focus is elsewhere', async () => {
+    vi.useFakeTimers();
+    renderChecklist();
+    const outside = document.createElement('button');
+    outside.textContent = 'Outside checklist';
+    document.body.append(outside);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
+      await Promise.resolve();
+    });
+    outside.focus();
+
+    await act(async () => vi.advanceTimersByTimeAsync(8_000));
+
+    expect(outside).toHaveFocus();
+    outside.remove();
+  });
+
   it('cleans the Undo timer and recovery state when the detail unmounts', async () => {
     vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
     const view = renderChecklist();
-    fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
-    await act(async () => Promise.resolve());
-    expect(vi.getTimerCount()).toBe(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const undoTimerIndex = setTimeoutSpy.mock.calls.findIndex(([, delay]) => delay === 8_000);
+    expect(undoTimerIndex).toBeGreaterThanOrEqual(0);
+    const undoTimerId = setTimeoutSpy.mock.results[undoTimerIndex]?.value;
+    await act(async () => vi.advanceTimersByTimeAsync(0));
     view.unmount();
-    expect(vi.getTimerCount()).toBe(0);
-    await act(async () => vi.advanceTimersByTimeAsync(8_000));
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(undoTimerId);
     expect(actions.restoreItem).not.toHaveBeenCalled();
+    clearTimeoutSpy.mockRestore();
+    setTimeoutSpy.mockRestore();
   });
 
   it('keeps removal retryable and keeps failed Undo recoverable', async () => {
@@ -229,22 +516,37 @@ describe('ChecklistSection', () => {
     expect(screen.getByRole('button', { name: 'Undo removing Call florist' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry undo checklist removal' }));
     await waitFor(() => expect(actions.restoreItem).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Undo removing Call florist' })
+      ).not.toBeInTheDocument()
+    );
     expect(screen.getByText('Call florist')).toBeInTheDocument();
   });
 
   it('binds Undo to the most recent item when a second item is deleted', async () => {
     const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
     renderChecklist([item, second]);
-    fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
-    await waitFor(() => expect(actions.removeItem).toHaveBeenCalledWith(4));
-    fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Book a table' }));
-    await waitFor(() => expect(actions.removeItem).toHaveBeenCalledWith(5));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(actions.removeItem).toHaveBeenCalledWith(4);
+    expect(screen.queryByText('Call florist')).not.toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Book a table' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(actions.removeItem).toHaveBeenCalledWith(5);
 
     expect(
       await screen.findByRole('button', { name: 'Undo removing Book a table' })
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Undo removing Book a table' }));
     await waitFor(() => expect(actions.restoreItem).toHaveBeenCalledWith(5));
+    await waitFor(() => expect(screen.getByText('Book a table')).toBeInTheDocument());
     expect(actions.restoreItem).not.toHaveBeenCalledWith(4);
   });
 
@@ -259,6 +561,7 @@ describe('ChecklistSection', () => {
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
+      await Promise.resolve();
       await Promise.resolve();
     });
     expect(screen.getByRole('button', { name: 'Undo removing Call florist' })).toBeInTheDocument();
@@ -286,12 +589,15 @@ describe('ChecklistSection', () => {
 
   it('expires an unattempted Undo after eight seconds and clears its timer on unmount', async () => {
     vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
     const { unmount } = renderChecklist();
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
       await Promise.resolve();
+      await Promise.resolve();
     });
-    expect(vi.getTimerCount()).toBe(1);
+    expect(setTimeoutSpy.mock.calls.some(([, delay]) => delay === 8_000)).toBe(true);
 
     await act(async () => vi.advanceTimersByTimeAsync(8_000));
     expect(screen.queryByText('Removed Call florist')).not.toBeInTheDocument();
@@ -302,9 +608,14 @@ describe('ChecklistSection', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Call florist' }));
       await Promise.resolve();
     });
-    expect(vi.getTimerCount()).toBe(1);
+    const undoTimerIds = setTimeoutSpy.mock.calls.flatMap(([, delay], index) =>
+      delay === 8_000 ? [setTimeoutSpy.mock.results[index]?.value] : []
+    );
+    expect(undoTimerIds).toHaveLength(2);
     secondRender.unmount();
-    expect(vi.getTimerCount()).toBe(0);
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(undoTimerIds[1]);
+    clearTimeoutSpy.mockRestore();
+    setTimeoutSpy.mockRestore();
   });
 
   it('locks all checklist item mutations while a reorder draft is dirty', async () => {

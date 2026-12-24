@@ -1,5 +1,6 @@
 import { Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusHandoff } from '../lib/useFocusHandoff';
 import { ChecklistItemRow } from './ChecklistItemRow';
 import { ChecklistReorder } from './ChecklistReorder';
 import type { ChecklistReorderDraftState } from './ChecklistReorder';
@@ -36,12 +37,17 @@ export function ChecklistSection({
   const [reordering, setReordering] = useState(false);
   const [reorderDraft, setReorderDraft] = useState<ChecklistReorderDraftState | null>(null);
   const [actionError, setActionError] = useState(false);
+  const [actionPending, setActionPending] = useState(false);
   const [hiddenItemIds, setHiddenItemIds] = useState<Set<number>>(() => new Set());
   const [removedItem, setRemovedItem] = useState<ChecklistItem | null>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  const addInputRef = useRef<HTMLInputElement>(null);
+  const actionPendingRef = useRef(false);
   const retryRef = useRef<(() => Promise<unknown>) | null>(null);
   const reorderActionRef = useRef(checklist.reorderItems);
-  const disabled =
-    editBlocked || checklist.isPending || Boolean(reorderDraft?.dirty || reorderDraft?.pending);
+  const focusHandoff = useFocusHandoff();
+  const pending = actionPending || checklist.isPending;
+  const blocked = editBlocked || Boolean(reorderDraft?.dirty || reorderDraft?.pending);
   const isTitleEditing = titleEdit !== null;
   const isChecklistEditing = isTitleEditing || reordering;
   const checklistDraftId = `checklist:${userId}:${taskId}`;
@@ -49,7 +55,7 @@ export function ChecklistSection({
   const clearDraft = draftGuard?.clear;
   const titleIsDirty = Boolean(titleEdit && titleEdit.draft.trim() !== titleEdit.originalTitle);
   const draftIsDirty = titleIsDirty || Boolean(reorderDraft?.dirty);
-  const draftIsPending = checklist.isPending || Boolean(reorderDraft?.pending);
+  const draftIsPending = pending || Boolean(reorderDraft?.pending);
 
   useEffect(() => {
     reorderActionRef.current = checklist.reorderItems;
@@ -109,7 +115,30 @@ export function ChecklistSection({
     return () => clearDraft(checklistDraftId);
   }, [checklistDraftId, clearDraft]);
 
+  const orderedItems = useMemo(
+    () =>
+      [...items]
+        .filter((item) => !hiddenItemIds.has(item.id))
+        .sort((left, right) => left.position - right.position),
+    [hiddenItemIds, items]
+  );
+
+  function mutationIsPending() {
+    return actionPendingRef.current || checklist.isPending;
+  }
+
+  function resolveEditButton(itemId: number): HTMLElement | null {
+    return (
+      sectionRef.current?.querySelector<HTMLElement>(
+        `[data-checklist-item="${itemId}"] [data-checklist-edit]`
+      ) ?? null
+    );
+  }
+
   async function run(action: () => Promise<unknown>) {
+    if (mutationIsPending()) return;
+    actionPendingRef.current = true;
+    setActionPending(true);
     retryRef.current = action;
     setActionError(false);
     try {
@@ -117,12 +146,17 @@ export function ChecklistSection({
       retryRef.current = null;
     } catch {
       setActionError(true);
+      focusHandoff.cancel();
+    } finally {
+      actionPendingRef.current = false;
+      setActionPending(false);
     }
   }
 
   function addItem() {
     const title = quickAddTitle.trim();
-    if (!title || disabled || isTitleEditing) return;
+    if (!title || blocked || isTitleEditing || mutationIsPending()) return;
+    focusHandoff.request(() => addInputRef.current);
     void run(async () => {
       await checklist.addItem(title);
       setQuickAddTitle('');
@@ -130,12 +164,40 @@ export function ChecklistSection({
   }
 
   function saveTitle() {
-    if (!titleEdit || !titleEdit.draft.trim() || disabled) return;
+    if (!titleEdit || !titleEdit.draft.trim() || blocked || mutationIsPending()) return;
     const { itemId, draft } = titleEdit;
+    focusHandoff.request(() => resolveEditButton(itemId));
     void run(async () => {
       await checklist.patchItem(itemId, { title: draft.trim() });
       setTitleEdit(null);
     });
+  }
+
+  function beginTitleEdit(item: ChecklistItem) {
+    if (blocked || mutationIsPending() || isTitleEditing) return;
+    setTitleEdit({ itemId: item.id, originalTitle: item.title, draft: item.title });
+  }
+
+  function cancelTitleEdit(itemId: number) {
+    if (blocked || mutationIsPending()) return;
+    focusHandoff.request(() => resolveEditButton(itemId));
+    setTitleEdit(null);
+  }
+
+  function changeDueDate(itemId: number, dueDate: string | null) {
+    if (blocked || mutationIsPending() || isTitleEditing) return;
+    void run(() => checklist.patchItem(itemId, { dueDate }));
+  }
+
+  function setCompletion(itemId: number, complete: boolean) {
+    if (blocked || mutationIsPending() || isTitleEditing) return;
+    focusHandoff.request(
+      () =>
+        sectionRef.current?.querySelector<HTMLElement>(
+          `[data-checklist-item="${itemId}"] input[type="checkbox"]`
+        ) ?? null
+    );
+    void run(() => (complete ? checklist.completeItem(itemId) : checklist.reopenItem(itemId)));
   }
 
   const saveReorder = useCallback(async (orderedIds: number[]) => {
@@ -153,6 +215,12 @@ export function ChecklistSection({
   }, []);
 
   function removeItem(item: ChecklistItem) {
+    if (blocked || isTitleEditing || mutationIsPending()) return;
+    const itemIndex = orderedItems.findIndex((candidate) => candidate.id === item.id);
+    const nextItemId = orderedItems[itemIndex + 1]?.id ?? orderedItems[itemIndex - 1]?.id;
+    focusHandoff.request(() =>
+      nextItemId === undefined ? addInputRef.current : resolveEditButton(nextItemId)
+    );
     void run(async () => {
       setHiddenItemIds((current) => new Set(current).add(item.id));
       setRemovedItem(null);
@@ -171,26 +239,44 @@ export function ChecklistSection({
   }
 
   async function undoRemovedItem() {
-    if (!removedItem) return;
-    await checklist.restoreItem(removedItem.id);
-    setHiddenItemIds((current) => {
-      const next = new Set(current);
-      next.delete(removedItem.id);
-      return next;
-    });
+    if (!removedItem || blocked || mutationIsPending()) return;
+    const itemId = removedItem.id;
+    focusHandoff.request(() => resolveEditButton(itemId));
+    actionPendingRef.current = true;
+    setActionPending(true);
+    try {
+      await checklist.restoreItem(itemId);
+      setHiddenItemIds((current) => {
+        const next = new Set(current);
+        next.delete(itemId);
+        return next;
+      });
+    } catch (error) {
+      focusHandoff.cancel();
+      throw error;
+    } finally {
+      actionPendingRef.current = false;
+      setActionPending(false);
+    }
   }
 
   const dismissUndo = useCallback(() => setRemovedItem(null), []);
-  const orderedItems = useMemo(
-    () =>
-      [...items]
-        .filter((item) => !hiddenItemIds.has(item.id))
-        .sort((left, right) => left.position - right.position),
-    [hiddenItemIds, items]
-  );
+  function expireUndo(focusAddField: boolean) {
+    if (focusAddField) focusHandoff.request(() => addInputRef.current);
+    setRemovedItem(null);
+  }
+
+  function retryChecklistAction() {
+    if (blocked || mutationIsPending() || !retryRef.current) return;
+    const retry = retryRef.current;
+    focusHandoff.request(() => addInputRef.current);
+    void run(async () => {
+      await retry();
+    });
+  }
 
   return (
-    <section aria-labelledby="task-checklist-heading" className="space-y-3">
+    <section ref={sectionRef} aria-labelledby="task-checklist-heading" className="space-y-3">
       <header className="flex items-center justify-between gap-3">
         <h2 id="task-checklist-heading" className="text-base font-semibold text-foreground">
           Checklist
@@ -199,7 +285,7 @@ export function ChecklistSection({
           <button
             type="button"
             aria-label="Reorder checklist"
-            disabled={editBlocked || isTitleEditing || checklist.isPending}
+            disabled={blocked || isTitleEditing || pending}
             onClick={() => setReordering(true)}
             className="rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -223,22 +309,20 @@ export function ChecklistSection({
               <ChecklistItemRow
                 key={item.id}
                 item={item}
-                disabled={disabled || (isTitleEditing && !editingTitle)}
+                disabled={blocked || (isTitleEditing && !editingTitle)}
+                pending={pending}
                 editingTitle={editingTitle}
                 titleDraft={editingTitle ? titleEdit.draft : ''}
-                onTitleDraftChange={(draft) =>
-                  setTitleEdit({ itemId: item.id, originalTitle: item.title, draft })
-                }
-                onBeginTitleEdit={() =>
-                  setTitleEdit({ itemId: item.id, originalTitle: item.title, draft: item.title })
-                }
+                onTitleDraftChange={(draft) => {
+                  if (blocked || mutationIsPending()) return;
+                  setTitleEdit({ itemId: item.id, originalTitle: item.title, draft });
+                }}
+                onBeginTitleEdit={() => beginTitleEdit(item)}
                 onSaveTitle={saveTitle}
-                onCancelTitle={() => setTitleEdit(null)}
-                onDueDateChange={(dueDate) =>
-                  void run(() => checklist.patchItem(item.id, { dueDate }))
-                }
-                onComplete={() => void run(() => checklist.completeItem(item.id))}
-                onReopen={() => void run(() => checklist.reopenItem(item.id))}
+                onCancelTitle={() => cancelTitleEdit(item.id)}
+                onDueDateChange={(dueDate) => changeDueDate(item.id, dueDate)}
+                onComplete={() => setCompletion(item.id, true)}
+                onReopen={() => setCompletion(item.id, false)}
                 onRemove={() => removeItem(item)}
               />
             );
@@ -249,20 +333,29 @@ export function ChecklistSection({
         <div className="flex items-center gap-2">
           <Plus aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
           <input
+            ref={addInputRef}
             type="text"
             aria-label="Add checklist item"
             value={quickAddTitle}
             maxLength={255}
-            disabled={disabled || isTitleEditing}
-            onChange={(event) => setQuickAddTitle(event.currentTarget.value)}
+            disabled={blocked || isTitleEditing}
+            readOnly={pending}
+            onChange={(event) => {
+              if (mutationIsPending()) return;
+              setQuickAddTitle(event.currentTarget.value);
+            }}
             onKeyDown={(event) => {
+              if (mutationIsPending()) {
+                if (event.key === 'Enter') event.preventDefault();
+                return;
+              }
               if (event.key === 'Enter') {
                 event.preventDefault();
                 addItem();
               }
             }}
             placeholder="Add an item…"
-            className="min-h-10 min-w-0 flex-1 rounded-md border border-border bg-background px-3 text-base text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            className="min-h-10 min-w-0 flex-1 rounded-md border border-border bg-background px-3 text-base text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 read-only:cursor-not-allowed read-only:opacity-50"
           />
         </div>
       )}
@@ -271,17 +364,16 @@ export function ChecklistSection({
           <p>Could not save checklist changes.</p>
           <button
             type="button"
-            disabled={disabled}
-            onClick={() => {
-              if (retryRef.current) void run(retryRef.current);
-            }}
-            className="rounded-md border border-border px-3 py-1.5 font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={blocked}
+            aria-disabled={pending || undefined}
+            onClick={retryChecklistAction}
+            className="rounded-md border border-border px-3 py-1.5 font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           >
             Retry checklist change
           </button>
         </div>
       )}
-      {checklist.isPending && (
+      {pending && (
         <p role="status" className="text-sm text-muted-foreground">
           Saving checklist…
         </p>
@@ -289,8 +381,10 @@ export function ChecklistSection({
       <ChecklistUndo
         key={removedItem?.id ?? 'none'}
         removedItem={removedItem}
+        pending={pending}
         onUndo={undoRemovedItem}
         onDismiss={dismissUndo}
+        onExpire={expireUndo}
       />
     </section>
   );
