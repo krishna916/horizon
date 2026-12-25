@@ -77,7 +77,7 @@ function resolveReturnFocusTarget(
       target = noteTarget;
     }
   }
-  if (!target) target = pageFocus?.resolveCurrentTarget?.(snapshot.pathname) ?? null;
+  target ??= pageFocus?.resolveCurrentTarget?.(snapshot.pathname) ?? null;
   return target;
 }
 
