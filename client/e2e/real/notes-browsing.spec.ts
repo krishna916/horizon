@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { Browser, Page } from '@playwright/test';
+import type { Browser, Locator, Page } from '@playwright/test';
 import { expect, test } from '../support/fixtures';
 import { holdRequest } from '../support/network';
 import { loginUser, registerUser } from '../support/users';
 import { expectUiInvariants } from '../support/ui-invariants';
+import { pressAndExpectFocus } from '../support/keyboard';
 import type { Owner } from '../support/fixtures';
 
 type LoginCredentials = Pick<Owner, 'email' | 'password'>;
@@ -81,6 +82,23 @@ async function expectNoteVisible(page: Page, title: string, body: string): Promi
   await expect(page.getByText(body, { exact: true })).toBeVisible();
 }
 
+async function expectFullyVisibleInMain(target: Locator) {
+  await expect
+    .poll(() =>
+      target.evaluate((element) => {
+        const main = element.closest('main');
+        if (!(main instanceof HTMLElement)) return false;
+        const mainRect = main.getBoundingClientRect();
+        const targetRect = element.getBoundingClientRect();
+        return (
+          targetRect.top >= mainRect.top + main.clientTop + 4 &&
+          targetRect.bottom <= mainRect.top + main.clientTop + main.clientHeight - 4
+        );
+      })
+    )
+    .toBe(true);
+}
+
 test(
   'opens an owned Note directly and from the browser, preserving it across reload and back navigation',
   { tag: ['@AC-70.2'] },
@@ -108,34 +126,71 @@ test(
     expect(persisted.note?.title).toBe(title);
     expect(persisted.note?.content).toEqual(textDocument(body));
 
-    await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
-    await expect(page).toHaveURL(/\/notes\/?$/);
     const cardLink = page
       .getByRole('list', { name: 'Notes cards' })
       .getByRole('link', { name: title });
+    const backToNotes = page.getByRole('button', { name: 'Back to Notes', exact: true });
+    await backToNotes.focus();
+    await pressAndExpectFocus(page, 'Enter', cardLink, {
+      target: backToNotes,
+      step: 'after returning to the Notes cards list',
+    });
+    await expect(page).toHaveURL(/\/notes\/?$/);
     await expect(cardLink).toBeVisible();
-    // known defect #144: Back to Notes can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after returning to the Notes cards list',
-      allowBodyFocus: true,
     });
 
-    await cardLink.click();
+    await pressAndExpectFocus(page, 'Enter', backToNotes, {
+      target: cardLink,
+      step: 'after opening the owned Note from its card',
+    });
     await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
     await expectNoteVisible(page, title, body);
-    // known defect #144: the activated Note link unmounts after route change.
     await expectUiInvariants(page, {
       step: 'after opening the owned Note from its card',
-      allowBodyFocus: true,
     });
-    await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
+    await pressAndExpectFocus(page, 'Enter', cardLink, {
+      target: backToNotes,
+      step: 'after returning to the owned Note card list',
+    });
     await expect(page).toHaveURL(/\/notes\/?$/);
     await expect(
       page.getByRole('list', { name: 'Notes cards' }).getByRole('link', { name: title })
     ).toBeVisible();
-    // known defect #144: Back to Notes can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after returning to the owned Note card list',
+    });
+  }
+);
+
+test(
+  'deep-linking to an owned Note leaves focus alone',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    const created = await api.createNote({ title: uniqueTitle('Deep-linked Note') });
+    await page.goto(`/notes/${created.id}`);
+    await expect(page.getByRole('textbox', { name: 'Note title' })).toBeVisible();
+    await expect(page.locator('body')).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after direct deep link to an owned Note',
+      allowBodyFocus: true,
+    });
+  }
+);
+
+test(
+  'reloading an owned Note leaves focus alone',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    const created = await api.createNote({ title: uniqueTitle('Reloaded Note') });
+    await page.goto(`/notes/${created.id}`);
+    await expect(page.getByRole('textbox', { name: 'Note title' })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('textbox', { name: 'Note title' })).toBeVisible();
+    await expect(page.locator('body')).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after reloading an owned Note',
       allowBodyFocus: true,
     });
   }
@@ -193,22 +248,25 @@ test(
       allowBodyFocus: true,
     });
 
-    await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
+    const backToNotes = page.getByRole('button', { name: 'Back to Notes', exact: true });
+    const notesHeading = page.getByRole('heading', { name: 'Notes', level: 1 });
+    await backToNotes.focus();
+    await pressAndExpectFocus(page, 'Enter', notesHeading, {
+      target: backToNotes,
+      step: 'after returning to the empty Notes list',
+    });
     await expect(page).toHaveURL(/\/notes\/?$/);
     await expect(page.getByRole('heading', { name: 'No active notes yet' })).toBeVisible();
     await expect(page.getByText('Your notes will appear here.')).toBeVisible();
     await expect(page.getByText(title, { exact: true })).toHaveCount(0);
     await expect(page.getByText(body, { exact: true })).toHaveCount(0);
-    // known defect #144: Back to Notes can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after returning to the empty Notes list',
-      allowBodyFocus: true,
     });
   }
 );
 
-// Known defect #144: opening a Note from its card can leave focus on body after the route changes.
-test.fail('moves focus off body after opening a Note from its card', async ({ api, page }) => {
+test('opening a Note from its card focuses Back to Notes', async ({ api, page }) => {
   const title = uniqueTitle('Note link focus');
   const body = 'The Note opened from a card.';
   const created = await api.createNote({ title, content: textDocument(body) });
@@ -218,15 +276,317 @@ test.fail('moves focus off body after opening a Note from its card', async ({ ap
     .getByRole('list', { name: 'Notes cards' })
     .getByRole('link', { name: title });
   await expect(cardLink).toBeVisible();
-  await cardLink.click();
+  const backToNotes = page.getByRole('button', { name: 'Back to Notes', exact: true });
+  await cardLink.focus();
+  await pressAndExpectFocus(page, 'Enter', backToNotes, {
+    target: cardLink,
+    step: 'after opening a Note from its card',
+  });
   await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
   await expectNoteVisible(page, title, body);
-  expect(
-    await page.evaluate(
-      () => document.activeElement === document.body || document.activeElement === null
-    )
-  ).toBe(false);
+  await expectUiInvariants(page, { step: 'after opening a Note from its card' });
+  await expect(backToNotes).toBeFocused();
 });
+
+test(
+  'BUG-144.17 opens Notes targets and returns to the exact card across sizes and views',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    for (const viewport of [
+      { width: 390, height: 800 },
+      { width: 1280, height: 900 },
+    ]) {
+      for (const view of ['Cards', 'List'] as const) {
+        const title = uniqueTitle(`Page focus ${viewport.width} ${view}`);
+        const created = await api.createNote({ title, content: textDocument('Focus test body.') });
+        await page.setViewportSize(viewport);
+        await page.goto('/notes');
+        await expectUiInvariants(page, {
+          step: `after direct navigation to Notes at ${viewport.width}x${viewport.height}`,
+          allowBodyFocus: true,
+        });
+
+        const viewButton = page.getByRole('button', { name: view, exact: true });
+        await viewButton.focus();
+        await pressAndExpectFocus(page, 'Enter', viewButton, {
+          target: viewButton,
+          step: `after selecting ${view} at ${viewport.width}x${viewport.height}`,
+        });
+        const list = page.getByRole('list', {
+          name: view === 'Cards' ? 'Notes cards' : 'Notes list',
+        });
+        const noteLink = list.locator(`[data-note-id="${created.id}"] a[href]`);
+        const backToNotes = page.getByRole('button', { name: 'Back to Notes', exact: true });
+
+        await expect(noteLink).toBeVisible();
+        await noteLink.focus();
+        await pressAndExpectFocus(page, 'Enter', backToNotes, {
+          target: noteLink,
+          step: `after opening a ${view} Note at ${viewport.width}x${viewport.height}`,
+        });
+        await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
+        await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
+        await expectUiInvariants(page, {
+          step: `after opening the Note from ${view} at ${viewport.width}x${viewport.height}`,
+        });
+
+        await pressAndExpectFocus(page, 'Enter', noteLink, {
+          target: backToNotes,
+          step: `after returning to the ${view} Note at ${viewport.width}x${viewport.height}`,
+        });
+        await expect(noteLink).toBeVisible();
+        await expectUiInvariants(page, {
+          step: `after returning to the ${view} Note at ${viewport.width}x${viewport.height}`,
+        });
+
+        await pressAndExpectFocus(page, 'Enter', backToNotes, {
+          target: noteLink,
+          step: `after reopening the ${view} Note before browser history at ${viewport.width}x${viewport.height}`,
+        });
+        await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
+        await page.goBack();
+        await expect(page).toHaveURL(/\/notes\/?$/);
+        await expect(noteLink).toBeFocused();
+        await expectUiInvariants(page, {
+          step: `after browser Back to the ${view} Note at ${viewport.width}x${viewport.height}`,
+        });
+        await page.goForward();
+        await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
+        await expect(backToNotes).toBeFocused();
+        await page.goBack();
+        await expect(noteLink).toBeFocused();
+      }
+    }
+  }
+);
+
+test(
+  'BUG-144.17 keeps focus and typing in the New note title across first-save promotion',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    for (const viewport of [
+      { width: 390, height: 800 },
+      { width: 1280, height: 900 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.goto('/notes');
+      await expectUiInvariants(page, {
+        step: `before creating a Note at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+      const newNote = page.getByRole('link', { name: 'New note', exact: true });
+      const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+      await newNote.focus();
+      await pressAndExpectFocus(page, 'Enter', title, {
+        target: newNote,
+        step: `after opening New note at ${viewport.width}x${viewport.height}`,
+      });
+      await page.keyboard.type(`First${viewport.width}`);
+      await expect(page).toHaveURL(/\/notes\/[1-9]\d*$/);
+      await expect(title).toBeFocused();
+      await page.keyboard.type('continued');
+      await expect(title).toHaveValue(`First${viewport.width}continued`);
+      const noteId = Number(new URL(page.url()).pathname.split('/').at(-1));
+      expect(Number.isSafeInteger(noteId)).toBe(true);
+      await expect
+        .poll(async () => (await api.getNote(noteId)).note?.title)
+        .toBe(`First${viewport.width}continued`);
+      await expectUiInvariants(page, {
+        step: `after typing through Note promotion at ${viewport.width}x${viewport.height}`,
+      });
+    }
+  }
+);
+
+test(
+  'BUG-144.17 restores focus to a Note card with its outline visible after a scrolled return',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    const seeded = await Promise.all(
+      Array.from({ length: 18 }, (_, index) =>
+        api.createNote({ title: uniqueTitle(`Scrolled Note ${index}`) })
+      )
+    );
+    const lastNote = seeded.at(-1);
+    if (!lastNote) throw new Error('The final seeded Note is required');
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto('/notes');
+    const list = page.getByRole('list', { name: 'Notes cards' });
+    const noteLink = list.locator(`[data-note-id="${lastNote.id}"] a[href]`);
+    await expect(noteLink).toBeVisible();
+    await noteLink.scrollIntoViewIfNeeded();
+    const backToNotes = page.getByRole('button', { name: 'Back to Notes', exact: true });
+    await noteLink.focus();
+    await pressAndExpectFocus(page, 'Enter', backToNotes, { target: noteLink });
+    await pressAndExpectFocus(page, 'Enter', noteLink, { target: backToNotes });
+    await expect(noteLink).toBeInViewport({ ratio: 1 });
+    await expect(noteLink).toBeFocused();
+    await expectFullyVisibleInMain(noteLink);
+    await expectUiInvariants(page, { step: 'after returning to a scrolled Note card' });
+  }
+);
+
+test(
+  'BUG-144.17 keeps focus on the Note card when browser Back immediately returns from the editor',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    const title = uniqueTitle('Immediate Note return');
+    const note = await api.createNote({ title });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    const noteLink = page.locator(`[data-note-id="${note.id}"] a[href]`);
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('input[aria-label="Note title"]')) return;
+        observer.disconnect();
+        document.documentElement.dataset.immediateNoteBackTriggered = 'true';
+        window.history.back();
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+    });
+
+    await noteLink.focus();
+    await pressAndExpectFocus(page, 'Enter', noteLink, {
+      target: noteLink,
+      step: 'after the Note title mounts and browser Back immediately returns to the list',
+    });
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.documentElement.dataset.immediateNoteBackTriggered === 'true')
+      )
+      .toBe(true);
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    await expect(noteLink).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after browser Back immediately returns from the Note editor',
+    });
+  }
+);
+
+test(
+  'BUG-144.17 returns to the Notes heading when the open Note leaves the active collection',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    const archivedTitle = uniqueTitle('Archived while open');
+    await api.createNote({ title: uniqueTitle('Remaining active Note') });
+    const created = await api.createNote({ title: archivedTitle });
+    await page.goto('/notes');
+    const card = page.locator(`[data-note-id="${created.id}"]`);
+    const cardLink = card.locator('a[href]');
+    const backToNotes = page.getByRole('button', { name: 'Back to Notes', exact: true });
+    await cardLink.focus();
+    await pressAndExpectFocus(page, 'Enter', backToNotes, { target: cardLink });
+
+    await page.getByRole('button', { name: 'Archive', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
+    await expect
+      .poll(async () => (await api.getNote(created.id)).note?.archivedAt)
+      .toEqual(expect.any(String));
+
+    const notesHeading = page.getByRole('heading', { name: 'Notes', level: 1 });
+    await backToNotes.focus();
+    await pressAndExpectFocus(page, 'Enter', notesHeading, {
+      target: backToNotes,
+      step: 'after returning from a Note that left the Active collection',
+    });
+    await expect(cardLink).toHaveCount(0);
+    await expectUiInvariants(page, {
+      step: 'after returning from a Note that left the Active collection',
+    });
+  }
+);
+
+test(
+  'BUG-144.17 returns from editor Trash to the first collection control by keyboard',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    for (const viewport of [
+      { width: 390, height: 800 },
+      { width: 1280, height: 900 },
+    ]) {
+      const trashTitle = uniqueTitle(`Trash from editor ${viewport.width}`);
+      const created = await api.createNote({ title: trashTitle });
+      await api.createNote({ title: uniqueTitle(`Keep after Trash ${viewport.width}`) });
+      await page.setViewportSize(viewport);
+      await page.goto('/notes');
+      const cardLink = page.locator(`[data-note-id="${created.id}"] a[href]`);
+      const backToNotes = page.getByRole('button', { name: 'Back to Notes', exact: true });
+      await cardLink.focus();
+      await pressAndExpectFocus(page, 'Enter', backToNotes, {
+        target: cardLink,
+        step: `after opening a Note for Trash at ${viewport.width}x${viewport.height}`,
+      });
+
+      const moreActions = page.getByRole('button', {
+        name: `More actions for ${trashTitle}`,
+        exact: true,
+      });
+      const moveToTrashMenuItem = page.getByRole('menuitem', {
+        name: 'Move to Trash',
+        exact: true,
+      });
+      await moreActions.focus();
+      await pressAndExpectFocus(page, 'Enter', moveToTrashMenuItem, {
+        target: moreActions,
+        step: `after opening Note actions at ${viewport.width}x${viewport.height}`,
+      });
+      const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+      await pressAndExpectFocus(page, 'Enter', cancel, {
+        target: moveToTrashMenuItem,
+        step: `after opening the Note Trash dialog at ${viewport.width}x${viewport.height}`,
+      });
+      const confirmButton = page.getByRole('button', { name: /^(Move to Trash|Moving…)$/ });
+      await pressAndExpectFocus(page, 'Tab', confirmButton, {
+        target: cancel,
+        step: `after tabbing to confirm Note Trash at ${viewport.width}x${viewport.height}`,
+      });
+      const firstCollectionButton = page.locator('[data-note-collection-controls] button').first();
+      await pressAndExpectFocus(page, 'Enter', firstCollectionButton, {
+        target: confirmButton,
+        step: `after moving a Note to Trash at ${viewport.width}x${viewport.height}`,
+      });
+      await expect(page).toHaveURL(/\/notes\/?$/);
+      await expect(firstCollectionButton).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after returning from editor Trash at ${viewport.width}x${viewport.height}`,
+      });
+    }
+  }
+);
+
+test(
+  'BUG-144.17 returns from editor Trash to the first collection control when the collection is empty',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    const title = uniqueTitle('Final Note moved to Trash');
+    const created = await api.createNote({ title });
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto('/notes');
+    const noteLink = page.locator(`[data-note-id="${created.id}"] a[href]`);
+    const back = page.getByRole('button', { name: 'Back to Notes', exact: true });
+    await noteLink.focus();
+    await pressAndExpectFocus(page, 'Enter', back, { target: noteLink });
+
+    const moreActions = page.getByRole('button', {
+      name: `More actions for ${title}`,
+      exact: true,
+    });
+    const moveToTrash = page.getByRole('menuitem', { name: 'Move to Trash', exact: true });
+    await moreActions.focus();
+    await pressAndExpectFocus(page, 'Enter', moveToTrash, { target: moreActions });
+
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    const confirm = page.getByRole('button', { name: /^(Move to Trash|Moving…)$/ });
+    const firstCollectionButton = page.locator('[data-note-collection-controls] button').first();
+    await pressAndExpectFocus(page, 'Enter', cancel, { target: moveToTrash });
+    await pressAndExpectFocus(page, 'Tab', confirm, { target: cancel });
+    await pressAndExpectFocus(page, 'Enter', firstCollectionButton, { target: confirm });
+    await expect(noteLink).toHaveCount(0);
+    await expect(firstCollectionButton).toBeVisible();
+    await expectUiInvariants(page, { step: 'after moving the final Note to Trash' });
+  }
+);
 
 test(
   'keeps the Notes view preference per user across reload, navigation, and account switch',

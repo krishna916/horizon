@@ -248,6 +248,54 @@ for (const viewport of TASK_RETURN_VIEWPORTS) {
 }
 
 test(
+  'BUG-144.16 keeps the Task row focused when browser Back immediately returns from the full page',
+  { tag: ['@BUG-144.16'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Immediate full-page Task return' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const row = page.getByRole('button', {
+      name: `Open ${task.title} ${task.key}`,
+      exact: true,
+    });
+
+    await expect(row).toBeVisible();
+    await row.focus();
+    await pressAndExpectFocus(page, 'Enter', row, { target: row });
+    await expect(page.getByRole('button', { name: 'Open full page', exact: true })).toBeVisible();
+
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const taskPage = document.querySelector('[data-task-back]')?.parentElement;
+        if (!taskPage?.querySelector('[data-task-field-read="title"]')) return;
+        observer.disconnect();
+        document.documentElement.dataset.immediateTaskBackTriggered = 'true';
+        window.history.back();
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+    });
+
+    const openFullPage = page.getByRole('button', { name: 'Open full page', exact: true });
+    await openFullPage.focus();
+    await pressAndExpectFocus(page, 'Enter', row, {
+      target: openFullPage,
+      step: 'after the full-page Task title mounts and browser Back immediately returns',
+    });
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.documentElement.dataset.immediateTaskBackTriggered === 'true')
+      )
+      .toBe(true);
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+    await expect(row).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after browser Back immediately returns from the full-page Task',
+    });
+  }
+);
+
+test(
   'returns to a scrolled Task row without losing the list position',
   { tag: ['@BUG-144.16'] },
   async ({ api, page }) => {

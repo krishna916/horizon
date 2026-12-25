@@ -13,6 +13,7 @@ import { useTaskDetail } from './useTaskDetail';
 interface TaskDetailSurfaceProps {
   readonly taskId: number | null;
   readonly surface: 'panel' | 'page';
+  readonly routePathname?: string;
   readonly onClose?: () => void;
   readonly onOpenFullPage?: () => void;
   readonly onCompletionIntent?: (taskId: number, completed: boolean) => void;
@@ -24,6 +25,7 @@ interface TaskDetailSurfaceProps {
 export function TaskDetailSurface({
   taskId,
   surface,
+  routePathname,
   onClose,
   onOpenFullPage,
   onCompletionIntent,
@@ -45,7 +47,11 @@ export function TaskDetailSurface({
     surface === 'page' &&
     !currentUser.isPending &&
     (currentUser.isError || !validTaskId || !taskQuery.isPending);
-  usePageFocusTarget(resolvePageFocusTarget, pageFocusReady);
+  usePageFocusTarget(
+    routePathname ?? (surface === 'page' ? `/tasks/${taskId ?? ''}` : '/tasks'),
+    resolvePageFocusTarget,
+    pageFocusReady
+  );
   const cachedDetailView =
     validTaskId && currentUser.data && taskQuery.data && taskQuery.data.deletedAt === null ? (
       <TaskDetailView

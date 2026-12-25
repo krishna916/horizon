@@ -50,6 +50,9 @@ criteria:
   - id: BUG-144.16
     text: 'Back to Tasks, browser Back, and Forward keep focus on the Task row or title from the focus target table.'
     level: e2e
+  - id: BUG-144.17
+    text: 'Opening a Note, creating a New note, and returning to Notes focus the target from the focus table.'
+    level: e2e
   - id: BUG-144.18
     text: 'Login, Register, sign-in and sign-out focus the heading.'
     level: e2e

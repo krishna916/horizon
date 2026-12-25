@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import type { AuthSessionPhase } from '@/user/session/AuthSessionProvider';
 import { useNoteList } from './queries';
@@ -9,6 +9,8 @@ import { NoteListRow } from './NoteListRow';
 import type { NoteCollection, NoteSort, NoteSummary, NoteViewMode } from './types';
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import { parseNoteId } from './noteNavigation';
+import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
+import type { PageArrival } from '@/lib/PageFocusContext';
 
 const skeletonIds = Array.from({ length: 8 }, (_, index) => `note-skeleton-${index + 1}`);
 type NotesListQuery = ReturnType<typeof useNoteList>;
@@ -327,7 +329,7 @@ function NoteResults({
 export function NotesWorkspacePage() {
   const { phase, verifiedUserId, verifySession } = useAuthSession();
   const recoveryContext = useNoteDraftRecovery();
-  const { state, setCollection, setSort, setView, rememberScroll } = useNotesBrowse();
+  const { state, setCollection, setSort, setView, getScrollTop, rememberScroll } = useNotesBrowse();
   const userId = phase === 'verified' ? (verifiedUserId ?? undefined) : undefined;
   const query = useNoteList(userId, state.collection, state.sort);
   const rootRef = useRef<HTMLElement>(null);
@@ -354,13 +356,13 @@ export function NotesWorkspacePage() {
   }, [rememberScroll]);
 
   useLayoutEffect(() => {
-    if (!query.isSuccess || restoredRef.current) return;
+    if (!(query.isSuccess || query.isError) || restoredRef.current) return;
     const main = getMain(rootRef.current);
     if (!main) return;
     mainRef.current = main;
-    if (main.scrollTop !== state.scrollTop) main.scrollTop = state.scrollTop;
+    if (main.scrollTop !== getScrollTop()) main.scrollTop = getScrollTop();
     restoredRef.current = true;
-  }, [query.isSuccess, state.scrollTop]);
+  }, [getScrollTop, query.isError, query.isSuccess]);
 
   useLayoutEffect(() => {
     const browseKey = `${state.collection}:${state.sort}`;
@@ -382,8 +384,28 @@ export function NotesWorkspacePage() {
       return;
     }
 
-    if (main !== null) main.scrollTop = state.scrollTop;
-  }, [phase, rememberScroll, state.scrollTop]);
+    if (main !== null) main.scrollTop = getScrollTop();
+  }, [getScrollTop, phase, rememberScroll]);
+
+  const resolvePageFocusTarget = useCallback((arrival: PageArrival): HTMLElement | null => {
+    const noteId = /^\/notes\/([1-9]\d*)\/?$/.exec(arrival.from)?.[1];
+    const noteLink = noteId
+      ? document.querySelector<HTMLElement>(`[data-note-id="${noteId}"] a[href]`)
+      : null;
+    if (noteLink) {
+      noteLink.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      return noteLink;
+    }
+    return document.querySelector<HTMLElement>('#notes-heading');
+  }, []);
+  usePageFocusTarget(
+    '/notes',
+    resolvePageFocusTarget,
+    phase === 'verified' &&
+      userId !== undefined &&
+      (query.isSuccess || query.isError) &&
+      !query.isFetching
+  );
 
   return (
     <>
@@ -393,7 +415,8 @@ export function NotesWorkspacePage() {
             <div>
               <h1
                 id="notes-heading"
-                className="text-4xl font-medium leading-tight tracking-tight text-foreground"
+                tabIndex={-1}
+                className="text-4xl font-medium leading-tight tracking-tight text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 Notes
               </h1>

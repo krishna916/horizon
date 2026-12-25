@@ -8,6 +8,8 @@ import { NoteEditorPage } from './NoteEditorPage';
 import { NoteImageResourcesProvider } from './images/NoteImageResourcesContext';
 import { isTrustedNoteOrigin, parseNoteId } from './noteNavigation';
 import type { NoteDetail } from './types';
+import { usePageFocus } from '@/lib/usePageFocusTarget';
+import { readHistoryLocationKey } from '@/lib/pageFocusNavigation';
 
 function getEditorIdentity(
   routeNoteId: string | null,
@@ -43,6 +45,7 @@ function resolveOwner(
 }
 
 export function NotesRoute() {
+  const { override } = usePageFocus();
   const { phase, verifiedUserId, ownerRevision } = useAuthSession();
   const [lastVerifiedOwner, setLastVerifiedOwner] = useState<{
     userId: number;
@@ -133,13 +136,16 @@ export function NotesRoute() {
                         noteId
                       );
                 if (options?.focusCollection) {
-                  await navigate({ to: '/notes', replace: true });
-                  await new Promise<void>((resolve) => {
-                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                  const clearOverride = override(() => {
+                    return document.querySelector<HTMLElement>(
+                      '[data-note-collection-controls] button'
+                    );
                   });
-                  document
-                    .querySelector<HTMLElement>('[data-note-collection-controls] button')
-                    ?.focus();
+                  try {
+                    await navigate({ to: '/notes', replace: true });
+                  } finally {
+                    clearOverride();
+                  }
                 } else if (trustedOrigin) {
                   router.history.back();
                 } else {
@@ -153,6 +159,10 @@ export function NotesRoute() {
                   params: { id: String(note.id) },
                   replace: true,
                   state: {
+                    horizonNotePromotion: {
+                      noteId: note.id,
+                      fromLocationKey: readHistoryLocationKey(router.state.location.state) ?? '',
+                    },
                     horizonNoteNavigation: trustedNewOrigin
                       ? { kind: 'from-workspace', noteId: note.id }
                       : undefined,

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useNotesBrowse } from '@/note/NotesBrowseContext';
@@ -17,10 +17,16 @@ const route = vi.hoisted(() => ({
   locationState: {} as Record<string, unknown>,
   navigate: vi.fn(),
   back: vi.fn(),
+  override: vi.fn(),
 }));
 
 vi.mock('@/user/session/AuthSessionProvider', () => ({
   useAuthSession: () => session.value,
+}));
+
+vi.mock('@/lib/usePageFocusTarget', () => ({
+  usePageFocus: () => ({ override: route.override }),
+  usePageFocusTarget: vi.fn(),
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -32,7 +38,12 @@ vi.mock('@tanstack/react-router', () => ({
     select: (state: { location: { pathname: string; key: string } }) => unknown;
   }) => select({ location: { pathname: route.pathname, key: route.locationKey } }),
   useRouter: () => ({
-    state: { location: { state: route.locationState } },
+    state: {
+      location: {
+        state: { ...route.locationState, __TSR_key: route.locationKey },
+        key: route.locationKey,
+      },
+    },
     history: { back: route.back },
   }),
   useNavigate: () => route.navigate,
@@ -54,12 +65,18 @@ vi.mock('./NoteEditorPage', () => ({
   }: {
     identityKey: string;
     onCreated: (note: { id: number }) => void;
-    onBack: () => void;
+    onBack: (options?: { focusCollection?: boolean }) => void | Promise<void>;
   }) => (
     <>
       <output data-testid="editor-identity">{identityKey}</output>
-      <button type="button" onClick={onBack}>
+      <button type="button" onClick={() => void onBack()}>
         Back to Notes
+      </button>
+      <button
+        type="button"
+        onClick={() => void Promise.resolve(onBack({ focusCollection: true })).catch(() => {})}
+      >
+        Trash to collection
       </button>
       <button type="button" onClick={() => onCreated({ id: 501 } as never)}>
         Create done
@@ -73,6 +90,9 @@ function BrowseProbe() {
   return (
     <>
       <output data-testid="browse-state">{`${state.collection}:${state.view}`}</output>
+      <div data-note-collection-controls>
+        <button type="button">Active 0</button>
+      </div>
       <button type="button" onClick={() => setCollection('archived')}>
         Archive filter
       </button>
@@ -88,6 +108,7 @@ describe('NotesRoute session ownership', () => {
     route.locationState = {};
     route.navigate.mockReset();
     route.back.mockReset();
+    route.override.mockReset();
   });
 
   it('gates an initially unverified Notes route until an owner is available', () => {
@@ -145,6 +166,42 @@ describe('NotesRoute session ownership', () => {
     main.remove();
   });
 
+  it('clears a collection focus override when the guarded navigation is blocked', async () => {
+    const clearOverride = vi.fn();
+    route.override.mockReturnValue(clearOverride);
+    route.navigate.mockRejectedValueOnce(new Error('navigation blocked'));
+    route.pathname = '/notes/501';
+    render(<NotesRoute />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Trash to collection' }));
+
+    await waitFor(() => expect(clearOverride).toHaveBeenCalledOnce());
+    expect(route.override).toHaveBeenCalledWith(expect.any(Function));
+  });
+
+  it('uses the first collection control after editor Trash even when the collection is empty', async () => {
+    const clearOverride = vi.fn();
+    route.override.mockReturnValue(clearOverride);
+    let finishNavigation!: () => void;
+    route.navigate.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finishNavigation = resolve;
+      })
+    );
+    route.pathname = '/notes/501';
+    const view = render(<NotesRoute />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Trash to collection' }));
+    await waitFor(() => expect(route.navigate).toHaveBeenCalledOnce());
+    route.pathname = '/notes';
+    view.rerender(<NotesRoute />);
+    finishNavigation();
+    await waitFor(() => expect(clearOverride).toHaveBeenCalledOnce());
+
+    const resolver = route.override.mock.calls[0]?.[0] as () => HTMLElement | null;
+    expect(resolver()).toBe(screen.getByRole('button', { name: 'Active 0' }));
+  });
+
   it('carries workspace origin through create only when the new route was trusted', () => {
     const view = render(<NotesRoute />);
     route.pathname = '/notes/new';
@@ -152,7 +209,12 @@ describe('NotesRoute session ownership', () => {
     view.rerender(<NotesRoute />);
     fireEvent.click(screen.getByRole('button', { name: 'Create done' }));
     expect(route.navigate).toHaveBeenLastCalledWith(
-      expect.objectContaining({ state: { horizonNoteNavigation: undefined } })
+      expect.objectContaining({
+        state: {
+          horizonNotePromotion: { noteId: 501, fromLocationKey: 'workspace' },
+          horizonNoteNavigation: undefined,
+        },
+      })
     );
 
     route.pathname = '/notes/new';
@@ -161,7 +223,10 @@ describe('NotesRoute session ownership', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create done' }));
     expect(route.navigate).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        state: { horizonNoteNavigation: { kind: 'from-workspace', noteId: 501 } },
+        state: {
+          horizonNotePromotion: { noteId: 501, fromLocationKey: 'workspace' },
+          horizonNoteNavigation: { kind: 'from-workspace', noteId: 501 },
+        },
       })
     );
   });

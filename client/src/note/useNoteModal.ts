@@ -1,8 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-
-function isNewNotePromotion(fromPathname: string, toPathname: string): boolean {
-  return fromPathname === '/notes/new' && /^\/notes\/[1-9]\d*$/.test(toPathname);
-}
+import { isNewNotePromotion, readHistoryLocationKey } from '@/lib/pageFocusNavigation';
 
 export function useNoteModal(
   open: boolean,
@@ -25,6 +22,7 @@ export function useNoteModal(
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const openedPathname = window.location.pathname;
+    const openedLocationKey = readHistoryLocationKey(window.history.state);
 
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.setAttribute('open', '');
@@ -82,7 +80,12 @@ export function useNoteModal(
       const currentPathname = window.location.pathname;
       if (
         currentPathname !== openedPathname &&
-        !isNewNotePromotion(openedPathname, currentPathname)
+        !isNewNotePromotion(
+          openedPathname,
+          currentPathname,
+          window.history.state,
+          openedLocationKey
+        )
       ) {
         return;
       }

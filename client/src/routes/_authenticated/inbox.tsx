@@ -8,7 +8,7 @@ export const Route = createFileRoute('/_authenticated/inbox')({
 
 function InboxPlaceholder() {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  usePageFocusTarget(() => headingRef.current);
+  usePageFocusTarget('/inbox', () => headingRef.current);
 
   return (
     <div className="p-8">

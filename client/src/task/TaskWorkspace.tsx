@@ -343,7 +343,7 @@ export function TaskWorkspace({
     },
     [panelLayoutIsOverlay, panelTitleReady, selection]
   );
-  usePageFocusTarget(resolvePageFocusTarget, pageFocusReady);
+  usePageFocusTarget('/tasks', resolvePageFocusTarget, pageFocusReady);
 
   const handleOverlayWidthChange = useCallback(
     (isOverlay: boolean) => {

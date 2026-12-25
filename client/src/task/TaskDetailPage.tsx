@@ -27,7 +27,12 @@ export function TaskDetailPage({
         <ArrowLeft aria-hidden="true" className="size-4" />
         Back to Tasks
       </button>
-      <TaskDetailSurface taskId={taskId} surface="page" onDeleted={onDeleted} />
+      <TaskDetailSurface
+        taskId={taskId}
+        routePathname={`/tasks/${rawId}`}
+        surface="page"
+        onDeleted={onDeleted}
+      />
     </div>
   );
 }

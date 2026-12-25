@@ -8,7 +8,7 @@ export const Route = createFileRoute('/_authenticated/today')({
 
 function TodayPlaceholder() {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  usePageFocusTarget(() => headingRef.current);
+  usePageFocusTarget('/today', () => headingRef.current);
 
   return (
     <div className="p-8">

@@ -297,10 +297,9 @@ test(
     await expect(page.getByRole('dialog')).toContainText('Leave without adding these Tags?');
     await page.getByRole('button', { name: 'Discard Tags and Leave', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
-    // known defect #144: leaving after an unmounted action can leave focus on body.
+    await expect(page.getByRole('heading', { name: 'Notes', level: 1 })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after discarding staged Note Tags',
-      allowBodyFocus: true,
     });
     expect(
       requests.filter((request) => ['POST', 'PATCH', 'DELETE'].includes(request.method))
@@ -420,12 +419,12 @@ test(
 
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page.getByRole('list', { name: 'Notes cards' })).toBeVisible();
-    // known defect #144: Back to Notes can leave focus on body.
+    const card = page.locator('article[data-note-row]').filter({ hasText: title });
+    const cardLink = card.locator('a[href]');
+    await expect(cardLink).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after returning to Note Cards from tag editor',
-      allowBodyFocus: true,
     });
-    const card = page.locator('article[data-note-row]').filter({ hasText: title });
     const cardTagGroup = card.locator('[aria-label="Note Tags"]');
     await expect(cardTagGroup).toHaveText(orderedChipText([...expectedNames.slice(0, 2), '+1']));
 

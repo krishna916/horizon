@@ -132,10 +132,9 @@ test(
     await expectUiInvariants(page, { step: 'after selecting the List view' });
     await page.getByRole('link', { name: /Seeded list note/ }).click();
     await expect(page).toHaveURL(new RegExp(`/notes/${seeded.id}$`));
-    // known defect #144: the activated Note link unmounts after route change.
+    await expect(page.getByRole('button', { name: 'Back to Notes', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after opening the seeded List Note',
-      allowBodyFocus: true,
     });
 
     const updateResponse = page.waitForResponse((response) => {
@@ -156,10 +155,9 @@ test(
       'true'
     );
     await expect(page.getByRole('link', { name: /Edited list note/ })).toBeVisible();
-    // known defect #144: Back to Notes can leave focus on body.
+    await expect(page.locator(`[data-note-id="${seeded.id}"] a[href]`)).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after returning to the edited List Note',
-      allowBodyFocus: true,
     });
     await page.reload();
     await expect(page.getByRole('link', { name: /Edited list note/ })).toBeVisible();
@@ -184,10 +182,9 @@ test(
     await expectUiInvariants(page, { step: 'after selecting the Cards view' });
     await page.getByRole('link', { name: /Seeded card note/ }).click();
     await expect(page).toHaveURL(new RegExp(`/notes/${seeded.id}$`));
-    // known defect #144: the activated Note link unmounts after route change.
+    await expect(page.getByRole('button', { name: 'Back to Notes', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after opening the seeded Cards Note',
-      allowBodyFocus: true,
     });
 
     const updateResponse = page.waitForResponse((response) => {
@@ -208,10 +205,9 @@ test(
       'true'
     );
     await expect(page.getByRole('link', { name: /Edited card note/ })).toBeVisible();
-    // known defect #144: Back to Notes can leave focus on body.
+    await expect(page.locator(`[data-note-id="${seeded.id}"] a[href]`)).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after returning to the edited Cards Note',
-      allowBodyFocus: true,
     });
     await page.reload();
     await expect(page.getByRole('link', { name: /Edited card note/ })).toBeVisible();

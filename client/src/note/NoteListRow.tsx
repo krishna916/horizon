@@ -20,12 +20,16 @@ export function NoteListRow({ note }: { readonly note: NoteSummary }) {
   const excerpt = noteListExcerpt(note.preview);
   const tags = sortNoteTags(note.tags);
   return (
-    <li data-note-row className="flex items-center gap-2 border-b border-border last:border-b-0">
+    <li
+      data-note-row
+      data-note-id={note.id}
+      className="flex items-center gap-2 border-b border-border last:border-b-0"
+    >
       <Link
         to="/notes/$id"
         params={{ id: String(note.id) }}
         state={{ horizonNoteNavigation: { kind: 'from-workspace', noteId: note.id } }}
-        className="grid min-h-16 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md px-3 py-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:grid-cols-[minmax(0,1fr)_minmax(0,auto)_auto] sm:px-4"
+        className="grid min-h-16 min-w-0 scroll-m-2 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md px-3 py-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:grid-cols-[minmax(0,1fr)_minmax(0,auto)_auto] sm:px-4"
       >
         <span className="min-w-0">
           <span className="flex min-w-0 items-center gap-2">

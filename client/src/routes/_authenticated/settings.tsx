@@ -8,7 +8,7 @@ export const Route = createFileRoute('/_authenticated/settings')({
 
 function SettingsPlaceholder() {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  usePageFocusTarget(() => headingRef.current);
+  usePageFocusTarget('/settings', () => headingRef.current);
 
   return (
     <div className="p-8">

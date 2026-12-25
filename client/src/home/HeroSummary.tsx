@@ -9,7 +9,7 @@ export interface HeroSummaryProps {
 
 export function HeroSummary({ email, summary }: HeroSummaryProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  usePageFocusTarget(() => headingRef.current);
+  usePageFocusTarget('/', () => headingRef.current);
   const username = email ? email.split('@')[0] : 'User';
 
   const getGreeting = () => {

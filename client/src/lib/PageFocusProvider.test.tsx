@@ -9,14 +9,17 @@ import {
   useNavigate,
 } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { StrictMode, useEffect, useRef, useState } from 'react';
+import { StrictMode, useContext, useEffect, useRef, useState } from 'react';
 import { describe, expect, it } from 'vitest';
 import { PageFocusProvider } from './PageFocusProvider';
 import { usePageFocus, usePageFocusTarget } from './usePageFocusTarget';
+import { PageFocusContext } from './PageFocusContext';
+import { readHistoryLocationKey } from './pageFocusNavigation';
+import type { PendingPageArrival } from './PageFocusContext';
 
-function TargetPage({ name }: { readonly name: string }) {
+function TargetPage({ name, pathname }: { readonly name: string; readonly pathname: string }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  usePageFocusTarget(() => headingRef.current);
+  usePageFocusTarget(pathname, () => headingRef.current);
 
   return (
     <>
@@ -31,7 +34,7 @@ function TargetPage({ name }: { readonly name: string }) {
 function DelayedTargetPage() {
   const [ready, setReady] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  usePageFocusTarget(() => headingRef.current, ready);
+  usePageFocusTarget('/waiting', () => headingRef.current, ready);
 
   useEffect(() => {
     const markReady = () => setReady(true);
@@ -51,7 +54,7 @@ function DelayedTargetPage() {
 
 function ModalTargetPage() {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  usePageFocusTarget(() => headingRef.current);
+  usePageFocusTarget('/modal', () => headingRef.current);
 
   return (
     <>
@@ -62,6 +65,135 @@ function ModalTargetPage() {
         <button>Inside modal</button>
       </div>
     </>
+  );
+}
+
+function NotePromotionPage({ pathname }: { readonly pathname: string }) {
+  const context = useContext(PageFocusContext);
+  usePageFocusTarget(pathname, () => null);
+  return <output data-testid="navigation-revision">{context?.getNavigationRevision()}</output>;
+}
+
+function NotesArrivalPage() {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  usePageFocusTarget('/notes', () => headingRef.current);
+  return (
+    <h1 ref={headingRef} tabIndex={-1} data-testid="notes-arrival-heading">
+      Notes
+    </h1>
+  );
+}
+
+function RapidNavigationHarness() {
+  const [pendingArrival, setPendingArrival] = useState<PendingPageArrival | null>(null);
+  const [editorReady, setEditorReady] = useState(false);
+  const [notesReady, setNotesReady] = useState(false);
+
+  useEffect(() => {
+    const openNote = () => {
+      setPendingArrival({ id: 1, from: '/notes', to: '/notes/7715', resolveOverride: null });
+      setEditorReady(false);
+    };
+    const returnToNotes = () => {
+      setPendingArrival({
+        id: 2,
+        from: '/notes/7715',
+        to: '/notes',
+        resolveOverride: null,
+      });
+      setEditorReady(true);
+    };
+    const notesReady = () => setNotesReady(true);
+    window.addEventListener('page-focus-open-note', openNote);
+    window.addEventListener('page-focus-return-to-notes', returnToNotes);
+    window.addEventListener('page-focus-notes-ready', notesReady);
+    return () => {
+      window.removeEventListener('page-focus-open-note', openNote);
+      window.removeEventListener('page-focus-return-to-notes', returnToNotes);
+      window.removeEventListener('page-focus-notes-ready', notesReady);
+    };
+  }, []);
+
+  const contextValue = {
+    pathname: '/notes',
+    pendingArrival,
+    getNavigationRevision: () => 0,
+    override: () => () => {},
+    consumeArrival: (arrivalId: number) => {
+      setPendingArrival((current) => (current?.id === arrivalId ? null : current));
+    },
+  };
+
+  return (
+    <PageFocusContext.Provider value={contextValue}>
+      <OutgoingNoteTarget ready={editorReady} />
+      <NotesListTarget ready={notesReady} />
+    </PageFocusContext.Provider>
+  );
+}
+
+function OutgoingNoteTarget({ ready }: { readonly ready: boolean }) {
+  const targetRef = useRef<HTMLButtonElement>(null);
+  usePageFocusTarget('/notes/7715', () => targetRef.current, ready);
+  return (
+    <button ref={targetRef} data-testid="outgoing-note-target" type="button" hidden={!ready}>
+      Back to Notes
+    </button>
+  );
+}
+
+function NotesListTarget({ ready }: { readonly ready: boolean }) {
+  const targetRef = useRef<HTMLHeadingElement>(null);
+  usePageFocusTarget('/notes', () => targetRef.current, ready);
+  return (
+    <h1 ref={targetRef} tabIndex={-1} hidden={!ready}>
+      Notes list
+    </h1>
+  );
+}
+
+function TaskIdTarget({ id, ready }: { readonly id: number; readonly ready: boolean }) {
+  const targetRef = useRef<HTMLButtonElement>(null);
+  usePageFocusTarget(`/tasks/${id}`, () => targetRef.current, ready);
+  return (
+    <button ref={targetRef} data-testid={`task-target-${id}`} type="button" hidden={!ready}>
+      Task {id}
+    </button>
+  );
+}
+
+function TaskIdTransitionHarness() {
+  const [pendingArrival, setPendingArrival] = useState<PendingPageArrival | null>({
+    id: 3,
+    from: '/tasks/41',
+    to: '/tasks/42',
+    resolveOverride: null,
+  });
+  const [destinationReady, setDestinationReady] = useState(false);
+
+  useEffect(() => {
+    const makeDestinationReady = () => setDestinationReady(true);
+    window.addEventListener('page-focus-task-destination-ready', makeDestinationReady);
+    return () => {
+      window.removeEventListener('page-focus-task-destination-ready', makeDestinationReady);
+    };
+  }, []);
+
+  const contextValue = {
+    pathname: '/tasks/42',
+    pendingArrival,
+    getNavigationRevision: () => 0,
+    override: () => () => {},
+    consumeArrival: (arrivalId: number) => {
+      setPendingArrival((current) => (current?.id === arrivalId ? null : current));
+    },
+  };
+
+  return (
+    <PageFocusContext.Provider value={contextValue}>
+      <TaskIdTarget id={41} ready />
+      <TaskIdTarget id={42} ready={destinationReady} />
+    </PageFocusContext.Provider>
   );
 }
 
@@ -134,7 +266,7 @@ function createTestRouter(
   const sourceRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/source',
-    component: () => <TargetPage name="Source" />,
+    component: () => <TargetPage name="Source" pathname="/source" />,
   });
   const overrideSourceRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -144,7 +276,7 @@ function createTestRouter(
   const targetRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/target',
-    component: () => <TargetPage name="Target" />,
+    component: () => <TargetPage name="Target" pathname="/target" />,
   });
   const waitingRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -155,7 +287,7 @@ function createTestRouter(
     getParentRoute: () => rootRoute,
     path: '/slow',
     beforeLoad: slowBeforeLoad,
-    component: () => <TargetPage name="Slow" />,
+    component: () => <TargetPage name="Slow" pathname="/slow" />,
   });
   const modalRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -165,7 +297,7 @@ function createTestRouter(
   const loginRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/login',
-    component: () => <TargetPage name="Login" />,
+    component: () => <TargetPage name="Login" pathname="/login" />,
   });
   const guardedRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -173,7 +305,22 @@ function createTestRouter(
     beforeLoad: () => {
       throw redirect({ href: '/login' });
     },
-    component: () => <TargetPage name="Guarded" />,
+    component: () => <TargetPage name="Guarded" pathname="/guarded" />,
+  });
+  const newNoteRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/notes/new',
+    component: () => <NotePromotionPage pathname="/notes/new" />,
+  });
+  const notesRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/notes',
+    component: NotesArrivalPage,
+  });
+  const savedNoteRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/notes/$noteId',
+    component: () => <NotePromotionPage pathname="/notes/123" />,
   });
   const routeTree = rootRoute.addChildren([
     sourceRoute,
@@ -184,6 +331,9 @@ function createTestRouter(
     modalRoute,
     loginRoute,
     guardedRoute,
+    notesRoute,
+    newNoteRoute,
+    savedNoteRoute,
   ]);
 
   return createRouter({
@@ -205,6 +355,79 @@ function renderRouter(router: ReturnType<typeof createTestRouter>, strict = fals
 }
 
 describe('PageFocusProvider', () => {
+  it.each([false, true])(
+    'tracks the destination across a quick return when StrictMode is %s',
+    async (strict) => {
+      const router = createTestRouter('/notes');
+      renderRouter(router, strict);
+      const notesHeading = await screen.findByTestId('notes-arrival-heading');
+      notesHeading.blur();
+      expect(document.body).toHaveFocus();
+
+      const notesLocation = router.state.resolvedLocation;
+      if (!notesLocation) throw new Error('The Notes route must be resolved');
+      const noteLocation = router.buildLocation({
+        to: '/notes/$id',
+        params: { id: '8578' },
+      });
+      expect(noteLocation.pathname).toBe('/notes/8578');
+
+      act(() => {
+        router.emit({
+          type: 'onBeforeLoad',
+          fromLocation: notesLocation,
+          toLocation: noteLocation,
+          pathChanged: true,
+          hrefChanged: true,
+          hashChanged: false,
+        });
+      });
+
+      expect(notesHeading).not.toHaveFocus();
+
+      act(() => {
+        router.emit({
+          type: 'onBeforeLoad',
+          fromLocation: notesLocation,
+          toLocation: notesLocation,
+          pathChanged: false,
+          hrefChanged: false,
+          hashChanged: false,
+        });
+      });
+
+      expect(notesHeading).toHaveFocus();
+    }
+  );
+
+  it('lets only the destination claim after two quick navigations with the outgoing page mounted', async () => {
+    render(<RapidNavigationHarness />);
+
+    await act(async () => window.dispatchEvent(new Event('page-focus-open-note')));
+    await act(async () => window.dispatchEvent(new Event('page-focus-return-to-notes')));
+
+    const outgoingTarget = screen.getByTestId('outgoing-note-target');
+    expect(outgoingTarget).toBeInTheDocument();
+    expect(outgoingTarget).not.toHaveFocus();
+
+    await act(async () => window.dispatchEvent(new Event('page-focus-notes-ready')));
+
+    expect(screen.getByRole('heading', { name: 'Notes list' })).toHaveFocus();
+  });
+
+  it('does not let a Task page claim an arrival for a different Task id', async () => {
+    render(<TaskIdTransitionHarness />);
+
+    expect(screen.getByTestId('task-target-41')).not.toHaveFocus();
+    expect(document.body).toHaveFocus();
+
+    await act(async () => {
+      window.dispatchEvent(new Event('page-focus-task-destination-ready'));
+    });
+
+    expect(screen.getByTestId('task-target-42')).toHaveFocus();
+  });
+
   it('ignores the first load and search-only changes', async () => {
     const router = createTestRouter('/target');
     renderRouter(router, true);
@@ -218,6 +441,76 @@ describe('PageFocusProvider', () => {
     });
 
     expect(persistentControl).toHaveFocus();
+  });
+
+  it('does not record a marked new Note save promotion as another page arrival', async () => {
+    const router = createTestRouter('/source');
+    renderRouter(router);
+    await screen.findByTestId('heading-Source');
+
+    await act(async () => {
+      await router.navigate({ href: '/notes/new' });
+    });
+    const revisionBeforePromotion = screen.getByTestId('navigation-revision').textContent;
+    const newNoteLocationKey = readHistoryLocationKey(router.state.location.state);
+    if (newNoteLocationKey === null)
+      throw new Error('The new Note history entry should have a key');
+
+    await act(async () => {
+      await router.navigate({
+        href: '/notes/123',
+        state: { horizonNotePromotion: { noteId: 123, fromLocationKey: newNoteLocationKey } },
+      });
+    });
+
+    expect(screen.getByTestId('navigation-revision')).toHaveTextContent(
+      revisionBeforePromotion ?? ''
+    );
+  });
+
+  it('records an unmarked navigation from New note to an existing Note as a page arrival', async () => {
+    const router = createTestRouter('/source');
+    renderRouter(router);
+    await screen.findByTestId('heading-Source');
+
+    await act(async () => {
+      await router.navigate({ href: '/notes/new' });
+    });
+    const revisionBeforeExistingNote = Number(
+      screen.getByTestId('navigation-revision').textContent
+    );
+
+    await act(async () => {
+      await router.navigate({ href: '/notes/123' });
+    });
+
+    expect(screen.getByTestId('navigation-revision')).toHaveTextContent(
+      String(revisionBeforeExistingNote + 1)
+    );
+  });
+
+  it('does not accept a stale promotion marker when navigating to an existing Note', async () => {
+    const router = createTestRouter('/source');
+    renderRouter(router);
+    await screen.findByTestId('heading-Source');
+
+    await act(async () => {
+      await router.navigate({ href: '/notes/new' });
+    });
+    const revisionBeforeExistingNote = Number(
+      screen.getByTestId('navigation-revision').textContent
+    );
+
+    await act(async () => {
+      await router.navigate({
+        href: '/notes/123',
+        state: { horizonNotePromotion: { noteId: 123, fromLocationKey: 'old-new-note-entry' } },
+      });
+    });
+
+    expect(screen.getByTestId('navigation-revision')).toHaveTextContent(
+      String(revisionBeforeExistingNote + 1)
+    );
   });
 
   it('focuses the resolved page after the provider is remounted under StrictMode', async () => {

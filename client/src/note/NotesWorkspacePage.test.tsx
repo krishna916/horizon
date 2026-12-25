@@ -8,6 +8,8 @@ import type { NoteListResponse, NoteSummary } from './types';
 import { NotesBrowseProvider } from './NotesBrowseContext';
 import { NotesWorkspacePage } from './NotesWorkspacePage';
 import { NoteLifecycleProvider } from './NoteLifecycleProvider';
+import { PageFocusContext } from '@/lib/PageFocusContext';
+import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 
 const session = vi.hoisted(() => ({
   value: {
@@ -90,18 +92,29 @@ function page(
   } as AxiosResponse<NoteListResponse>;
 }
 
-function renderWorkspace() {
+function renderWorkspace(arrivalFrom?: string) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
+  const focusContext: PageFocusContextValue = {
+    pathname: '/notes',
+    pendingArrival: arrivalFrom
+      ? { id: 1, from: arrivalFrom, to: '/notes', resolveOverride: null }
+      : null,
+    getNavigationRevision: () => 0,
+    override: () => () => {},
+    consumeArrival: vi.fn(),
+  };
   function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
-        <NotesBrowseProvider userId={1}>
-          <NoteLifecycleProvider ownerId={1}>
-            <main className="overflow-y-auto">{children}</main>
-          </NoteLifecycleProvider>
-        </NotesBrowseProvider>
+        <PageFocusContext.Provider value={focusContext}>
+          <NotesBrowseProvider userId={1}>
+            <NoteLifecycleProvider ownerId={1}>
+              <main className="overflow-y-auto">{children}</main>
+            </NoteLifecycleProvider>
+          </NotesBrowseProvider>
+        </PageFocusContext.Provider>
       </QueryClientProvider>
     );
   }
@@ -291,5 +304,35 @@ describe('NotesWorkspacePage', () => {
     session.value.verifiedUserId = 2;
     view.rerender(<NotesWorkspacePage />);
     expect(screen.queryByRole('link', { name: 'Resume unsaved note' })).toBeNull();
+  });
+
+  it('focuses and scrolls the returned Note card after restoring the saved list position', async () => {
+    vi.spyOn(noteApi, 'list').mockResolvedValue(page([summary(7)], 0, false));
+    const scrollIntoView = vi.fn();
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    try {
+      renderWorkspace('/notes/7');
+      const cardLink = await screen.findByRole('link', { name: /Note 7/ });
+      await waitFor(() => expect(cardLink).toHaveFocus());
+      expect(cardLink.closest('[data-note-id="7"]')).toBeInTheDocument();
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+    } finally {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+
+  it('focuses the Notes heading when the returned Note is no longer in the collection', async () => {
+    vi.spyOn(noteApi, 'list').mockResolvedValue(page([], 0, false));
+    renderWorkspace('/notes/404');
+
+    const heading = await screen.findByRole('heading', { name: 'Notes', level: 1 });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(heading).toHaveAttribute('tabindex', '-1');
+    expect(heading).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-ring');
   });
 });

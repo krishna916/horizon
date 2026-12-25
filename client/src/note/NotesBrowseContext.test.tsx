@@ -1,20 +1,22 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { useState } from 'react';
+import { Profiler, useState } from 'react';
 import type { ReactNode } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NotesBrowseProvider, useNotesBrowse } from './NotesBrowseContext';
 
 function BrowseProbe() {
-  const { state, setCollection, setSort, setView, rememberScroll } = useNotesBrowse();
+  const { state, getScrollTop, setCollection, setSort, setView, rememberScroll } = useNotesBrowse();
+  const [observedScrollTop, setObservedScrollTop] = useState(0);
   return (
     <div>
       <output data-testid="browse-state">
-        {`${state.collection}:${state.sort}:${state.view}:${state.scrollTop}`}
+        {`${state.collection}:${state.sort}:${state.view}:${observedScrollTop}`}
       </output>
       <button onClick={() => setCollection('archived')}>Archived</button>
       <button onClick={() => setSort('title_asc')}>Title sort</button>
       <button onClick={() => setView('list')}>List view</button>
       <button onClick={() => rememberScroll(850)}>Remember scroll</button>
+      <button onClick={() => setObservedScrollTop(getScrollTop())}>Read scroll</button>
     </div>
   );
 }
@@ -37,22 +39,28 @@ describe('Notes browse context', () => {
   afterEach(() => localStorage.clear());
 
   // @covers AC-70.1
-  it('retains collection, sort, view, and scroll while the workspace child remounts', () => {
+  it('retains collection, sort, view, and scroll while the workspace child remounts', async () => {
+    const onRender = vi.fn();
     render(
-      <NotesBrowseProvider userId={1}>
-        <MountableProbe />
-      </NotesBrowseProvider>
+      <Profiler id="browse" onRender={onRender}>
+        <NotesBrowseProvider userId={1}>
+          <MountableProbe />
+        </NotesBrowseProvider>
+      </Profiler>
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Archived' }));
     fireEvent.click(screen.getByRole('button', { name: 'Title sort' }));
     fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+    const renderCount = onRender.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Remember scroll' }));
-    expect(screen.getByTestId('browse-state')).toHaveTextContent('archived:title_asc:list:850');
+    expect(screen.getByTestId('browse-state')).toHaveTextContent('archived:title_asc:list:0');
+    expect(onRender).toHaveBeenCalledTimes(renderCount);
 
     fireEvent.click(screen.getByRole('button', { name: 'Toggle workspace' }));
     expect(screen.queryByTestId('browse-state')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Toggle workspace' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Read scroll' }));
 
     expect(screen.getByTestId('browse-state')).toHaveTextContent('archived:title_asc:list:850');
   });

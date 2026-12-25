@@ -22,7 +22,7 @@ type LoginFormFields = LoginRequest & { rememberMe?: boolean };
 
 export function LoginForm() {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  usePageFocusTarget(() => headingRef.current);
+  usePageFocusTarget('/login', () => headingRef.current);
   const navigate = useNavigate();
   const { mutateAsync, isPending, error } = useLoginUser();
 

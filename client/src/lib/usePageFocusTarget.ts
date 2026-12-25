@@ -4,6 +4,7 @@ import { PageFocusContext } from './PageFocusContext';
 import type { PageArrival } from './PageFocusContext';
 
 export function usePageFocusTarget(
+  pagePathname: string,
   resolve: (arrival: PageArrival) => HTMLElement | null,
   ready = true
 ): void {
@@ -16,7 +17,7 @@ export function usePageFocusTarget(
       !context ||
       !arrival ||
       !ready ||
-      arrival.to !== context.pathname ||
+      arrival.to !== pagePathname ||
       claimedArrivalIdRef.current === arrival.id
     ) {
       return;
@@ -39,7 +40,7 @@ export function usePageFocusTarget(
 
     focusTargetSafely(target, openModal);
     context.consumeArrival(arrival.id);
-  }, [context, ready, resolve]);
+  }, [context, pagePathname, ready, resolve]);
 }
 
 export function usePageFocus(): {

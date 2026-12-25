@@ -37,7 +37,7 @@ type RegisterFormFields = z.infer<typeof registerFormSchema>;
 
 export function RegisterForm() {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  usePageFocusTarget(() => headingRef.current);
+  usePageFocusTarget('/register', () => headingRef.current);
   const navigate = useNavigate();
   const { mutateAsync, isPending, error } = useRegisterUser();
 

@@ -10,7 +10,7 @@ import {
 import { parseNoteId } from './noteNavigation';
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import { NoteEditorNavigationGuard } from './NoteEditorNavigationGuard';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNoteAutosave } from './useNoteAutosave';
 import { useNoteModal } from './useNoteModal';
 import { useNoteLifecycle } from './NoteLifecycleProvider';
@@ -23,6 +23,7 @@ import type { NoteDetail } from './types';
 import type { NoteDraft } from './noteDraft';
 import type { NoteDraftRecoveryEntry } from './NoteDraftRecoveryProvider';
 import { NoteImagesSection } from './images/NoteImagesSection';
+import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 
 const blankDraft: NoteDraft = { title: '', content: null, tags: [] };
 
@@ -89,6 +90,18 @@ export function NoteEditorPage({
   const logicalIdentity = identityKey ?? (routeNoteId === null ? 'new' : `note:${routeNoteId}`);
   const query = useNoteDetail(editorOwnerId, id, phase === 'verified' && userId !== undefined);
   const editorRoute = routeNoteId === null ? '/notes/new' : `/notes/${routeNoteId}`;
+  const resolvePageFocusTarget = useCallback(() => {
+    return document.querySelector<HTMLElement>(
+      routeNoteId === null ? '[data-note-focus-target="title"]' : '[data-note-focus-target="back"]'
+    );
+  }, [routeNoteId]);
+  usePageFocusTarget(
+    editorRoute,
+    resolvePageFocusTarget,
+    phase === 'verified' &&
+      userId !== undefined &&
+      (routeNoteId === null || query.isSuccess || query.isError)
+  );
   const retainedRecovery =
     userId === undefined ? null : recoveryContext.peekForVerifiedOwner(userId);
   const recovery = retainedRecovery?.editorRoute === editorRoute ? retainedRecovery : null;
@@ -116,6 +129,7 @@ export function NoteEditorPage({
       <section className="mx-auto w-full max-w-[808px] px-5 py-5 sm:px-8" aria-label="Note editor">
         <button
           type="button"
+          data-note-focus-target="back"
           onClick={() => void onBack()}
           className="text-sm font-medium hover:underline"
         >
@@ -142,6 +156,7 @@ export function NoteEditorPage({
       <section className="mx-auto w-full max-w-[808px] px-5 py-5 sm:px-8">
         <button
           type="button"
+          data-note-focus-target="back"
           onClick={() => void onBack()}
           className="text-sm font-medium hover:underline"
         >
@@ -158,6 +173,7 @@ export function NoteEditorPage({
       <section className="mx-auto w-full max-w-[808px] px-5 py-5 sm:px-8">
         <button
           type="button"
+          data-note-focus-target="back"
           onClick={() => void onBack()}
           className="text-sm font-medium hover:underline"
         >
@@ -178,6 +194,7 @@ export function NoteEditorPage({
       <section className="mx-auto w-full max-w-[808px] px-5 py-5 sm:px-8">
         <button
           type="button"
+          data-note-focus-target="back"
           onClick={() => void onBack()}
           className="text-sm font-medium hover:underline"
         >
@@ -404,6 +421,7 @@ function ActiveNoteEditor({
         <div className="sticky top-0 z-10 -mx-5 mb-8 flex min-h-12 items-center justify-between gap-4 border-b border-border/70 bg-background/95 px-5 py-2 backdrop-blur sm:-mx-8 sm:px-8">
           <button
             type="button"
+            data-note-focus-target="back"
             onClick={() => void onBack()}
             className="inline-flex min-h-9 items-center rounded-md px-2 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
@@ -458,6 +476,7 @@ function ActiveNoteEditor({
         <div className="mx-auto w-full max-w-[736px]">
           <input
             aria-label="Note title"
+            data-note-focus-target="title"
             value={snapshot.draft.title}
             onChange={(event) => updateTitle(event.target.value)}
             placeholder="Untitled note"
