@@ -579,6 +579,9 @@ test(
     await trashDialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
     await expect(page.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
+    const activeCollectionButton = page.getByRole('button', { name: 'Active 0', exact: true });
+    await expect(activeCollectionButton).toBeVisible();
+    await expect(activeCollectionButton).toBeFocused();
     await expectUiInvariants(page, { step: 'after moving inline image Note to Trash' });
     expect((await api.getNote(noteId)).status).toBe(404);
     expect((await api.getImageContentRaw(noteId, fileId)).status()).toBe(404);

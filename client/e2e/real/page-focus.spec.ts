@@ -2,7 +2,7 @@ import { test, expect } from '../support/fixtures';
 import type { Locator, Page } from '@playwright/test';
 import { pressAndExpectFocus } from '../support/keyboard';
 import { holdRequest } from '../support/network';
-import { expireSession } from '../support/session';
+import { expireSession, signOutThroughUi } from '../support/session';
 import { taskOpenerName } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 import { nextEmail } from '../support/users';
@@ -63,20 +63,6 @@ async function navigateFromShell(page: Page, label: string) {
     await expect(drawer).toBeVisible();
     await drawer.getByRole('link', { name: label, exact: true }).click();
   }
-}
-
-async function signOut(page: Page) {
-  const navigationTrigger = page.getByRole('button', { name: 'Open navigation', exact: true });
-  if (await navigationTrigger.isVisible().catch(() => false)) {
-    await navigationTrigger.click();
-    await page
-      .getByRole('dialog', { name: 'Navigation', exact: true })
-      .getByRole('button', { name: 'Sign out', exact: true })
-      .click();
-  } else {
-    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-  }
-  await expect(page).toHaveURL(/\/login$/);
 }
 
 async function dispatchTabReturnEvent(page: Page, visibilityState: 'hidden' | 'visible') {
@@ -199,7 +185,7 @@ test(
     await expect(homeHeading).toBeVisible();
     await expectUiInvariants(page, { step: 'initial Home page', allowBodyFocus: true });
 
-    await signOut(page);
+    await signOutThroughUi(page);
     const loginHeading = page.getByRole('heading', { name: 'Welcome back', exact: true });
     await expect(loginHeading).toBeFocused();
     await expectUiInvariants(page, { step: 'after signing out to Login' });
@@ -213,7 +199,7 @@ test(
     });
     await expectUiInvariants(page, { step: 'after signing in to Home' });
 
-    await signOut(page);
+    await signOutThroughUi(page);
     await expect(loginHeading).toBeFocused();
     const createAccountLink = page.getByRole('link', { name: 'Create Account', exact: true });
     await createAccountLink.click();

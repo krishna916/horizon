@@ -3,7 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import type { CreatedTask } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { pressAndExpectFocus } from '../support/keyboard';
-import { taskOpenerName } from '../support/task-visibility';
+import { taskOpenerName, waitForTaskDetailOverlay } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 const openCloseViewports = [
@@ -185,6 +185,7 @@ for (const viewport of [
       const task = await api.createTask({ title: uniqueTitle('Deep-linked Task close focus') });
       await page.setViewportSize(viewport);
       await page.goto(`/tasks?task=${task.id}`);
+      await waitForTaskDetailOverlay(page);
       const rowTarget = page.locator(`[data-task-row="${task.id}"] [data-task-open]`);
       const title = taskTitleReadButton(page, task.title);
       const close = page.getByRole('button', { name: 'Close task details', exact: true });

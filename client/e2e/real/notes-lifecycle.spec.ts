@@ -165,6 +165,7 @@ test(
 
     await confirmMoveToTrash(page, title);
     await expectNoteDeletedEventually(api, created.id);
+    await expect(page.getByRole('button', { name: 'Active 0', exact: true })).toBeFocused();
     await expectUiInvariants(page, { step: 'after confirming Note trash removal' });
     await expectNoNoteInCardAndListCollections(page, title);
 

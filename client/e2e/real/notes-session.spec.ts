@@ -2,7 +2,7 @@ import { request as playwrightRequest } from '@playwright/test';
 import { createApi } from '../support/api';
 import { expect, test, type Owner } from '../support/fixtures';
 import { settleRequests } from '../support/network';
-import { expireSession } from '../support/session';
+import { expireSession, waitForSignOut } from '../support/session';
 import { loginUser, registerUser } from '../support/users';
 import { expectUiInvariants } from '../support/ui-invariants';
 
@@ -155,7 +155,9 @@ test(
     await title.fill('Discard this unsent title');
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect(page.getByRole('dialog')).toContainText('Sign out with an unsaved note');
-    await page.getByRole('button', { name: 'Discard unsent changes and sign out' }).click();
+    await waitForSignOut(page, () =>
+      page.getByRole('button', { name: 'Discard unsent changes and sign out' }).click()
+    );
 
     await expect(page).toHaveURL(/\/login$/);
     await expect.poll(() => counts.logouts).toBe(1);
@@ -255,7 +257,9 @@ test(
         clockControlled: true,
       });
       const saveResponse = page.waitForResponse((response) => isNotePatch(response, seeded.id));
-      await dialog.getByRole('button', { name: 'Wait for save and sign out' }).click();
+      const signOutCompletion = waitForSignOut(page, () =>
+        dialog.getByRole('button', { name: 'Wait for save and sign out' }).click()
+      );
       await patchSeen;
       expect(counts.patches).toBe(1);
       expect(counts.logouts).toBe(0);
@@ -263,9 +267,8 @@ test(
 
       releasePatch();
       expect((await saveResponse).status()).toBe(200);
-      await page.waitForURL(/\/login$/);
+      await signOutCompletion;
       await expect.poll(() => counts.logouts).toBe(1);
-      await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeFocused();
       await expectUiInvariants(page, {
         step: 'after saved Note sign out completed',
         clockControlled: true,
@@ -321,10 +324,11 @@ test(
     await settleRequests(page);
     expect(counts.patches).toBe(0);
     expect(counts.logouts).toBe(0);
-    await page.getByRole('button', { name: 'Discard unsent changes and sign out' }).click();
+    await waitForSignOut(page, () =>
+      page.getByRole('button', { name: 'Discard unsent changes and sign out' }).click()
+    );
     await expect(page).toHaveURL(/\/login$/);
     await expect.poll(() => counts.logouts).toBe(1);
-    await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after discarding Note body changes on sign out',
       clockControlled: true,
@@ -494,9 +498,10 @@ test(
       step: 'after opening explicit logout guard',
       clockControlled: true,
     });
-    await dialog.getByRole('button', { name: 'Discard unsent changes and sign out' }).click();
+    await waitForSignOut(page, () =>
+      dialog.getByRole('button', { name: 'Discard unsent changes and sign out' }).click()
+    );
     await expect(page).toHaveURL(/\/login$/);
-    await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after explicit logout discarded the draft',
       clockControlled: true,

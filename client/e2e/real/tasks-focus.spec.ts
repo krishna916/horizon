@@ -4,6 +4,7 @@ import { createApi, type TaskDetail } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { pressAndExpectFocus } from '../support/keyboard';
 import { uniqueTagName } from '../support/tag-test-helpers';
+import { waitForTaskDetailOverlay } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 type TaskApi = ReturnType<typeof createApi>;
@@ -93,6 +94,7 @@ test(
     const task = await api.createTask({ title: uniqueTitle('Checklist focus add') });
 
     await page.goto(`/tasks?task=${task.id}`);
+    await waitForTaskDetailOverlay(page);
     await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
     await expectUiInvariants(page, {
       step: 'after loading the checklist focus add Task',
@@ -136,6 +138,7 @@ test.describe('keeps focus while editing checklist items', { tag: ['@BUG-144.2']
       });
 
       await page.goto(`/tasks?task=${task.id}`);
+      await waitForTaskDetailOverlay(page);
       await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
       await expectUiInvariants(page, {
         step: `after loading the checklist at ${viewport.width}x${viewport.height}`,
@@ -342,6 +345,7 @@ test.describe('keeps focus while editing checklist items', { tag: ['@BUG-144.2']
         checklist: [{ title: lastItemTitle }],
       });
       await page.goto(`/tasks?task=${lastItemTask.id}`);
+      await waitForTaskDetailOverlay(page);
       await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
       await expectUiInvariants(page, {
         step: 'after loading the one-item checklist',
@@ -374,6 +378,7 @@ test(
       checklist: [{ title: removedTitle }, { title: remainingTitle }],
     });
     await page.goto(`/tasks?task=${task.id}`);
+    await waitForTaskDetailOverlay(page);
     await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
     await expectUiInvariants(page, {
       step: 'after loading the Task for Undo during Priority edit',
@@ -429,6 +434,7 @@ test(
       checklist: [{ title: firstTitle }, { title: secondTitle }, { title: removedTitle }],
     });
     await page.goto(`/tasks?task=${task.id}`);
+    await waitForTaskDetailOverlay(page);
     await expect(checklistRows(page)).toHaveCount(3);
     await expectUiInvariants(page, {
       step: 'after loading the Task for Undo during reorder',
@@ -479,6 +485,7 @@ test(
       checklist: [{ title: removedTitle }],
     });
     await page.goto(`/tasks?task=${task.id}`);
+    await waitForTaskDetailOverlay(page);
     await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
     await page.clock.install();
     await expectUiInvariants(page, {
@@ -548,6 +555,7 @@ test.describe('keeps focus while reordering the checklist', { tag: ['@BUG-144.3'
       });
 
       await page.goto(`/tasks?task=${task.id}`);
+      await waitForTaskDetailOverlay(page);
       await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
       await expectUiInvariants(page, {
         step: `after loading the reorder checklist at ${viewport.width}x${viewport.height}`,
@@ -626,6 +634,7 @@ test.describe('returns focus to Task fields after save and cancel', { tag: ['@BU
         dueDate: '2027-01-15',
       });
       await page.goto(`/tasks?task=${task.id}`);
+      await waitForTaskDetailOverlay(page);
       await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
       await expectUiInvariants(page, {
         step: `after loading Task fields at ${viewport.width}x${viewport.height}`,
@@ -787,6 +796,7 @@ test.describe(
           },
         });
         await page.goto(`/tasks?task=${task.id}`);
+        await waitForTaskDetailOverlay(page);
         await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
         await expectUiInvariants(page, {
           step: `after loading description at ${viewport.width}x${viewport.height}`,
@@ -844,6 +854,7 @@ test.describe(
 
         const emptyTask = await api.createTask({ title: uniqueTitle('Empty description focus') });
         await page.goto(`/tasks?task=${emptyTask.id}`);
+        await waitForTaskDetailOverlay(page);
         await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
         await expectUiInvariants(page, {
           step: 'after loading the empty description Task',
@@ -886,6 +897,7 @@ test.describe('hands focus to and from Task tags', { tag: ['@BUG-144.6'] }, () =
       });
 
       await page.goto(`/tasks?task=${task.id}`);
+      await waitForTaskDetailOverlay(page);
       await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
       await expectUiInvariants(page, {
         step: `after loading Task tags at ${viewport.width}x${viewport.height}`,
@@ -1076,6 +1088,7 @@ for (const viewport of [
       });
       await page.setViewportSize(viewport);
       await page.goto(`/tasks?task=${task.id}`);
+      await waitForTaskDetailOverlay(page);
       const detail = page.getByRole('region', { name: 'Task details', exact: true });
       const complete = detail.getByRole('checkbox', {
         name: `Complete ${task.key}`,
@@ -1167,6 +1180,7 @@ for (const viewport of [
       const task = await api.createTask({ title: uniqueTitle('Panel lifecycle target') });
       await page.setViewportSize(viewport);
       await page.goto(`/tasks?task=${task.id}`);
+      await waitForTaskDetailOverlay(page);
 
       const archiveOrRestore = page.getByRole('button', {
         name: /^(Archive task|Restore task)$/,

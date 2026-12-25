@@ -1108,6 +1108,7 @@ test.describe('AC-100 navigation', () => {
       await page.goBack();
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
+      await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
       await expectUiInvariants(page, {
         step: 'after returning to Task side panel',
         allowBodyFocus: true,
