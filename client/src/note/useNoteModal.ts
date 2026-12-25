@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 
+function isNewNotePromotion(fromPathname: string, toPathname: string): boolean {
+  return fromPathname === '/notes/new' && /^\/notes\/[1-9]\d*$/.test(toPathname);
+}
+
 export function useNoteModal(
   open: boolean,
   onCancel: () => void,
@@ -20,6 +24,7 @@ export function useNoteModal(
     if (!open || !dialog) return;
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const openedPathname = window.location.pathname;
 
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.setAttribute('open', '');
@@ -74,6 +79,13 @@ export function useNoteModal(
       dialog.removeEventListener('keydown', containFocus);
       if (dialog.open && typeof dialog.close === 'function') dialog.close();
       else dialog.removeAttribute('open');
+      const currentPathname = window.location.pathname;
+      if (
+        currentPathname !== openedPathname &&
+        !isNewNotePromotion(openedPathname, currentPathname)
+      ) {
+        return;
+      }
       const previousFocusIsSafe =
         previousFocus?.isConnected &&
         (!restoreFallbackWhenPreviousFocusIsUnsafe ||

@@ -1,4 +1,6 @@
 import type { HomeSummary } from './types';
+import { useRef } from 'react';
+import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 
 export interface HeroSummaryProps {
   email?: string;
@@ -6,6 +8,8 @@ export interface HeroSummaryProps {
 }
 
 export function HeroSummary({ email, summary }: HeroSummaryProps) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  usePageFocusTarget(() => headingRef.current);
   const username = email ? email.split('@')[0] : 'User';
 
   const getGreeting = () => {
@@ -18,7 +22,11 @@ export function HeroSummary({ email, summary }: HeroSummaryProps) {
   return (
     <div className="space-y-4 pb-6 border-b border-border">
       <div className="space-y-1">
-        <h1 className="text-3xl font-semibold tracking-tight text-foreground">
+        <h1
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-3xl font-semibold tracking-tight text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           {getGreeting()}, {username}
         </h1>
         <p className="text-muted-foreground text-sm">

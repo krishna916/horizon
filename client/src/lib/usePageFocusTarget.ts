@@ -1,0 +1,52 @@
+import { useContext, useLayoutEffect, useRef } from 'react';
+import { findOpenModal, focusTargetSafely } from './focus';
+import { PageFocusContext } from './PageFocusContext';
+import type { PageArrival } from './PageFocusContext';
+
+export function usePageFocusTarget(
+  resolve: (arrival: PageArrival) => HTMLElement | null,
+  ready = true
+): void {
+  const context = useContext(PageFocusContext);
+  const claimedArrivalIdRef = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    const arrival = context?.pendingArrival;
+    if (
+      !context ||
+      !arrival ||
+      !ready ||
+      arrival.to !== context.pathname ||
+      claimedArrivalIdRef.current === arrival.id
+    ) {
+      return;
+    }
+
+    claimedArrivalIdRef.current = arrival.id;
+
+    const activeElement = document.activeElement;
+    if (activeElement !== document.body && activeElement?.isConnected) {
+      context.consumeArrival(arrival.id);
+      return;
+    }
+
+    const openModal = findOpenModal();
+    const target = arrival.resolveOverride ? arrival.resolveOverride() : resolve(arrival);
+    if (openModal && target && !openModal.contains(target)) {
+      context.consumeArrival(arrival.id);
+      return;
+    }
+
+    focusTargetSafely(target, openModal);
+    context.consumeArrival(arrival.id);
+  }, [context, ready, resolve]);
+}
+
+export function usePageFocus(): {
+  /** Call the returned cleanup if this navigation is blocked or canceled. */
+  readonly override: (resolve: () => HTMLElement | null) => () => void;
+} {
+  const context = useContext(PageFocusContext);
+  if (!context) throw new Error('usePageFocus must be used inside PageFocusProvider');
+  return { override: context.override };
+}

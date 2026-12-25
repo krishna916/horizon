@@ -1803,9 +1803,9 @@ test.describe('AC-100 Note guard and session boundaries', () => {
     }
   );
 
-  // Known defect #139: deferred navigation currently leaves focus on body after the save completes.
-  test.fail(
-    'keeps focus off body after deferred Note navigation completes',
+  test(
+    'focuses the Home heading after deferred Note navigation completes',
+    { tag: ['@BUG-139.1'] },
     async ({ api, page }) => {
       const title = uniqueTitle('Deferred focus Note');
       const note = await api.createNote({ title, content: textDocument('Original note text') });
@@ -1862,15 +1862,11 @@ test.describe('AC-100 Note guard and session boundaries', () => {
         releasePatch();
         await expect(page).toHaveURL(/\/$/);
         await expect(page.getByRole('main')).toBeVisible();
+        const homeHeading = page.locator('main h1');
+        await expect(homeHeading).toBeFocused();
         await expectUiInvariants(page, {
           step: 'after deferred Note navigation reaches Home',
-          allowBodyFocus: true,
         });
-        expect(
-          await page.evaluate(
-            () => document.activeElement === document.body || document.activeElement === null
-          )
-        ).toBe(false);
       } finally {
         releasePatch();
       }

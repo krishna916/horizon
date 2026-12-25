@@ -1,7 +1,9 @@
 import { useForm } from 'react-hook-form';
+import { useRef } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useRegisterUser } from '../hooks/useRegisterUser';
+import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 import { useNavigate, Link } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -34,6 +36,8 @@ const registerFormSchema = z
 type RegisterFormFields = z.infer<typeof registerFormSchema>;
 
 export function RegisterForm() {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  usePageFocusTarget(() => headingRef.current);
   const navigate = useNavigate();
   const { mutateAsync, isPending, error } = useRegisterUser();
 
@@ -63,7 +67,11 @@ export function RegisterForm() {
       </div>
 
       <div className="text-center lg:text-left mb-6">
-        <h1 className="text-3xl font-medium tracking-tight text-foreground m-0">
+        <h1
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-3xl font-medium tracking-tight text-foreground m-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           Create your account
         </h1>
         <p className="text-sm text-muted-foreground mt-2">

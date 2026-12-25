@@ -47,3 +47,6 @@ criteria:
   - id: BUG-144.15
     text: 'Slow or failed list actions keep focus on the control and never steal it after the user moves on.'
     level: any
+  - id: BUG-144.18
+    text: 'Login, Register, sign-in and sign-out focus the heading.'
+    level: e2e
