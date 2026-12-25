@@ -1,6 +1,149 @@
 import { expect, test } from '../support/fixtures';
+import { pressAndExpectFocus } from '../support/keyboard';
 import { settleRequests } from '../support/network';
 import { expectUiInvariants } from '../support/ui-invariants';
+
+test(
+  'AC-71.10 keeps a trailing title space visible through a new Note save and promotion',
+  { tag: ['@AC-71.10'] },
+  async ({ page, api }) => {
+    await page.goto('/notes/new');
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await expect(title).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after opening a new Note for title whitespace typing',
+      allowBodyFocus: true,
+    });
+    await title.focus();
+
+    const createResponse = page.waitForResponse((response) => {
+      return (
+        new URL(response.url()).pathname === '/api/v1/notes' &&
+        response.request().method() === 'POST'
+      );
+    });
+    await page.keyboard.type('First');
+    await expect(title).toBeFocused();
+    await pressAndExpectFocus(page, 'Space', title, { target: title });
+    expect((await createResponse).status()).toBe(201);
+    await expect(page).toHaveURL(/\/notes\/[1-9]\d*$/);
+    await expect(title).toHaveValue('First ');
+    await expect(title).toBeFocused();
+    expect(await title.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(6);
+    await expectUiInvariants(page, { step: 'after the first save with a trailing title space' });
+
+    const noteId = Number(new URL(page.url()).pathname.split('/').at(-1));
+    const updateResponse = page.waitForResponse((response) => {
+      return (
+        new URL(response.url()).pathname === `/api/v1/notes/${noteId}` &&
+        response.request().method() === 'PATCH'
+      );
+    });
+    await page.keyboard.type('words');
+    await expect(title).toBeFocused();
+    await expect(title).toHaveValue('First words');
+    expect((await updateResponse).status()).toBe(200);
+    await expect(title).toHaveValue('First words');
+    await expect(title).toBeFocused();
+
+    const saved = await api.getNote(noteId);
+    expect(saved.status).toBe(200);
+    expect(saved.note?.title).toBe('First words');
+    await page.reload();
+    await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toHaveValue(
+      'First words'
+    );
+    await expectUiInvariants(page, {
+      step: 'after reloading the Note with the completed title',
+      allowBodyFocus: true,
+    });
+  }
+);
+
+test(
+  'AC-71.10 keeps a trailing title space visible through an existing Note save',
+  { tag: ['@AC-71.10'] },
+  async ({ page, api }) => {
+    const seeded = await api.createNote({ title: 'Existing title' });
+    await page.goto(`/notes/${seeded.id}`);
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await expect(title).toHaveValue('Existing title');
+    await expectUiInvariants(page, {
+      step: 'after opening an existing Note for title whitespace typing',
+      allowBodyFocus: true,
+    });
+    await title.focus();
+    await pressAndExpectFocus(page, 'Control+A', title, { target: title });
+
+    const firstUpdate = page.waitForResponse((response) => {
+      return (
+        new URL(response.url()).pathname === `/api/v1/notes/${seeded.id}` &&
+        response.request().method() === 'PATCH'
+      );
+    });
+    await page.keyboard.type('First');
+    await expect(title).toBeFocused();
+    await pressAndExpectFocus(page, 'Space', title, { target: title });
+    expect((await firstUpdate).status()).toBe(200);
+    await expect(title).toHaveValue('First ');
+    await expect(title).toBeFocused();
+    expect(await title.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(6);
+
+    const secondUpdate = page.waitForResponse((response) => {
+      return (
+        new URL(response.url()).pathname === `/api/v1/notes/${seeded.id}` &&
+        response.request().method() === 'PATCH'
+      );
+    });
+    await page.keyboard.type('words');
+    await expect(title).toBeFocused();
+    expect((await secondUpdate).status()).toBe(200);
+    await expect(title).toHaveValue('First words');
+    await expect(title).toBeFocused();
+
+    const saved = await api.getNote(seeded.id);
+    expect(saved.status).toBe(200);
+    expect(saved.note?.title).toBe('First words');
+    await page.reload();
+    await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toHaveValue(
+      'First words'
+    );
+    await expectUiInvariants(page, {
+      step: 'after reloading the edited Note with the completed title',
+      allowBodyFocus: true,
+    });
+  }
+);
+
+test(
+  'AC-71.10 keeps a whitespace-only new title visible without creating a Note',
+  { tag: ['@AC-71.10'] },
+  async ({ page, api }) => {
+    let createRequests = 0;
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/notes') {
+        createRequests += 1;
+      }
+    });
+
+    await page.goto('/notes/new');
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await page.clock.install();
+    await title.focus();
+    await page.keyboard.type('   ');
+    await expect(title).toBeFocused();
+    await expect(title).toHaveValue('   ');
+    await page.clock.fastForward(1_100);
+
+    expect(createRequests).toBe(0);
+    expect((await api.listNotes()).items).toHaveLength(0);
+    await expect(title).toHaveValue('   ');
+    await expectUiInvariants(page, {
+      step: 'after waiting through the whitespace-only new title debounce',
+      clockControlled: true,
+    });
+  }
+);
 
 test(
   'opening an untouched new Note creates nothing',

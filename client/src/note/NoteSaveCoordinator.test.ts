@@ -57,6 +57,241 @@ const conflictError = () =>
 afterEach(() => vi.useRealTimers());
 
 describe('NoteSaveCoordinator', () => {
+  it('keeps title whitespace visible without making a normalized saved Note dirty', async () => {
+    const initial: NoteDraft = { title: 'First  words', content: null };
+    const update = vi.fn();
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(7, 2, initial),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    coordinator.edit({ ...initial, title: '  First  words  ' });
+    await coordinator.flush();
+
+    expect(coordinator.snapshot()).toMatchObject({
+      draft: { title: '  First  words  ' },
+      phase: 'saved',
+      hasUnsavedChanges: false,
+    });
+    expect(update).not.toHaveBeenCalled();
+    coordinator.dispose();
+  });
+
+  it('sends a normalized meaningful title while keeping repeated spaces in the draft', async () => {
+    const initial: NoteDraft = { title: 'Original', content: null };
+    const update = vi
+      .fn()
+      .mockResolvedValue(detail(7, 3, { title: 'First  words', content: null }));
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(7, 2, initial),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    coordinator.edit({ ...initial, title: ' First  words ' });
+    await coordinator.flush();
+
+    expect(update).toHaveBeenCalledWith(7, {
+      expectedVersion: 2,
+      title: 'First  words',
+      content: null,
+      tags: [],
+    });
+    expect(coordinator.snapshot()).toMatchObject({
+      draft: { title: ' First  words ' },
+      phase: 'saved',
+      hasUnsavedChanges: false,
+    });
+    coordinator.dispose();
+  });
+
+  it('keeps whitespace-only text visible in a new Note without creating it', async () => {
+    const create = vi.fn();
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: emptyDraft,
+      initialNote: null,
+      transport: { create, update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    coordinator.edit({ ...emptyDraft, title: '  \t ' });
+    await coordinator.flush();
+
+    expect(coordinator.snapshot()).toMatchObject({
+      draft: { title: '  \t ' },
+      phase: 'clean',
+      hasUnsavedChanges: false,
+    });
+    expect(create).not.toHaveBeenCalled();
+    coordinator.dispose();
+  });
+
+  it('keeps a trailing space through the first create response and promotion callback', async () => {
+    const issued = deferred<NoteDetail>();
+    const create = vi.fn().mockReturnValue(issued.promise);
+    const onCreated = vi.fn();
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: emptyDraft,
+      initialNote: null,
+      transport: { create, update: vi.fn(), get: vi.fn() },
+      onChange: vi.fn(),
+      onCreated,
+    });
+
+    coordinator.edit({ ...emptyDraft, title: 'First' });
+    const saving = coordinator.flush();
+    await Promise.resolve();
+    expect(create).toHaveBeenCalledWith(
+      { title: 'First', content: null, tags: [] },
+      expect.any(String)
+    );
+    coordinator.edit({ ...emptyDraft, title: 'First ' });
+    expect(coordinator.snapshot().draft.title).toBe('First ');
+
+    issued.resolve(detail(4, 0, { title: 'First', content: null }));
+    await saving;
+
+    expect(onCreated).toHaveBeenCalledOnce();
+    expect(coordinator.snapshot()).toMatchObject({
+      draft: { title: 'First ' },
+      phase: 'saved',
+      hasUnsavedChanges: false,
+    });
+    coordinator.dispose();
+  });
+
+  it('keeps a trailing space through an update response without sending a second request', async () => {
+    const initial: NoteDraft = { title: 'Original', content: null };
+    const issued = deferred<NoteDetail>();
+    const update = vi.fn().mockReturnValue(issued.promise);
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(7, 2, initial),
+      transport: { create: vi.fn(), update, get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    coordinator.edit({ ...initial, title: 'First' });
+    const saving = coordinator.flush();
+    await Promise.resolve();
+    expect(update).toHaveBeenCalledOnce();
+    coordinator.edit({ ...initial, title: 'First ' });
+    expect(coordinator.snapshot().draft.title).toBe('First ');
+
+    issued.resolve(detail(7, 3, { title: 'First', content: null }));
+    await saving;
+
+    expect(update).toHaveBeenCalledOnce();
+    expect(coordinator.snapshot()).toMatchObject({
+      draft: { title: 'First ' },
+      phase: 'saved',
+      hasUnsavedChanges: false,
+    });
+    coordinator.dispose();
+  });
+
+  it('keeps a trailing space when reconciling a committed update with a lost response', async () => {
+    const initial: NoteDraft = { title: 'Original', content: null };
+    const issued = deferred<NoteDetail>();
+    const update = vi.fn().mockReturnValue(issued.promise);
+    const get = vi.fn().mockResolvedValue(detail(7, 3, { title: 'First', content: null }));
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(7, 2, initial),
+      transport: { create: vi.fn(), update, get },
+      onChange: vi.fn(),
+    });
+
+    coordinator.edit({ ...initial, title: 'First' });
+    const saving = coordinator.flush();
+    await Promise.resolve();
+    coordinator.edit({ ...initial, title: 'First ' });
+    issued.reject(new Error('response lost'));
+    await saving;
+
+    expect(get).toHaveBeenCalledWith(7);
+    expect(coordinator.snapshot()).toMatchObject({
+      draft: { title: 'First ' },
+      phase: 'saved',
+      hasUnsavedChanges: false,
+    });
+    coordinator.dispose();
+  });
+
+  it('keeps a trailing space when Keep my version finds the normalized title already saved', async () => {
+    const initial: NoteDraft = { title: 'Original', content: null };
+    const update = vi.fn().mockRejectedValue(conflictError());
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(7, 2, initial),
+      transport: {
+        create: vi.fn(),
+        update,
+        get: vi.fn().mockResolvedValue(detail(7, 3, { title: 'First', content: null })),
+      },
+      onChange: vi.fn(),
+    });
+
+    coordinator.edit({ ...initial, title: 'First' });
+    await coordinator.flush();
+    expect(coordinator.snapshot().phase).toBe('conflict');
+    coordinator.edit({ ...initial, title: 'First ' });
+
+    await coordinator.resolveConflict('keep-local');
+
+    expect(update).toHaveBeenCalledOnce();
+    expect(coordinator.snapshot()).toMatchObject({
+      draft: { title: 'First ' },
+      phase: 'saved',
+      hasUnsavedChanges: false,
+    });
+    coordinator.dispose();
+  });
+
+  it('restores a trailing-space title from an in-flight save recovery', async () => {
+    const initial: NoteDraft = { title: 'Original', content: null };
+    const issued = deferred<NoteDetail>();
+    const first = new NoteSaveCoordinator({
+      initialDraft: initial,
+      initialNote: detail(7, 2, initial),
+      transport: { create: vi.fn(), update: vi.fn().mockReturnValue(issued.promise), get: vi.fn() },
+      onChange: vi.fn(),
+    });
+
+    first.edit({ ...initial, title: 'First' });
+    const saving = first.flush();
+    await Promise.resolve();
+    first.edit({ ...initial, title: 'First ' });
+    issued.reject(Object.assign(new Error('expired'), { response: { status: 401 } }));
+    await saving;
+    const recoveredDraft = first.snapshot().draft;
+    const recovery = first.recoverySnapshot();
+    first.dispose();
+
+    const resumed = new NoteSaveCoordinator({
+      initialDraft: recoveredDraft,
+      initialNote: detail(7, 2, initial),
+      recovery,
+      transport: {
+        create: vi.fn(),
+        update: vi.fn(),
+        get: vi.fn().mockResolvedValue(detail(7, 3, { title: 'First', content: null })),
+      },
+      onChange: vi.fn(),
+    });
+    await resumed.resume();
+
+    expect(resumed.snapshot()).toMatchObject({
+      draft: { title: 'First ' },
+      phase: 'saved',
+      hasUnsavedChanges: false,
+    });
+    resumed.dispose();
+  });
+
   it('serializes image mutations with attachments and locks edits only while the image lane is held', async () => {
     const initial = { title: 'Existing', content: textDocument('Saved') };
     const update = vi.fn();

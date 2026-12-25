@@ -33,3 +33,7 @@ criteria:
     source: policy
     text: 'Test in-flight save races around session expiry/relogin.'
     level: any
+  - id: AC-71.10
+    source: policy
+    text: 'A Note title keeps its exact typed whitespace through autosave and first-save promotion while persistence remains normalized; whitespace-only new titles create nothing.'
+    level: e2e

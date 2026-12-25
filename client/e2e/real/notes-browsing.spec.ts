@@ -361,8 +361,8 @@ test(
 );
 
 test(
-  'BUG-144.17 keeps focus and typing in the New note title across first-save promotion',
-  { tag: ['@BUG-144.17'] },
+  'BUG-144.17 and AC-71.10 keep focus and typed spaces in the New note title across first-save promotion',
+  { tag: ['@BUG-144.17', '@AC-71.10'] },
   async ({ api, page }) => {
     for (const viewport of [
       { width: 390, height: 800 },
@@ -381,16 +381,15 @@ test(
         target: newNote,
         step: `after opening New note at ${viewport.width}x${viewport.height}`,
       });
-      await page.keyboard.type(`First${viewport.width}`);
+      await page.keyboard.type('First ');
       await expect(page).toHaveURL(/\/notes\/[1-9]\d*$/);
       await expect(title).toBeFocused();
-      await page.keyboard.type('continued');
-      await expect(title).toHaveValue(`First${viewport.width}continued`);
+      await expect(title).toHaveValue('First ');
+      await page.keyboard.type('words');
+      await expect(title).toHaveValue('First words');
       const noteId = Number(new URL(page.url()).pathname.split('/').at(-1));
       expect(Number.isSafeInteger(noteId)).toBe(true);
-      await expect
-        .poll(async () => (await api.getNote(noteId)).note?.title)
-        .toBe(`First${viewport.width}continued`);
+      await expect.poll(async () => (await api.getNote(noteId)).note?.title).toBe('First words');
       await expectUiInvariants(page, {
         step: `after typing through Note promotion at ${viewport.width}x${viewport.height}`,
       });
