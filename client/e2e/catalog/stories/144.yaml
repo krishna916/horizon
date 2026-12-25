@@ -56,6 +56,12 @@ criteria:
   - id: BUG-144.18
     text: 'Login, Register, sign-in and sign-out focus the heading.'
     level: e2e
+  - id: BUG-144.19
+    text: 'Returning to the tab restores focus and editing state to the prior target when it remains valid.'
+    level: e2e
+  - id: BUG-144.20
+    text: "Another user's sign-in never restores the previous owner's target."
+    level: e2e
   - id: BUG-144.21
     text: 'Slow or failed loads and checks focus the expected target, never steal focus after the user moves on, and focus Retry after failure.'
     level: any

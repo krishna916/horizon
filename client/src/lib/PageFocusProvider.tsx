@@ -2,7 +2,7 @@ import { useRouter, useRouterState } from '@tanstack/react-router';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { PageFocusContext } from './PageFocusContext';
-import type { PendingPageArrival } from './PageFocusContext';
+import type { PageArrival, PendingPageArrival } from './PageFocusContext';
 import { isNewNotePromotion, readHistoryLocationKey } from './pageFocusNavigation';
 
 interface PendingFocusOverride {
@@ -13,6 +13,11 @@ interface PendingFocusOverride {
 interface SeenLocation {
   readonly pathname: string;
   readonly historyKey: string | null;
+}
+
+interface RegisteredPageTarget {
+  readonly id: number;
+  readonly resolve: (arrival: PageArrival) => HTMLElement | null;
 }
 
 export function PageFocusProvider({ children }: { readonly children: ReactNode }) {
@@ -36,6 +41,9 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
   const overrideIdRef = useRef(0);
   const overrideRef = useRef<PendingFocusOverride | null>(null);
   const lastSeenLocationRef = useRef<SeenLocation | null>(null);
+  const targetRegistrationIdRef = useRef(0);
+  const targetResolversRef = useRef(new Map<string, RegisteredPageTarget>());
+  const [targetRevision, setTargetRevision] = useState(0);
 
   const getNavigationRevision = useCallback(() => navigationRevisionRef.current, []);
 
@@ -51,6 +59,29 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
   const consumeArrival = useCallback((arrivalId: number) => {
     setPendingArrival((current) => (current?.id === arrivalId ? null : current));
   }, []);
+
+  const registerTarget = useCallback(
+    (targetPathname: string, resolve: (arrival: PageArrival) => HTMLElement | null) => {
+      const registrationId = ++targetRegistrationIdRef.current;
+      targetResolversRef.current.set(targetPathname, { id: registrationId, resolve });
+      setTargetRevision((current) => current + 1);
+
+      return () => {
+        if (targetResolversRef.current.get(targetPathname)?.id !== registrationId) return;
+        targetResolversRef.current.delete(targetPathname);
+        setTargetRevision((current) => current + 1);
+      };
+    },
+    []
+  );
+
+  const resolveCurrentTarget = useCallback(
+    (from: string) => {
+      const registration = targetResolversRef.current.get(pathname);
+      return registration?.resolve({ from, to: pathname }) ?? null;
+    },
+    [pathname]
+  );
 
   useLayoutEffect(() => {
     const currentLocation = router.state.resolvedLocation ?? router.state.location;
@@ -96,8 +127,26 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
   }, [router]);
 
   const contextValue = useMemo(
-    () => ({ pathname, pendingArrival, getNavigationRevision, override, consumeArrival }),
-    [consumeArrival, getNavigationRevision, override, pathname, pendingArrival]
+    () => ({
+      pathname,
+      pendingArrival,
+      targetRevision,
+      getNavigationRevision,
+      registerTarget,
+      resolveCurrentTarget,
+      override,
+      consumeArrival,
+    }),
+    [
+      consumeArrival,
+      getNavigationRevision,
+      override,
+      pathname,
+      pendingArrival,
+      registerTarget,
+      resolveCurrentTarget,
+      targetRevision,
+    ]
   );
 
   return <PageFocusContext.Provider value={contextValue}>{children}</PageFocusContext.Provider>;

@@ -30,6 +30,12 @@ interface AuthSessionValue {
   verifySession: () => Promise<void>;
   acceptLocalAuthentication: (user: CurrentUserResponse) => void;
   acceptLocalLogout: () => void;
+  registerBeforeVerification?: (capture: () => void) => () => void;
+}
+
+interface BeforeVerificationCapture {
+  readonly id: number;
+  readonly capture: () => void;
 }
 
 interface AuthSessionState {
@@ -70,6 +76,8 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   const silentCheckRef = useRef<number | null>(null);
   const lastVerifiedUserIdRef = useRef<number | null>(null);
   const inFlightRef = useRef<{ generation: number; promise: Promise<void> } | null>(null);
+  const beforeVerificationCaptureIdRef = useRef(0);
+  const beforeVerificationCaptureRef = useRef<BeforeVerificationCapture | null>(null);
 
   const updateState = useCallback((next: AuthSessionState) => {
     stateRef.current = next;
@@ -81,6 +89,16 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   const signalExplicitLogout = useCallback(() => {
     explicitLogoutRevisionRef.current += 1;
     setExplicitLogoutRevision(explicitLogoutRevisionRef.current);
+  }, []);
+
+  const registerBeforeVerification = useCallback((capture: () => void) => {
+    const id = ++beforeVerificationCaptureIdRef.current;
+    beforeVerificationCaptureRef.current = { id, capture };
+    return () => {
+      if (beforeVerificationCaptureRef.current?.id === id) {
+        beforeVerificationCaptureRef.current = null;
+      }
+    };
   }, []);
 
   const acceptVerifiedUser = useCallback(
@@ -132,6 +150,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       const generation = ++generationRef.current;
       silentCheckRef.current = null;
       const previous = stateRef.current;
+      if (previous.phase === 'verified') beforeVerificationCaptureRef.current?.capture();
       const epoch = previous.epoch + 1;
       updateState({ ...previous, phase: 'verifying', userId: null, epoch });
 
@@ -325,8 +344,16 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       verifySession,
       acceptLocalAuthentication,
       acceptLocalLogout,
+      registerBeforeVerification,
     }),
-    [state, explicitLogoutRevision, verifySession, acceptLocalAuthentication, acceptLocalLogout]
+    [
+      state,
+      explicitLogoutRevision,
+      verifySession,
+      acceptLocalAuthentication,
+      acceptLocalLogout,
+      registerBeforeVerification,
+    ]
   );
 
   return <AuthSessionContext.Provider value={value}>{children}</AuthSessionContext.Provider>;

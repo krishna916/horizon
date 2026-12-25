@@ -374,3 +374,93 @@ test(
     await expect(movedTarget).toBeFocused();
   }
 );
+
+test(
+  'BUG-144.21 keeps a page-change arrival ahead of a held tab-return verification',
+  { tag: ['@BUG-144.21'] },
+  async ({ page }) => {
+    const session = new MockSession();
+    await session.install(page);
+    await page.goto('/today');
+    const todayHeading = page.getByRole('main').getByRole('heading', {
+      name: 'Today',
+      level: 2,
+      exact: true,
+    });
+    await expect(todayHeading).toBeVisible();
+    const tasksLink = page.getByRole('link', { name: 'Tasks', exact: true }).first();
+    const row = page.getByRole('button', {
+      name: 'Open Account A private task TASK-41',
+      exact: true,
+    });
+    await tasksLink.focus();
+    await pressAndExpectFocus(page, 'Enter', tasksLink, {
+      target: tasksLink,
+      step: 'after navigating from Today to Tasks in-app before tab return',
+    });
+    await expect(row).toBeVisible();
+    await row.focus();
+    await expect(row).toBeFocused();
+
+    const heldCheck = session.pauseNextMe();
+    session.queueMeResponse(page, 'deferred');
+    // Mocked Chromium event: start the same return check the real second-page tests exercise.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await heldCheck.started;
+    await expect(page.getByTestId('private-content')).toHaveAttribute('inert');
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/today$/);
+    session.releaseDeferredMe();
+
+    await expect(row).toHaveCount(0);
+    await expect(todayHeading).toBeVisible();
+    await expect(todayHeading).toBeFocused();
+  }
+);
+
+test(
+  'BUG-144.21 focuses Retry session verification after a 5xx and restores the Task row after retry',
+  { tag: ['@BUG-144.21'] },
+  async ({ page }) => {
+    const session = new MockSession();
+    await session.install(page);
+    await page.goto('/tasks');
+    const row = page.getByRole('button', {
+      name: 'Open Account A private task TASK-41',
+      exact: true,
+    });
+    await expect(row).toBeVisible();
+    await row.focus();
+    let markStarted!: () => void;
+    let releaseCheck!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      releaseCheck = resolve;
+    });
+    const failHeldCheck = async (route: import('@playwright/test').Route) => {
+      markStarted();
+      await held;
+      await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+    };
+    await page.route('**/api/v1/users/me', failHeldCheck);
+
+    // Mocked Chromium event: start one tab-return verification without a real second page.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await started;
+    await expect(page.getByTestId('private-content')).toHaveAttribute('inert');
+    releaseCheck();
+    const retry = page.getByRole('button', {
+      name: 'Retry session verification',
+      exact: true,
+    });
+    await expect(retry).toBeFocused();
+    await page.unroute('**/api/v1/users/me', failHeldCheck);
+    await pressAndExpectFocus(page, 'Enter', row, {
+      target: retry,
+      step: 'after retrying session verification',
+    });
+  }
+);

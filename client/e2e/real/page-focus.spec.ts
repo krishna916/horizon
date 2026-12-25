@@ -1,6 +1,9 @@
 import { test, expect } from '../support/fixtures';
 import type { Locator, Page } from '@playwright/test';
 import { pressAndExpectFocus } from '../support/keyboard';
+import { holdRequest } from '../support/network';
+import { expireSession } from '../support/session';
+import { taskOpenerName } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 import { nextEmail } from '../support/users';
 
@@ -74,6 +77,75 @@ async function signOut(page: Page) {
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   }
   await expect(page).toHaveURL(/\/login$/);
+}
+
+async function dispatchTabReturnEvent(page: Page, visibilityState: 'hidden' | 'visible') {
+  await page.evaluate((state) => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: state,
+    });
+    if (state === 'hidden') {
+      window.dispatchEvent(new Event('blur'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      return;
+    }
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  }, visibilityState);
+}
+
+async function returnFromSecondPage(
+  page: Page,
+  options: {
+    readonly blurActive?: boolean;
+    readonly expectedOutcome?: 'exposed' | 'signed-out';
+    readonly focusDuringCheck?: Locator;
+    readonly whileAway?: (secondPage: Page) => Promise<void>;
+  } = {}
+) {
+  const heldCheck = await holdRequest(page, '**/api/v1/users/me');
+  const secondPage = await page.context().newPage();
+  try {
+    await secondPage.goto('about:blank');
+    await secondPage.bringToFront();
+    // Headless Chromium does not emit tab focus/visibility events for bringToFront.
+    await dispatchTabReturnEvent(page, 'hidden');
+    await options.whileAway?.(secondPage);
+    await page.bringToFront();
+    await dispatchTabReturnEvent(page, 'visible');
+    await heldCheck.seen;
+    await expect(page.getByTestId('private-content')).toHaveAttribute('inert');
+    if (options.blurActive) {
+      await page.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+    }
+    await expect(options.focusDuringCheck ?? page.locator('body')).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'while same-owner session verification hides the page after tab return',
+      allowBodyFocus: true,
+    });
+  } finally {
+    heldCheck.released();
+  }
+  if (options.expectedOutcome === 'signed-out') {
+    await expect(page).toHaveURL(/\/login$/);
+  } else {
+    await expect(page.getByTestId('private-content')).not.toHaveAttribute('inert');
+  }
+}
+
+function noteDocument(text = '') {
+  return {
+    type: 'doc' as const,
+    content: [
+      {
+        type: 'paragraph',
+        content: text ? [{ type: 'text', text }] : [],
+      },
+    ],
+  };
 }
 
 for (const viewport of VIEWPORTS) {
@@ -453,5 +525,311 @@ test(
     await expect(page).toHaveURL(/\/tasks\/?$/);
     await expect(heading).toBeFocused();
     await expectUiInvariants(page, { step: 'after deleting the full-page Task' });
+  }
+);
+
+test(
+  'BUG-144.19 restores the focused Task row after tab return',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Tab return Task row' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const row = page.getByRole('button', { name: taskOpenerName(task) });
+    await expect(row).toBeVisible();
+    await row.focus();
+    await expectUiInvariants(page, { step: 'before returning focus to a Task row' });
+
+    await returnFromSecondPage(page);
+
+    await expect(row).toBeFocused();
+    await expectUiInvariants(page, { step: 'after restoring a Task row after tab return' });
+  }
+);
+
+test(
+  'BUG-144.19 restores the Task title editor and caret after returning from another page',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Tab return Task title' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks/${task.id}`);
+    const titleRead = taskTitleReadButton(page, task.title);
+    const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+    await expect(titleRead).toBeVisible();
+    await titleRead.focus();
+    await pressAndExpectFocus(page, 'Enter', titleInput, {
+      target: titleRead,
+      step: 'after opening the Task title editor before tab return',
+    });
+    await titleInput.fill('Before ');
+    await titleInput.evaluate((element: HTMLInputElement) =>
+      element.setSelectionRange(element.value.length, element.value.length)
+    );
+    await expectUiInvariants(page, { step: 'after typing before the Task title tab return' });
+
+    await returnFromSecondPage(page);
+
+    await expect(titleInput).toBeFocused();
+    await expect(titleInput).toHaveValue('Before ');
+    expect(await titleInput.evaluate((element: HTMLInputElement) => element.selectionStart)).toBe(
+      7
+    );
+    await page.keyboard.type('After');
+    await expect(titleInput).toHaveValue('Before After');
+    await expectUiInvariants(page, { step: 'after typing after the Task title tab return' });
+  }
+);
+
+test(
+  'BUG-144.19 restores the Task create Title field and its draft after tab return',
+  { tag: ['@BUG-144.19'] },
+  async ({ owner, page }) => {
+    void owner;
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const openCreate = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+    const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+    await expect(openCreate).toBeVisible();
+    await openCreate.focus();
+    await pressAndExpectFocus(page, 'Enter', titleInput, {
+      target: openCreate,
+      step: 'after opening Task creation before tab return',
+    });
+    await titleInput.fill('Before ');
+    await titleInput.evaluate((element: HTMLInputElement) =>
+      element.setSelectionRange(element.value.length, element.value.length)
+    );
+    await expectUiInvariants(page, { step: 'after typing before the create Title tab return' });
+
+    await returnFromSecondPage(page);
+
+    await expect(titleInput).toBeFocused();
+    await expect(titleInput).toHaveValue('Before ');
+    expect(await titleInput.evaluate((element: HTMLInputElement) => element.selectionStart)).toBe(
+      7
+    );
+    await page.keyboard.type('After');
+    await expect(titleInput).toHaveValue('Before After');
+    await expectUiInvariants(page, { step: 'after typing after the create Title tab return' });
+  }
+);
+
+test(
+  'BUG-144.19 restores Add checklist item and its draft after tab return',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Tab return checklist item' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks?task=${task.id}`);
+    const addItem = page.getByRole('textbox', { name: 'Add checklist item', exact: true });
+    await expect(addItem).toBeVisible();
+    await addItem.focus();
+    await page.keyboard.type('Before ');
+    await expectUiInvariants(page, { step: 'after typing before the checklist tab return' });
+
+    await returnFromSecondPage(page);
+
+    await expect(addItem).toBeFocused();
+    await expect(addItem).toHaveValue('Before ');
+    expect(await addItem.evaluate((element: HTMLInputElement) => element.selectionStart)).toBe(7);
+    await page.keyboard.type('After');
+    await expect(addItem).toHaveValue('Before After');
+    await expectUiInvariants(page, { step: 'after typing after the checklist tab return' });
+  }
+);
+
+test(
+  'BUG-144.19 restores the Note title field and its draft after tab return',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    const note = await api.createNote({
+      title: 'Tab return Note title',
+      content: noteDocument(),
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/notes/${note.id}`);
+    const titleInput = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await expect(titleInput).toHaveValue('Tab return Note title');
+    await titleInput.fill('Before ');
+    await titleInput.evaluate((element: HTMLInputElement) =>
+      element.setSelectionRange(element.value.length, element.value.length)
+    );
+    await expectUiInvariants(page, { step: 'after typing before the Note title tab return' });
+
+    await returnFromSecondPage(page);
+
+    await expect(titleInput).toBeFocused();
+    await expect(titleInput).toHaveValue('Before ');
+    expect(await titleInput.evaluate((element: HTMLInputElement) => element.selectionStart)).toBe(
+      7
+    );
+    await page.keyboard.type('After');
+    await expect(titleInput).toHaveValue('Before After');
+    await expectUiInvariants(page, { step: 'after typing after the Note title tab return' });
+  }
+);
+
+test(
+  'BUG-144.19 restores the TipTap body caret and draft after tab return',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    const note = await api.createNote({
+      title: 'Tab return Note body',
+      content: noteDocument(),
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/notes/${note.id}`);
+    const editor = page.getByLabel('Note content editor', { exact: true });
+    await expect(editor).toBeVisible();
+    await editor.focus();
+    await page.keyboard.type('Before ');
+    await expectUiInvariants(page, { step: 'after typing before the Note body tab return' });
+
+    await returnFromSecondPage(page);
+
+    await expect(editor).toBeFocused();
+    await expect(editor).toContainText('Before ');
+    await page.keyboard.type('After');
+    await expect(editor).toContainText('Before After');
+    await expectUiInvariants(page, { step: 'after typing after the Note body tab return' });
+  }
+);
+
+test(
+  'BUG-144.19 restores the Note card and sidebar link after tab return',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    const note = await api.createNote({
+      title: 'Tab return Note card',
+      content: noteDocument(),
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/notes');
+    const card = page.locator(`[data-note-id="${note.id}"] a[href]`);
+    await expect(card).toBeVisible();
+    await card.focus();
+    await returnFromSecondPage(page);
+    await expect(card).toBeFocused();
+    await expectUiInvariants(page, { step: 'after restoring a Note card after tab return' });
+
+    const sidebarLink = page.getByRole('link', { name: 'Notes', exact: true }).first();
+    await sidebarLink.focus();
+    await returnFromSecondPage(page);
+    await expect(sidebarLink).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after restoring the Notes sidebar link after tab return',
+    });
+  }
+);
+
+test(
+  'BUG-144.19 keeps an open Radix Task dialog focused inside the dialog after tab return',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Tab return Task dialog' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks/${task.id}`);
+    const trash = page.getByRole('button', { name: 'Move to Trash', exact: true });
+    const cancel = page.getByRole('alertdialog').getByRole('button', {
+      name: 'Cancel',
+      exact: true,
+    });
+    await expect(trash).toBeVisible();
+    await trash.focus();
+    await pressAndExpectFocus(page, 'Enter', cancel, {
+      target: trash,
+      step: 'after opening the Task trash dialog before tab return',
+    });
+    await expectUiInvariants(page, { step: 'after opening the Task trash dialog' });
+
+    await returnFromSecondPage(page, { blurActive: true });
+
+    await expect(cancel).toBeFocused();
+    await expectUiInvariants(page, { step: 'after restoring focus inside the Task trash dialog' });
+  }
+);
+
+test(
+  'BUG-144.19 closes the navigation drawer and focuses its trigger after tab return',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    await api.createTask({ title: 'Tab return navigation drawer' });
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto('/tasks');
+    const trigger = page.getByRole('button', { name: 'Open navigation', exact: true });
+    const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
+    const close = drawer.getByRole('button', { name: 'Close navigation', exact: true });
+    await expect(trigger).toBeVisible();
+    await trigger.focus();
+    await pressAndExpectFocus(page, 'Enter', close, {
+      target: trigger,
+      step: 'after opening the navigation drawer before tab return',
+    });
+    await expectUiInvariants(page, { step: 'after opening the navigation drawer' });
+
+    await returnFromSecondPage(page, { blurActive: true });
+
+    await expect(drawer).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expectUiInvariants(page, { step: 'after closing the drawer on tab return' });
+  }
+);
+
+test(
+  'BUG-144.19 keeps the native Note leave guard focused inside its dialog after tab return',
+  { tag: ['@BUG-144.19'] },
+  async ({ owner, page }) => {
+    void owner;
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/notes/new');
+    await page.getByRole('textbox', { name: 'Note title', exact: true }).fill('Unsaved note draft');
+    const home = page.getByRole('link', { name: 'Home', exact: true }).first();
+    const stay = page
+      .getByRole('dialog', { name: 'Your note has unsaved changes' })
+      .getByRole('button', {
+        name: 'Stay',
+        exact: true,
+      });
+    await home.focus();
+    await pressAndExpectFocus(page, 'Enter', stay, {
+      target: home,
+      step: 'after opening the native Note leave guard before tab return',
+    });
+    await expectUiInvariants(page, { step: 'after opening the native Note leave guard' });
+
+    await returnFromSecondPage(page, {
+      focusDuringCheck: page.locator('dialog[open] button').filter({ hasText: 'Stay' }),
+    });
+
+    await expect(stay).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after restoring focus inside the native Note leave guard',
+    });
+  }
+);
+
+test(
+  'BUG-144.19 returns an expired session to the Login heading after a real second page return',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, owner, page, baseURL }) => {
+    void owner;
+    await api.createTask({ title: 'Task before expired tab return' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const row = page.getByRole('button', { name: /Open .+ TASK-\d+$/ }).first();
+    await expect(row).toBeVisible();
+    await row.focus();
+    await expectUiInvariants(page, { step: 'before expiring the session in another page' });
+
+    await returnFromSecondPage(page, {
+      expectedOutcome: 'signed-out',
+      whileAway: async () => expireSession(page.context(), baseURL!),
+    });
+
+    await expect(page).toHaveURL(/\/login$/);
+    const loginHeading = page.getByRole('heading', { name: 'Welcome back', exact: true });
+    await expect(loginHeading).toBeFocused();
+    await expectUiInvariants(page, { step: 'after the expired session returns to Login' });
   }
 );

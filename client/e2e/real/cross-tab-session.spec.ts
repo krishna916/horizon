@@ -233,4 +233,40 @@ test.describe('routes after a cross-tab account switch', { tag: ['@AC-43.7'] }, 
       allowBodyFocus: true,
     });
   });
+
+  test(
+    'BUG-144.20 does not restore a Note card focused by the previous owner',
+    { tag: ['@BUG-144.20'] },
+    async ({ page: tabA, api, baseURL }) => {
+      const note = await api.createNote({
+        title: 'Previous owner focused Note card',
+        content: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [] }],
+        },
+      });
+      const other = await seedOtherOwner(baseURL, 'cross-tab-note-focus-owner');
+      await tabA.setViewportSize({ width: 1280, height: 900 });
+      await tabA.goto('/notes');
+      const oldCard = tabA.locator(`[data-note-id="${note.id}"] a[href]`);
+      await expect(oldCard).toBeVisible();
+      await oldCard.focus();
+      await expectUiInvariants(tabA, { step: 'after focusing the first owner Note card' });
+
+      const tabB = await tabA.context().newPage();
+      await signInAs(tabB, other);
+
+      const notesHeading = tabA.getByRole('main').getByRole('heading', {
+        name: 'Notes',
+        level: 1,
+        exact: true,
+      });
+      await expect(tabA).toHaveURL(/\/notes$/);
+      await expect(oldCard).toHaveCount(0);
+      await expect(notesHeading).toBeFocused();
+      await expectUiInvariants(tabA, {
+        step: 'after the new owner is verified on the Notes route',
+      });
+    }
+  );
 });
