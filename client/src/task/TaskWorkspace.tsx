@@ -53,6 +53,11 @@ interface PendingRemovalFocus {
   succeeded: boolean;
 }
 
+interface PanelTitleReady {
+  readonly taskId: number;
+  readonly target: HTMLElement;
+}
+
 interface CreatedTaskFocusState {
   readonly origin: Element | null;
   moved: boolean;
@@ -112,6 +117,67 @@ function scrollTaskTargetIntoView(target: HTMLElement | null): HTMLElement | nul
   return target;
 }
 
+function getReadyPanelTitleTarget(
+  panelTitleReady: PanelTitleReady | null,
+  taskId: number
+): HTMLElement | null {
+  return panelTitleReady?.taskId === taskId && isValidFocusTarget(panelTitleReady.target)
+    ? panelTitleReady.target
+    : null;
+}
+
+function getValidPanelTitleTarget(panelTitleReady: PanelTitleReady | null): HTMLElement | null {
+  return panelTitleReady && isValidFocusTarget(panelTitleReady.target)
+    ? panelTitleReady.target
+    : null;
+}
+
+function isPageFocusReady(
+  selection: TaskSelection,
+  listFocusReady: boolean,
+  currentUserIsError: boolean,
+  panelLayoutIsOverlay: boolean | null,
+  selectedTaskVisibleInList: boolean,
+  panelTitleReady: PanelTitleReady | null
+): boolean {
+  if (!listFocusReady) return false;
+  if (selection.kind !== 'valid' || currentUserIsError) return true;
+  const readyPanelTitleTarget = getReadyPanelTitleTarget(panelTitleReady, selection.id);
+  if (panelLayoutIsOverlay === true) return readyPanelTitleTarget !== null;
+  return (
+    panelLayoutIsOverlay === false && (selectedTaskVisibleInList || readyPanelTitleTarget !== null)
+  );
+}
+
+function getVisibleTaskOpener(taskId: number): HTMLElement | null {
+  const row = document.querySelector<HTMLElement>(`[data-task-row="${taskId}"] [data-task-open]`);
+  return row && isValidFocusTarget(row) ? row : null;
+}
+
+function resolveSelectedTaskPageFocusTarget(
+  taskId: number,
+  panelLayoutIsOverlay: boolean | null,
+  panelTitleReady: PanelTitleReady | null,
+  listHeading: HTMLElement | null
+): HTMLElement | null {
+  if (panelLayoutIsOverlay === true) {
+    return document.querySelector<HTMLElement>('[data-task-field-read="title"]');
+  }
+  const visibleRow = getVisibleTaskOpener(taskId);
+  if (visibleRow && panelLayoutIsOverlay === false) return scrollTaskTargetIntoView(visibleRow);
+  return getValidPanelTitleTarget(panelTitleReady) ?? listHeading;
+}
+
+function resolveTaskArrivalFocusTarget(
+  from: string,
+  listHeading: HTMLElement | null
+): HTMLElement | null {
+  const departingTaskId = taskIdFromPath(from);
+  if (departingTaskId === null) return listHeading;
+  const visibleRow = getVisibleTaskOpener(departingTaskId);
+  return visibleRow ? scrollTaskTargetIntoView(visibleRow) : listHeading;
+}
+
 export function TaskWorkspace({
   selection = { kind: 'none' },
   onSelectTask = () => {},
@@ -136,10 +202,7 @@ export function TaskWorkspace({
   const currentUser = useCurrentUser();
   const { request: requestTaskFocus } = useFocusHandoff();
   const [panelLayoutIsOverlay, setPanelLayoutIsOverlay] = useState<boolean | null>(null);
-  const [panelTitleReady, setPanelTitleReady] = useState<{
-    taskId: number;
-    target: HTMLElement;
-  } | null>(null);
+  const [panelTitleReady, setPanelTitleReady] = useState<PanelTitleReady | null>(null);
   const [trackCreatedTaskFocus, setTrackCreatedTaskFocus] = useState(false);
   const [createdTaskFocusId, setCreatedTaskFocusId] = useState<number | null>(null);
   const createdTaskFocusStateRef = useRef<CreatedTaskFocusState | null>(null);
@@ -302,44 +365,26 @@ export function TaskWorkspace({
           sortedSections.archived.some((task) => task.id === selection.id)))
     );
   const listFocusReady = !currentUser.isPending && (currentUser.isError || !taskQuery.isPending);
-  const pageFocusReady =
-    selection.kind === 'valid'
-      ? listFocusReady &&
-        (currentUser.isError ||
-          (panelLayoutIsOverlay === true
-            ? panelTitleReady?.taskId === selection.id && isValidFocusTarget(panelTitleReady.target)
-            : panelLayoutIsOverlay === false &&
-              (selectedTaskVisibleInList ||
-                (panelTitleReady?.taskId === selection.id &&
-                  isValidFocusTarget(panelTitleReady.target)))))
-      : listFocusReady;
+  const pageFocusReady = isPageFocusReady(
+    selection,
+    listFocusReady,
+    currentUser.isError,
+    panelLayoutIsOverlay,
+    selectedTaskVisibleInList,
+    panelTitleReady
+  );
   const resolvePageFocusTarget = useCallback(
     (arrival: PageArrival) => {
       const listHeading = document.querySelector<HTMLElement>('[data-task-list-heading]');
       if (selection.kind === 'valid') {
-        if (panelLayoutIsOverlay === true) {
-          return document.querySelector<HTMLElement>('[data-task-field-read="title"]');
-        }
-        const row = document.querySelector<HTMLElement>(
-          `[data-task-row="${selection.id}"] [data-task-open]`
+        return resolveSelectedTaskPageFocusTarget(
+          selection.id,
+          panelLayoutIsOverlay,
+          panelTitleReady,
+          listHeading
         );
-        const visibleRow = row && isValidFocusTarget(row) ? row : null;
-        if (visibleRow && panelLayoutIsOverlay === false) {
-          return scrollTaskTargetIntoView(visibleRow);
-        }
-        const readyTitle = panelTitleReady?.target;
-        return (readyTitle && isValidFocusTarget(readyTitle) ? readyTitle : null) ?? listHeading;
       }
-
-      const departingTaskId = taskIdFromPath(arrival.from);
-      if (departingTaskId !== null) {
-        const row = document.querySelector<HTMLElement>(
-          `[data-task-row="${departingTaskId}"] [data-task-open]`
-        );
-        const visibleRow = row && isValidFocusTarget(row) ? row : null;
-        if (visibleRow) return scrollTaskTargetIntoView(visibleRow);
-      }
-      return listHeading;
+      return resolveTaskArrivalFocusTarget(arrival.from, listHeading);
     },
     [panelLayoutIsOverlay, panelTitleReady, selection]
   );

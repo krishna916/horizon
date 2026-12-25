@@ -163,6 +163,19 @@ function restoreScrollPositions(snapshot: LayoutTransitionSnapshot, host: HTMLEl
   }
 }
 
+function keepFocusedListControlVisible(
+  listPane: HTMLElement | null,
+  activeElement: Element | null
+): void {
+  if (
+    activeElement instanceof HTMLElement &&
+    listPane?.contains(activeElement) &&
+    typeof activeElement.scrollIntoView === 'function'
+  ) {
+    activeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
 export function TaskSplitView({
   list,
   detail,
@@ -269,14 +282,7 @@ export function TaskSplitView({
       const activeElement = document.activeElement;
       const listPane = listPaneRef.current;
       const listPaneResized = entries.some((entry) => entry.target === listPane);
-      if (
-        listPaneResized &&
-        activeElement instanceof HTMLElement &&
-        listPane?.contains(activeElement) &&
-        typeof activeElement.scrollIntoView === 'function'
-      ) {
-        activeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      }
+      if (listPaneResized) keepFocusedListControlVisible(listPane, activeElement);
 
       const workspaceWidthEntry = entries.find((entry) => entry.target === workspace);
       const width = workspaceWidthEntry?.contentRect.width;

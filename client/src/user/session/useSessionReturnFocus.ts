@@ -7,6 +7,7 @@ import {
   isValidFocusTarget,
 } from '@/lib/focus';
 import { PageFocusContext } from '@/lib/PageFocusContext';
+import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 import { useAuthSession } from './AuthSessionProvider';
 
 interface InputSelectionSnapshot {
@@ -38,6 +39,57 @@ type SessionFocusState = Pick<
   ReturnType<typeof useAuthSession>,
   'phase' | 'verifiedUserId' | 'ownerRevision'
 >;
+
+function belongsToCurrentOwner(
+  snapshot: SessionFocusSnapshot,
+  verifiedUserId: number | null,
+  ownerRevision: number
+): boolean {
+  return snapshot.ownerId === verifiedUserId && snapshot.ownerRevision === ownerRevision;
+}
+
+function remainsOnCurrentPage(
+  snapshot: SessionFocusSnapshot,
+  pageFocus: PageFocusContextValue | null
+): boolean {
+  return (
+    !pageFocus ||
+    (pageFocus.getNavigationRevision() === snapshot.navigationRevision &&
+      pageFocus.pathname === snapshot.pathname)
+  );
+}
+
+function resolveReturnFocusTarget(
+  snapshot: SessionFocusSnapshot,
+  pageFocus: PageFocusContextValue | null
+): HTMLElement | null {
+  let target = isValidFocusTarget(snapshot.element) ? snapshot.element : null;
+  if (!target && snapshot.wasInsideNavigationDrawer) {
+    const navigationTrigger = document.querySelector<HTMLElement>('[aria-label="Open navigation"]');
+    if (isValidFocusTarget(navigationTrigger)) target = navigationTrigger;
+  }
+  if (!target && snapshot.noteId !== null) {
+    const noteTarget = document.querySelector<HTMLElement>(
+      `[data-note-id="${snapshot.noteId}"] a[href]`
+    );
+    if (noteTarget && isValidFocusTarget(noteTarget)) {
+      noteTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      target = noteTarget;
+    }
+  }
+  if (!target) target = pageFocus?.resolveCurrentTarget?.(snapshot.pathname) ?? null;
+  return target;
+}
+
+function applyReturnFocus(snapshot: SessionFocusSnapshot, target: HTMLElement): boolean {
+  const openModal = findOpenModal();
+  const focusedTarget =
+    openModal && !openModal.contains(target)
+      ? focusFirstInScope(openModal)
+      : focusTargetSafely(target, openModal);
+  if (focusedTarget && target === snapshot.element) restoreSelection(snapshot, target);
+  return Boolean(focusedTarget);
+}
 
 function isTextControl(element: HTMLElement): element is HTMLInputElement | HTMLTextAreaElement {
   return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
@@ -207,20 +259,13 @@ export function useSessionReturnFocus(): {
       returnFocusCheckRef.current = false;
       return;
     }
-    if (
-      snapshot.ownerId !== session.verifiedUserId ||
-      snapshot.ownerRevision !== session.ownerRevision
-    ) {
+    if (!belongsToCurrentOwner(snapshot, session.verifiedUserId, session.ownerRevision)) {
       pendingReturnFocusRef.current = null;
       returnFocusCheckRef.current = false;
       return;
     }
     const currentPageFocus = pageFocusRef.current;
-    if (
-      currentPageFocus &&
-      (currentPageFocus.getNavigationRevision() !== snapshot.navigationRevision ||
-        currentPageFocus.pathname !== snapshot.pathname)
-    ) {
+    if (!remainsOnCurrentPage(snapshot, currentPageFocus)) {
       pendingReturnFocusRef.current = null;
       returnFocusCheckRef.current = false;
       return;
@@ -233,32 +278,10 @@ export function useSessionReturnFocus(): {
       return;
     }
 
-    let target = isValidFocusTarget(snapshot.element) ? snapshot.element : null;
-    if (!target && snapshot.wasInsideNavigationDrawer) {
-      const navigationTrigger = document.querySelector<HTMLElement>(
-        '[aria-label="Open navigation"]'
-      );
-      if (isValidFocusTarget(navigationTrigger)) target = navigationTrigger;
-    }
-    if (!target && snapshot.noteId !== null) {
-      const noteTarget = document.querySelector<HTMLElement>(
-        `[data-note-id="${snapshot.noteId}"] a[href]`
-      );
-      if (noteTarget && isValidFocusTarget(noteTarget)) {
-        noteTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-        target = noteTarget;
-      }
-    }
-    if (!target) target = currentPageFocus?.resolveCurrentTarget?.(snapshot.pathname) ?? null;
+    const target = resolveReturnFocusTarget(snapshot, currentPageFocus);
     if (!target) return;
 
-    const openModal = findOpenModal();
-    const focusedTarget =
-      openModal && !openModal.contains(target)
-        ? focusFirstInScope(openModal)
-        : focusTargetSafely(target, openModal);
-    if (focusedTarget && target === snapshot.element) restoreSelection(snapshot, target);
-    if (!focusedTarget) return;
+    if (!applyReturnFocus(snapshot, target)) return;
 
     pendingReturnFocusRef.current = null;
     returnFocusCheckRef.current = false;

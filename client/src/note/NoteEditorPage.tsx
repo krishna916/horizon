@@ -69,6 +69,41 @@ function statusText(snapshot: {
   return 'Unsaved changes';
 }
 
+function NoteSessionStatus({
+  phase,
+  onBack,
+  onRetry,
+}: {
+  readonly phase: string;
+  readonly onBack: () => void | Promise<void>;
+  readonly onRetry: () => Promise<void>;
+}) {
+  return (
+    <section className="mx-auto w-full max-w-[808px] px-5 py-5 sm:px-8" aria-label="Note editor">
+      <button
+        type="button"
+        data-note-focus-target="back"
+        onClick={() => void onBack()}
+        className="text-sm font-medium hover:underline"
+      >
+        Back to Notes
+      </button>
+      {phase === 'retryable-error' ? (
+        <div role="alert" className="mt-6 flex items-center gap-3 text-sm">
+          <p>We couldn’t verify your session.</p>
+          <button type="button" onClick={() => void onRetry()} className="underline">
+            Retry
+          </button>
+        </div>
+      ) : (
+        <output className="mt-6 block text-sm text-muted-foreground">
+          Verifying your session…
+        </output>
+      )}
+    </section>
+  );
+}
+
 export function NoteEditorPage({
   routeNoteId,
   ownerId: retainedOwnerId,
@@ -125,30 +160,7 @@ export function NoteEditorPage({
   }
 
   if (phase !== 'verified' || userId === undefined) {
-    return (
-      <section className="mx-auto w-full max-w-[808px] px-5 py-5 sm:px-8" aria-label="Note editor">
-        <button
-          type="button"
-          data-note-focus-target="back"
-          onClick={() => void onBack()}
-          className="text-sm font-medium hover:underline"
-        >
-          Back to Notes
-        </button>
-        {phase === 'retryable-error' ? (
-          <div role="alert" className="mt-6 flex items-center gap-3 text-sm">
-            <p>We couldn’t verify your session.</p>
-            <button type="button" onClick={() => void verifySession()} className="underline">
-              Retry
-            </button>
-          </div>
-        ) : (
-          <output className="mt-6 block text-sm text-muted-foreground">
-            Verifying your session…
-          </output>
-        )}
-      </section>
-    );
+    return <NoteSessionStatus phase={phase} onBack={onBack} onRetry={verifySession} />;
   }
 
   if (isUnavailableNote(routeNoteId, id, query)) {

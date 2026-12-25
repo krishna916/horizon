@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { Outlet, useRouterState } from '@tanstack/react-router';
-import { createContext, useCallback, useContext, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { useCurrentUser } from '@/user/hooks/useCurrentUser';
 import { TaskDraftNavigationGuard } from './TaskDraftNavigationGuard';
@@ -48,21 +48,19 @@ function TasksLayoutSession({ children, listRatio, setListRatio }: TasksLayoutSe
   const setListScrollTop = useCallback((nextScrollTop: number) => {
     listScrollTopRef.current = nextScrollTop;
   }, []);
-
-  return (
-    <TasksLayoutContext.Provider
-      value={{
-        listRatio,
-        setListRatio,
-        getListScrollTop,
-        setListScrollTop,
-        viewState,
-        setViewState,
-      }}
-    >
-      {children}
-    </TasksLayoutContext.Provider>
+  const value = useMemo<TasksLayoutState>(
+    () => ({
+      listRatio,
+      setListRatio,
+      getListScrollTop,
+      setListScrollTop,
+      viewState,
+      setViewState,
+    }),
+    [getListScrollTop, listRatio, setListRatio, setListScrollTop, setViewState, viewState]
   );
+
+  return <TasksLayoutContext.Provider value={value}>{children}</TasksLayoutContext.Provider>;
 }
 
 export function TasksRouteLayout() {
