@@ -1,5 +1,5 @@
 import { test, expect } from '../support/fixtures';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { pressAndExpectFocus } from '../support/keyboard';
 import { expectUiInvariants } from '../support/ui-invariants';
 import { nextEmail } from '../support/users';
@@ -22,6 +22,33 @@ function pageHeading(page: Page, item: (typeof BACK_CASES)[number]) {
     ? page.locator('main h1')
     : page.locator('main').getByRole('heading', { name: item.label, exact: true });
 }
+
+function taskTitleReadButton(page: Page, title: string) {
+  return page.getByRole('button', { name: `Task title: ${title}`, exact: true });
+}
+
+async function expectTaskRowWithOutlineRoom(row: Locator) {
+  await expect
+    .poll(
+      () =>
+        row.evaluate((element) => {
+          const pane = element.closest<HTMLElement>('[data-testid="task-list-pane"]');
+          if (!pane) return false;
+          const rowRect = element.getBoundingClientRect();
+          const paneRect = pane.getBoundingClientRect();
+          const top = paneRect.top + pane.clientTop;
+          const bottom = top + pane.clientHeight;
+          return rowRect.top >= top + 4 && rowRect.bottom <= bottom - 4;
+        }),
+      { message: 'the focused Task row stays inside the list pane with outline room' }
+    )
+    .toBe(true);
+}
+
+const TASK_RETURN_VIEWPORTS = [
+  { width: 390, height: 800 },
+  { width: 1280, height: 900 },
+] as const;
 
 async function navigateFromShell(page: Page, label: string) {
   const link = page.getByRole('link', { name: label, exact: true }).first();
@@ -138,5 +165,245 @@ test(
       step: 'after submitting Register',
     });
     await expectUiInvariants(page, { step: 'after registering to Home' });
+  }
+);
+
+for (const viewport of TASK_RETURN_VIEWPORTS) {
+  test(
+    `Back to Tasks, browser Back, and Forward keep the Task target at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.16'] },
+    async ({ api, page }) => {
+      const task = await api.createTask({ title: `Task page focus ${viewport.width}` });
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const row = page.getByRole('button', {
+        name: `Open ${task.title} ${task.key}`,
+        exact: true,
+      });
+      await expect(row).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading the Task list at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+
+      await row.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing the Task row at ${viewport.width}px`,
+      });
+      const overlay = viewport.width < 845;
+      const panelTarget = overlay ? taskTitleReadButton(page, task.title) : row;
+      await pressAndExpectFocus(page, 'Enter', panelTarget, {
+        target: row,
+        step: `after opening the Task panel at ${viewport.width}px`,
+      });
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expect(panelTarget).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after opening the Task panel at ${viewport.width}px`,
+      });
+
+      const openFullPage = page.getByRole('button', { name: 'Open full page', exact: true });
+      await openFullPage.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing Open full page at ${viewport.width}px`,
+      });
+      const pageTitle = taskTitleReadButton(page, task.title);
+      await pressAndExpectFocus(page, 'Enter', pageTitle, {
+        target: openFullPage,
+        step: `after opening the full Task page at ${viewport.width}px`,
+      });
+      await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
+      await expectUiInvariants(page, {
+        step: `after opening the full Task page at ${viewport.width}px`,
+      });
+
+      const back = page.getByRole('button', { name: 'Back to Tasks', exact: true });
+      await back.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing Back to Tasks at ${viewport.width}px`,
+      });
+      await pressAndExpectFocus(page, 'Enter', panelTarget, {
+        target: back,
+        step: `after Back to Tasks returns to the Task panel at ${viewport.width}px`,
+      });
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expectUiInvariants(page, {
+        step: `after Back to Tasks returns to the Task panel at ${viewport.width}px`,
+      });
+
+      await page.goForward();
+      await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
+      await expect(pageTitle).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after browser Forward to the Task page at ${viewport.width}px`,
+      });
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expect(panelTarget).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after browser Back to the Task panel at ${viewport.width}px`,
+      });
+    }
+  );
+}
+
+test(
+  'returns to a scrolled Task row without losing the list position',
+  { tag: ['@BUG-144.16'] },
+  async ({ api, page }) => {
+    const tasks = [];
+    for (let index = 0; index < 20; index += 1) {
+      tasks.push(await api.createTask({ title: `Scrolled page focus ${index}` }));
+    }
+    const task = tasks[0];
+    if (!task) throw new Error('The scroll focus test needs a Task.');
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const listPane = page.getByTestId('task-list-pane');
+    const row = page.getByRole('button', {
+      name: `Open ${task.title} ${task.key}`,
+      exact: true,
+    });
+    await expect(row).toBeVisible();
+    await listPane.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await row.focus();
+    await expectUiInvariants(page, { step: 'after focusing a scrolled Task row' });
+
+    await pressAndExpectFocus(page, 'Enter', row, {
+      target: row,
+      step: 'after opening a Task from the scrolled list',
+    });
+    const openFullPage = page.getByRole('button', { name: 'Open full page', exact: true });
+    await expect(openFullPage).toBeVisible();
+    await expectUiInvariants(page, { step: 'after opening the Task panel in a scrolled list' });
+    await expectTaskRowWithOutlineRoom(row);
+    const originalScrollTop = await listPane.evaluate((element) => element.scrollTop);
+    expect(originalScrollTop).toBeGreaterThan(0);
+
+    await openFullPage.focus();
+    const pageTitle = taskTitleReadButton(page, task.title);
+    await pressAndExpectFocus(page, 'Enter', pageTitle, {
+      target: openFullPage,
+      step: 'after opening a scrolled Task as a full page',
+    });
+    const back = page.getByRole('button', { name: 'Back to Tasks', exact: true });
+    await back.focus();
+    await pressAndExpectFocus(page, 'Enter', row, {
+      target: back,
+      step: 'after returning to a scrolled Task list',
+    });
+
+    await expect(row).toBeFocused();
+    await expect
+      .poll(() => listPane.evaluate((element) => element.scrollTop))
+      .toBe(originalScrollTop);
+    await expectTaskRowWithOutlineRoom(row);
+    await expectUiInvariants(page, { step: 'after restoring the scrolled Task row' });
+  }
+);
+
+test(
+  'does not focus a Task page after a direct deep link',
+  { tag: ['@BUG-144.16'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Direct Task deep link focus' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks/${task.id}`);
+    await expect(taskTitleReadButton(page, task.title)).toBeVisible();
+    await expect(page.locator('body')).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after loading a direct Task deep link',
+      allowBodyFocus: true,
+    });
+  }
+);
+
+test('does not focus a Task page after reload', { tag: ['@BUG-144.16'] }, async ({ api, page }) => {
+  const task = await api.createTask({ title: 'Reloaded Task focus' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`/tasks/${task.id}`);
+  await expect(taskTitleReadButton(page, task.title)).toBeVisible();
+  await expectUiInvariants(page, {
+    step: 'after loading a Task page before reload',
+    allowBodyFocus: true,
+  });
+  await page.reload();
+  await expect(taskTitleReadButton(page, task.title)).toBeVisible();
+  await expect(page.locator('body')).toBeFocused();
+  await expectUiInvariants(page, {
+    step: 'after reloading a direct Task page',
+    allowBodyFocus: true,
+  });
+});
+
+test(
+  'returns to All Tasks after archiving a Task that is hidden from the list',
+  { tag: ['@BUG-144.16'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Archived hidden page Task' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks/${task.id}`);
+    const archive = page.getByRole('button', { name: 'Archive task', exact: true });
+    const restore = page.getByRole('button', { name: 'Restore task', exact: true });
+    await expect(archive).toBeVisible();
+    await archive.focus();
+    await expectUiInvariants(page, { step: 'after focusing Archive task on the full page' });
+    await pressAndExpectFocus(page, 'Enter', restore, {
+      target: archive,
+      step: 'after archiving the Task from its full page',
+    });
+    await expectUiInvariants(page, { step: 'after archiving the Task from its full page' });
+
+    const back = page.getByRole('button', { name: 'Back to Tasks', exact: true });
+    await back.focus();
+    await expectUiInvariants(page, { step: 'after focusing Back to Tasks for the archived Task' });
+    const heading = page.getByRole('heading', { name: 'All Tasks', exact: true });
+    await pressAndExpectFocus(page, 'Enter', heading, {
+      target: back,
+      step: 'after returning from an archived full-page Task',
+    });
+    await expect(page).toHaveURL(/\/tasks\/?$/);
+    await expect(heading).toBeFocused();
+    await expectUiInvariants(page, { step: 'after returning from an archived full-page Task' });
+  }
+);
+
+test(
+  'deleting a Task from its full page returns focus to All Tasks',
+  { tag: ['@BUG-144.16'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Deleted full-page Task focus' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks/${task.id}`);
+    const deleteTask = page.getByRole('button', { name: 'Move to Trash', exact: true });
+    await expect(deleteTask).toBeVisible();
+    await deleteTask.focus();
+    await expectUiInvariants(page, { step: 'after focusing Move to Trash on the Task page' });
+    await pressAndExpectFocus(
+      page,
+      'Enter',
+      page.getByRole('button', { name: 'Cancel', exact: true }),
+      {
+        target: deleteTask,
+        step: 'after opening the Task trash confirmation',
+      }
+    );
+    const confirm = page.getByRole('alertdialog').getByRole('button', {
+      name: 'Move to Trash',
+      exact: true,
+    });
+    const heading = page.getByRole('heading', { name: 'All Tasks', exact: true });
+    await confirm.focus();
+    await expectUiInvariants(page, { step: 'after focusing the Task trash confirmation' });
+    await pressAndExpectFocus(page, 'Enter', heading, {
+      target: confirm,
+      step: 'after deleting the full-page Task',
+    });
+    await expect(page).toHaveURL(/\/tasks\/?$/);
+    await expect(heading).toBeFocused();
+    await expectUiInvariants(page, { step: 'after deleting the full-page Task' });
   }
 );

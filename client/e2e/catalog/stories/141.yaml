@@ -1,0 +1,7 @@
+issue: 141
+title: '[Bug] Focus the Task title when opening its full page'
+snapshotAt: 2026-12-25
+criteria:
+  - id: BUG-141.1
+    text: 'Opening a Task full page from its side panel focuses the Task title read control.'
+    level: e2e

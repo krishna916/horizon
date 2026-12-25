@@ -62,16 +62,34 @@ async function expectFullyVisibleIn(
   scrollportSelector: string,
   step: string
 ): Promise<void> {
-  const fullyVisible = await target.evaluate((element, selector) => {
-    const scrollport = document.querySelector<HTMLElement>(selector);
-    if (!scrollport) return false;
-    const scrollportRect = scrollport.getBoundingClientRect();
-    const elementRect = element.getBoundingClientRect();
-    const top = scrollportRect.top + scrollport.clientTop + 4;
-    const bottom = scrollportRect.top + scrollport.clientTop + scrollport.clientHeight - 4;
-    return elementRect.top >= top && elementRect.bottom <= bottom;
-  }, scrollportSelector);
-  expect(fullyVisible, `${step}: focused control is fully visible with outline room`).toBe(true);
+  await expect
+    .poll(
+      () =>
+        target.evaluate((element, selector) => {
+          const scrollport = document.querySelector<HTMLElement>(selector);
+          if (!scrollport) return false;
+          const scrollportRect = scrollport.getBoundingClientRect();
+          const elementRect = element.getBoundingClientRect();
+          const top = scrollportRect.top + scrollport.clientTop + 4;
+          const bottom = scrollportRect.top + scrollport.clientTop + scrollport.clientHeight - 4;
+          return elementRect.top >= top && elementRect.bottom <= bottom;
+        }, scrollportSelector),
+      { message: `${step}: focused control is fully visible with outline room` }
+    )
+    .toBe(true);
+}
+
+async function measureRowInList(row: Locator): Promise<{ offset: number; roomBelow: number }> {
+  return row.evaluate((element) => {
+    const pane = element.closest<HTMLElement>('[data-testid="task-list-pane"]');
+    if (!pane) throw new Error('Task row is not inside the list pane.');
+    const rowRect = element.getBoundingClientRect();
+    const paneRect = pane.getBoundingClientRect();
+    return {
+      offset: rowRect.top - paneRect.top + pane.scrollTop,
+      roomBelow: paneRect.top + pane.clientTop + pane.clientHeight - rowRect.bottom,
+    };
+  });
 }
 
 async function expectListPaneAtLeast60Percent(page: Page, step: string): Promise<void> {
@@ -752,7 +770,19 @@ for (const viewport of scrollViewports) {
         `after opening a lower Task at ${viewport.width}x${viewport.height}`
       );
       await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
-      await expect.poll(() => listPane.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+      if (viewport.width < 845) {
+        // Overlay mode keeps the list width fixed, so its scroll position must remain exact.
+        await expect.poll(() => listPane.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+      } else {
+        // Split mode can scroll to keep the focused row visible after titles wrap.
+        await expect(row).toBeFocused();
+        // Visibility with outline room is the split-view position guarantee.
+        await expectFullyVisibleIn(
+          row,
+          '[data-testid="task-list-pane"]',
+          'lower Task after opening'
+        );
+      }
       await expectUiInvariants(page, {
         step: `after the lower Task details loaded at ${viewport.width}x${viewport.height}`,
       });
@@ -763,13 +793,174 @@ for (const viewport of scrollViewports) {
         step: `after focusing Close task details for the scrolled Task at ${viewport.width}x${viewport.height}`,
       });
       await press(page, 'Enter', row, close, 'after closing the scrolled Task');
-      await expect.poll(() => listPane.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+      if (viewport.width < 845) {
+        // Overlay mode leaves the list geometry unchanged after the panel closes.
+        await expect.poll(() => listPane.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+      } else {
+        // Split mode may retain a corrected scroll position after the list widens.
+        await expect(row).toBeFocused();
+        // The restored row must still have room for its focus outline.
+        await expectFullyVisibleIn(
+          row,
+          '[data-testid="task-list-pane"]',
+          'lower Task after closing'
+        );
+      }
       await expectUiInvariants(page, {
         step: `after returning to the scrolled Task list at ${viewport.width}x${viewport.height}`,
       });
     }
   );
 }
+
+test(
+  'does not scroll the list when opening a split Task whose list does not reflow',
+  { tag: ['@BUG-144.8', '@BUG-144.9'] },
+  async ({ api, page }) => {
+    const shortTitleSuffix = randomUUID().slice(0, 6);
+    await Promise.all(
+      Array.from({ length: 40 }, (_, index) =>
+        api.createTask({ title: `S${index + 1}-${shortTitleSuffix}` })
+      )
+    );
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const listPane = page.getByTestId('task-list-pane');
+    const rows = page
+      .getByRole('region', { name: 'Active', exact: true })
+      .getByRole('button', { name: /^Open / });
+    await expect(rows).toHaveCount(40);
+
+    await listPane.evaluate((element) => {
+      element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    });
+    const middleRow = rows.nth(20);
+    await middleRow.focus();
+    const middleScrollTop = await listPane.evaluate((element) => element.scrollTop);
+    const positionBeforeOpen = await measureRowInList(middleRow);
+    await expectUiInvariants(page, { step: 'after focusing a middle Task row' });
+    await press(page, 'Enter', middleRow, middleRow, 'after opening a middle Task in split view');
+    await expect(page.getByRole('button', { name: 'Open full page', exact: true })).toBeVisible();
+    await expect(middleRow).toBeFocused();
+    await expectFullyVisibleIn(middleRow, '[data-testid="task-list-pane"]', 'middle Task row');
+    const positionAfterOpen = await measureRowInList(middleRow);
+    // The page header also wraps, so allow that shift within the row's existing lower clearance.
+    expect(Math.abs(positionAfterOpen.offset - positionBeforeOpen.offset)).toBeLessThan(
+      positionBeforeOpen.roomBelow
+    );
+    await expect
+      .poll(() => listPane.evaluate((element) => element.scrollTop))
+      .toBe(middleScrollTop);
+
+    const close = page.getByRole('button', { name: 'Close task details', exact: true });
+    await close.focus();
+    await press(page, 'Enter', middleRow, close, 'after closing the middle Task panel');
+    await expect(middleRow).toBeFocused();
+    await expectFullyVisibleIn(
+      middleRow,
+      '[data-testid="task-list-pane"]',
+      'middle Task after closing'
+    );
+    await expect
+      .poll(() => listPane.evaluate((element) => element.scrollTop))
+      .toBe(middleScrollTop);
+  }
+);
+
+test(
+  'keeps the focused row visible when a split Task makes long titles wrap',
+  { tag: ['@BUG-144.8', '@BUG-144.9'] },
+  async ({ api, page }) => {
+    const longTitlePrefix = 'A long Task title that wraps when the list narrows '.repeat(2);
+    await Promise.all(
+      Array.from({ length: 40 }, (_, index) =>
+        api.createTask({ title: `${longTitlePrefix}${index + 1}-${randomUUID().slice(0, 6)}` })
+      )
+    );
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const listPane = page.getByTestId('task-list-pane');
+    const rows = page
+      .getByRole('region', { name: 'Active', exact: true })
+      .getByRole('button', { name: /^Open / });
+    await expect(rows).toHaveCount(40);
+
+    const middleRow = rows.nth(20);
+    await middleRow.evaluate((element) => {
+      const pane = element.closest<HTMLElement>('[data-testid="task-list-pane"]');
+      if (!pane) throw new Error('Task row is not inside the list pane.');
+      const rowRect = element.getBoundingClientRect();
+      const paneRect = pane.getBoundingClientRect();
+      const rowOffset = rowRect.top - paneRect.top + pane.scrollTop;
+      pane.scrollTop = Math.max(0, rowOffset - pane.clientHeight + rowRect.height + 20);
+    });
+    await middleRow.focus();
+    await expectUiInvariants(page, { step: 'after focusing a long-title middle Task row' });
+    await expectFullyVisibleIn(
+      middleRow,
+      '[data-testid="task-list-pane"]',
+      'long-title Task before opening'
+    );
+    const positionBeforeOpen = await measureRowInList(middleRow);
+    await press(
+      page,
+      'Enter',
+      middleRow,
+      middleRow,
+      'after opening a long-title middle Task in split view'
+    );
+    await expect(page.getByRole('button', { name: 'Open full page', exact: true })).toBeVisible();
+    await expect(middleRow).toBeFocused();
+    const positionAfterOpen = await measureRowInList(middleRow);
+    // Movement beyond the original clearance proves the titles above this row wrapped.
+    expect(positionAfterOpen.offset - positionBeforeOpen.offset).toBeGreaterThan(
+      positionBeforeOpen.roomBelow
+    );
+    await expectFullyVisibleIn(
+      middleRow,
+      '[data-testid="task-list-pane"]',
+      'long-title Task after opening'
+    );
+    const closeLongTitleTask = page.getByRole('button', {
+      name: 'Close task details',
+      exact: true,
+    });
+    await closeLongTitleTask.focus();
+    await press(
+      page,
+      'Enter',
+      middleRow,
+      closeLongTitleTask,
+      'after closing the long-title middle Task panel'
+    );
+    await expect(middleRow).toBeFocused();
+    await expectFullyVisibleIn(
+      middleRow,
+      '[data-testid="task-list-pane"]',
+      'long-title Task after closing'
+    );
+
+    await listPane.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    const lastRow = rows.nth(39);
+    await lastRow.focus();
+    await expectUiInvariants(page, { step: 'after focusing the last Task row at the list bottom' });
+    await expectFullyVisibleIn(
+      lastRow,
+      '[data-testid="task-list-pane"]',
+      'last Task before opening'
+    );
+    await press(page, 'Enter', lastRow, lastRow, 'after opening the last Task row in split view');
+    await expect(page.getByRole('button', { name: 'Open full page', exact: true })).toBeVisible();
+    await expect(lastRow).toBeFocused();
+    await expectFullyVisibleIn(
+      lastRow,
+      '[data-testid="task-list-pane"]',
+      'last Task after opening'
+    );
+  }
+);
 
 for (const viewport of [
   { width: 390, height: 800 },

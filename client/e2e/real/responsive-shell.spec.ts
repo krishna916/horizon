@@ -1141,29 +1141,67 @@ test.describe('AC-100 navigation', () => {
     }
   );
 
-  // Known defect #141: Open full page from the Task side panel leaves focus on body.
-  test.fail(
-    'moves focus off body after opening a Task full page from the side panel',
-    async ({ api, page }) => {
-      const taskTitle = uniqueTitle('Task full-page focus');
-      const task = await api.createTask({ title: taskTitle });
-      await page.goto('/tasks');
-      await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
-      await page
-        .getByRole('button', { name: `Open ${taskTitle} ${task.key}`, exact: true })
-        .click();
-      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
-      await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
-      await page.getByRole('button', { name: 'Open full page', exact: true }).click();
-      await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
-      await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
-      expect(
-        await page.evaluate(
-          () => document.activeElement === document.body || document.activeElement === null
-        )
-      ).toBe(false);
-    }
-  );
+  for (const viewport of [
+    { width: 390, height: 800 },
+    { width: 1024, height: 844 },
+    { width: 1280, height: 600 },
+    { width: 1280, height: 900 },
+  ] as const) {
+    test(
+      `opens a Task full page with focus on its title at ${viewport.width}x${viewport.height}`,
+      { tag: ['@BUG-141.1'] },
+      async ({ api, page }) => {
+        const taskTitle = uniqueTitle('Task full-page focus');
+        const task = await api.createTask({ title: taskTitle });
+        await page.setViewportSize(viewport);
+        await page.goto('/tasks');
+        const row = page.getByRole('button', {
+          name: `Open ${taskTitle} ${task.key}`,
+          exact: true,
+        });
+        await expect(row).toBeVisible();
+        await expectUiInvariants(page, {
+          step: `after loading a Task before full-page navigation at ${viewport.width}x${viewport.height}`,
+          allowBodyFocus: true,
+        });
+        await row.focus();
+        await expectUiInvariants(page, {
+          step: `after focusing the Task row at ${viewport.width}x${viewport.height}`,
+        });
+        const panelTarget =
+          viewport.width < 845
+            ? page.getByRole('button', { name: `Task title: ${taskTitle}`, exact: true })
+            : row;
+        await pressAndExpectFocus(page, 'Enter', panelTarget, {
+          target: row,
+          step: `after opening the Task panel at ${viewport.width}x${viewport.height}`,
+        });
+        await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+        await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
+        await expectUiInvariants(page, {
+          step: `after opening the Task panel at ${viewport.width}x${viewport.height}`,
+        });
+        const openFullPage = page.getByRole('button', { name: 'Open full page', exact: true });
+        await openFullPage.focus();
+        await expectUiInvariants(page, {
+          step: `after focusing Open full page at ${viewport.width}x${viewport.height}`,
+        });
+        const titleRead = page.getByRole('button', {
+          name: `Task title: ${taskTitle}`,
+          exact: true,
+        });
+        await pressAndExpectFocus(page, 'Enter', titleRead, {
+          target: openFullPage,
+          step: `after opening the full Task page at ${viewport.width}x${viewport.height}`,
+        });
+        await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
+        await expect(titleRead).toBeVisible();
+        await expectUiInvariants(page, {
+          step: `after opening the full Task page at ${viewport.width}x${viewport.height}`,
+        });
+      }
+    );
+  }
 });
 
 test.describe('AC-100 Task detail transitions and guards', () => {

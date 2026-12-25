@@ -13,6 +13,7 @@ export interface PendingPageArrival extends PageArrival {
 export interface PageFocusContextValue {
   readonly pathname: string;
   readonly pendingArrival: PendingPageArrival | null;
+  readonly getNavigationRevision: () => number;
   readonly override: (resolve: () => HTMLElement | null) => () => void;
   readonly consumeArrival: (arrivalId: number) => void;
 }

@@ -29,6 +29,7 @@ import { TaskSplitView } from './TaskSplitView';
 class TestResizeObserver {
   static instances: TestResizeObserver[] = [];
   callback: ResizeObserverCallback;
+  targets = new Set<Element>();
   target: Element | null = null;
 
   constructor(callback: ResizeObserverCallback) {
@@ -36,15 +37,17 @@ class TestResizeObserver {
     TestResizeObserver.instances.push(this);
   }
   observe(target: Element) {
-    this.target = target;
+    this.targets.add(target);
+    this.target ??= target;
   }
   unobserve() {}
   disconnect() {}
-  resize(width: number, height = 0) {
+  resize(width: number, height = 0, target = this.target) {
+    if (!target) throw new Error('ResizeObserver has no target to resize.');
     this.callback(
       [
         {
-          target: this.target!,
+          target,
           contentRect: { width, height } as DOMRectReadOnly,
         } as ResizeObserverEntry,
       ],
@@ -80,6 +83,23 @@ function resizeTaskWorkspace(width: number) {
   );
   if (!observer) throw new Error('TaskSplitView has not registered its workspace observer.');
   act(() => observer.resize(width));
+}
+
+function resizeTaskListPane(width: number, height = 0) {
+  const observer = TestResizeObserver.instances.find(
+    (instance) =>
+      [...instance.targets].some(
+        (target) => target.getAttribute('data-testid') === 'task-split-view'
+      ) &&
+      [...instance.targets].some(
+        (target) => target.getAttribute('data-testid') === 'task-list-pane'
+      )
+  );
+  const listPane = [...(observer?.targets ?? [])].find(
+    (target) => target.getAttribute('data-testid') === 'task-list-pane'
+  );
+  if (!observer || !listPane) throw new Error('TaskSplitView has not observed its list pane.');
+  act(() => observer.resize(width, height, listPane));
 }
 
 function pointerClick(element: HTMLElement): void {
@@ -374,6 +394,41 @@ describe('TaskSplitView', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it('restores the remembered Task list scroll position on mount and reports later scrolling', () => {
+    const getListScrollTop = vi.fn(() => 420);
+    const onListScrollChange = vi.fn();
+    const view = render(
+      <TaskSplitView
+        list={<div style={{ minHeight: '2000px' }}>Task list</div>}
+        detail={null}
+        isOpen={false}
+        listRatio={60}
+        onListRatioChange={vi.fn()}
+        getListScrollTop={getListScrollTop}
+        onListScrollChange={onListScrollChange}
+      />
+    );
+
+    const listPane = screen.getByTestId('task-list-pane');
+    expect(listPane.scrollTop).toBe(420);
+    expect(getListScrollTop).toHaveBeenCalledTimes(1);
+    view.rerender(
+      <TaskSplitView
+        list={<div style={{ minHeight: '2000px' }}>Task list</div>}
+        detail={null}
+        isOpen={false}
+        listRatio={60}
+        onListRatioChange={vi.fn()}
+        getListScrollTop={getListScrollTop}
+        onListScrollChange={onListScrollChange}
+      />
+    );
+    expect(getListScrollTop).toHaveBeenCalledTimes(1);
+    listPane.scrollTop = 510;
+    fireEvent.scroll(listPane);
+    expect(onListScrollChange).toHaveBeenCalledWith(510);
+  });
+
   // @covers AC-19.2
   it('measures the workspace and renders a 60/40 split at desktop widths', async () => {
     render(
@@ -425,8 +480,9 @@ describe('TaskSplitView', () => {
     expect(screen.getByTestId('task-detail-pane')).toHaveAttribute('hidden');
   });
 
-  it('keeps a focused list control in view after the pane resizes and ignores outside focus', () => {
+  it('keeps a focused list control in view after the list pane resizes and ignores outside focus', () => {
     const scrollIntoView = vi.fn();
+    const onOverlayWidthChange = vi.fn();
     render(
       <>
         <button type="button">Outside the Task list</button>
@@ -436,6 +492,7 @@ describe('TaskSplitView', () => {
           isOpen={false}
           listRatio={60}
           onListRatioChange={vi.fn()}
+          onOverlayWidthChange={onOverlayWidthChange}
         />
       </>
     );
@@ -445,18 +502,17 @@ describe('TaskSplitView', () => {
       configurable: true,
       value: scrollIntoView,
     });
-    const workspaceObserver = TestResizeObserver.instances.find(
-      (instance) => instance.target?.getAttribute('data-testid') === 'task-split-view'
-    );
-    if (!workspaceObserver) throw new Error('The Task pane has no resize observer.');
-
     row.focus();
-    act(() => workspaceObserver.resize(800, 120));
+    resizeTaskListPane(600, 120);
     expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+    expect(onOverlayWidthChange).not.toHaveBeenCalled();
 
     screen.getByRole('button', { name: 'Outside the Task list' }).focus();
-    act(() => workspaceObserver.resize(800, 80));
+    resizeTaskListPane(600, 80);
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    resizeTaskWorkspace(800);
+    expect(onOverlayWidthChange).toHaveBeenCalledWith(true);
   });
 
   it('uses the overlay below 845px and returns to the retained split ratio at 845px', async () => {

@@ -26,8 +26,11 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
       : null;
   });
   const arrivalIdRef = useRef(0);
+  const navigationRevisionRef = useRef(0);
   const overrideIdRef = useRef(0);
   const overrideRef = useRef<PendingFocusOverride | null>(null);
+
+  const getNavigationRevision = useCallback(() => navigationRevisionRef.current, []);
 
   const override = useCallback((resolve: () => HTMLElement | null) => {
     const overrideId = ++overrideIdRef.current;
@@ -48,6 +51,7 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
       overrideRef.current = null;
       if (!fromLocation || !pathChanged) return;
 
+      navigationRevisionRef.current += 1;
       setPendingArrival({
         id: ++arrivalIdRef.current,
         from: fromLocation.pathname,
@@ -58,8 +62,8 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
   }, [router]);
 
   const contextValue = useMemo(
-    () => ({ pathname, pendingArrival, override, consumeArrival }),
-    [consumeArrival, override, pathname, pendingArrival]
+    () => ({ pathname, pendingArrival, getNavigationRevision, override, consumeArrival }),
+    [consumeArrival, getNavigationRevision, override, pathname, pendingArrival]
   );
 
   return <PageFocusContext.Provider value={contextValue}>{children}</PageFocusContext.Provider>;

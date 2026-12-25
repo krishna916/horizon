@@ -47,6 +47,12 @@ criteria:
   - id: BUG-144.15
     text: 'Slow or failed list actions keep focus on the control and never steal it after the user moves on.'
     level: any
+  - id: BUG-144.16
+    text: 'Back to Tasks, browser Back, and Forward keep focus on the Task row or title from the focus target table.'
+    level: e2e
   - id: BUG-144.18
     text: 'Login, Register, sign-in and sign-out focus the heading.'
     level: e2e
+  - id: BUG-144.21
+    text: 'Slow or failed loads and checks focus the expected target, never steal focus after the user moves on, and focus Retry after failure.'
+    level: any

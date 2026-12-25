@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { PageFocusContext } from '@/lib/PageFocusContext';
+import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 import { TaskOverlay } from './TaskOverlay';
 
 describe('TaskOverlay', () => {
@@ -145,6 +147,51 @@ describe('TaskOverlay', () => {
     expect(opener).not.toHaveFocus();
     opener.remove();
     taskRow.remove();
+    workspace.remove();
+  });
+
+  it('does not restore focus to the old Task list after a page change', async () => {
+    const workspace = document.createElement('div');
+    document.body.append(workspace);
+    const navigationRevision = { current: 0 };
+    const focusContext = {
+      pathname: '/tasks',
+      pendingArrival: null,
+      override: () => () => {},
+      consumeArrival: vi.fn(),
+      getNavigationRevision: () => navigationRevision.current,
+    } as unknown as PageFocusContextValue;
+    const restoreTaskFocus = vi.fn(() => true);
+    const { rerender } = render(
+      <PageFocusContext.Provider value={focusContext}>
+        <TaskOverlay
+          open
+          onClose={vi.fn()}
+          onRestoreFocus={restoreTaskFocus}
+          workspaceHost={workspace}
+        >
+          <button type="button">Task action</button>
+        </TaskOverlay>
+      </PageFocusContext.Provider>
+    );
+
+    await screen.findByRole('dialog', { name: 'Task details' });
+    navigationRevision.current = 1;
+    rerender(
+      <PageFocusContext.Provider value={focusContext}>
+        <TaskOverlay
+          open={false}
+          onClose={vi.fn()}
+          onRestoreFocus={restoreTaskFocus}
+          workspaceHost={workspace}
+        >
+          <button type="button">Task action</button>
+        </TaskOverlay>
+      </PageFocusContext.Provider>
+    );
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Task details' })).toBeNull());
+    expect(restoreTaskFocus).not.toHaveBeenCalled();
     workspace.remove();
   });
 

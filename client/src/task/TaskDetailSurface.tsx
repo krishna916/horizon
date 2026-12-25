@@ -1,6 +1,8 @@
 import { ExternalLink, X } from 'lucide-react';
 import { isAxiosError } from 'axios';
+import { useCallback } from 'react';
 import type { JSX } from 'react';
+import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 import { useCurrentUser } from '@/user/hooks/useCurrentUser';
 import { TaskDetailView } from './TaskDetailView';
 import { TaskLifecycleActions } from './TaskLifecycleActions';
@@ -33,6 +35,17 @@ export function TaskDetailSurface({
   const userId = currentUser.isPending || currentUser.isError ? undefined : currentUser.data?.id;
   const taskQuery = useTaskDetail(userId, taskId);
   const validTaskId = taskId !== null && Number.isSafeInteger(taskId) && taskId > 0;
+  const resolvePageFocusTarget = useCallback(
+    () =>
+      document.querySelector<HTMLElement>('[data-task-field-read="title"]') ??
+      document.querySelector<HTMLElement>('[data-task-back]'),
+    []
+  );
+  const pageFocusReady =
+    surface === 'page' &&
+    !currentUser.isPending &&
+    (currentUser.isError || !validTaskId || !taskQuery.isPending);
+  usePageFocusTarget(resolvePageFocusTarget, pageFocusReady);
   const cachedDetailView =
     validTaskId && currentUser.data && taskQuery.data && taskQuery.data.deletedAt === null ? (
       <TaskDetailView

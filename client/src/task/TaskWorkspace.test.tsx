@@ -12,6 +12,8 @@ import { TaskNoticeFocusProvider } from './TaskNoticeFocusContext';
 import type { TaskDetail, TaskListResponse, TaskSummary } from './types';
 import type { TaskSelection } from './taskNavigation';
 import { TaskWorkspace } from './TaskWorkspace';
+import { PageFocusContext } from '@/lib/PageFocusContext';
+import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 
 const { mockUseCurrentUser } = vi.hoisted(() => ({ mockUseCurrentUser: vi.fn() }));
 
@@ -58,13 +60,15 @@ class TestResizeObserver {
   static instances: TestResizeObserver[] = [];
   callback: ResizeObserverCallback;
   target: Element | null = null;
+  targets = new Set<Element>();
 
   constructor(callback: ResizeObserverCallback) {
     this.callback = callback;
     TestResizeObserver.instances.push(this);
   }
   observe(target: Element) {
-    this.target = target;
+    this.targets.add(target);
+    this.target ??= target;
   }
   disconnect() {}
   resize(width: number) {
@@ -1325,6 +1329,91 @@ describe('TaskWorkspace', () => {
     await waitFor(() => expect(opener).toHaveFocus());
   });
 
+  it.each([
+    { width: 390, target: 'title' },
+    { width: 1280, target: 'row' },
+  ] as const)(
+    'returns from a full Task page to the $target in the selected panel at $width px',
+    async ({ width, target }) => {
+      listSpy.mockResolvedValue(response([task(7, 'Returned from full page')]) as never);
+      vi.spyOn(taskApi, 'get').mockResolvedValue({
+        data: detail(7, 'Returned from full page'),
+      } as never);
+      TestResizeObserver.instances = [];
+      vi.stubGlobal('ResizeObserver', TestResizeObserver);
+      const consumeArrival = vi.fn();
+      const focusContext = {
+        pathname: '/tasks',
+        pendingArrival: {
+          id: 146,
+          from: '/tasks/7',
+          to: '/tasks',
+          resolveOverride: null,
+        },
+        getNavigationRevision: () => 0,
+        override: () => () => {},
+        consumeArrival,
+      } satisfies PageFocusContextValue;
+      const { Wrapper } = createWrapper();
+
+      render(
+        <PageFocusContext.Provider value={focusContext}>
+          <TaskWorkspace selection={{ kind: 'valid', id: 7 }} onClosePanel={vi.fn()} />
+        </PageFocusContext.Provider>,
+        { wrapper: Wrapper }
+      );
+
+      const resizeObserver = TestResizeObserver.instances.find(
+        (observer) => observer.target?.getAttribute('data-testid') === 'task-split-view'
+      );
+      if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+      act(() => resizeObserver.resize(width));
+
+      const focusTarget =
+        target === 'title'
+          ? await screen.findByRole('button', { name: 'Task title: Returned from full page' })
+          : await screen.findByRole('button', { name: 'Open Returned from full page TASK-7' });
+      await waitFor(() => expect(focusTarget).toHaveFocus());
+      expect(consumeArrival).toHaveBeenCalledWith(146);
+    }
+  );
+
+  it('returns to All Tasks when the Task row is in a collapsed section', async () => {
+    listSpy.mockResolvedValue(response([task(7, 'Collapsed return task')]) as never);
+    const consumeArrival = vi.fn();
+    const focusContext = {
+      pathname: '/tasks',
+      pendingArrival: {
+        id: 147,
+        from: '/tasks/7',
+        to: '/tasks',
+        resolveOverride: null,
+      },
+      getNavigationRevision: () => 0,
+      override: () => () => {},
+      consumeArrival,
+    } satisfies PageFocusContextValue;
+    const { Wrapper } = createWrapper();
+
+    render(
+      <PageFocusContext.Provider value={focusContext}>
+        <TaskWorkspace
+          viewState={{
+            showCompletedHistory: false,
+            showArchivedTasks: false,
+            expanded: { Active: false, Completed: true, Archived: true },
+            sortMode: 'newest',
+          }}
+        />
+      </PageFocusContext.Provider>,
+      { wrapper: Wrapper }
+    );
+
+    const heading = await screen.findByRole('heading', { name: 'All Tasks' });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(consumeArrival).toHaveBeenCalledWith(147);
+  });
+
   it('keeps the task list visible beside the selected private detail and wires panel actions', async () => {
     listSpy.mockResolvedValue(response([task(7, 'Selected task')]) as never);
     const detailSpy = vi.spyOn(taskApi, 'get').mockResolvedValue({
@@ -1351,7 +1440,9 @@ describe('TaskWorkspace', () => {
       { wrapper: Wrapper }
     );
 
-    expect(await screen.findByText('Selected task')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'Task title: Selected task' })
+    ).toBeInTheDocument();
     expect(await screen.findByText('Private details')).toBeInTheDocument();
     expect(detailSpy).toHaveBeenCalledWith(7);
     fireEvent.click(screen.getByRole('button', { name: 'Open full page' }));
