@@ -172,7 +172,7 @@ export function TaskWorkspace({
   const handleCreatedTaskTitleAvailable = useCallback(
     (taskId: number, target: HTMLElement) => {
       const pending = createdTaskFocusStateRef.current;
-      if (!pending || pending.createdTaskId !== taskId) return;
+      if (pending?.createdTaskId !== taskId) return;
       const activeElement = document.activeElement;
       const originDialog =
         pending.origin instanceof Element

@@ -20,6 +20,13 @@ interface TaskOverlayProps {
   readonly onDetailSlotChange?: (slot: HTMLDivElement | null) => void;
 }
 
+function focusOverlayTitle(content: HTMLDivElement | null, selector: string): void {
+  const title = content?.querySelector<HTMLElement>(selector);
+  if (!title || !focusTargetSafely(title, content)) {
+    if (content) focusTargetSafely(content, content);
+  }
+}
+
 export function TaskOverlay({
   open,
   modal = true,
@@ -122,20 +129,12 @@ export function TaskOverlay({
               document.activeElement instanceof HTMLElement ? document.activeElement : null;
             if (focusTaskTitle) {
               event.preventDefault();
-              const content = contentRef.current;
-              const title = content?.querySelector<HTMLElement>('[data-task-field-read="title"]');
-              if (!title || !focusTargetSafely(title, content)) {
-                if (content) focusTargetSafely(content, content);
-              }
+              focusOverlayTitle(contentRef.current, '[data-task-field-read="title"]');
               return;
             }
             if (focusCreateTitle) {
               event.preventDefault();
-              const content = contentRef.current;
-              const title = content?.querySelector<HTMLElement>('#task-create-title');
-              if (!title || !focusTargetSafely(title, content)) {
-                if (content) focusTargetSafely(content, content);
-              }
+              focusOverlayTitle(contentRef.current, '#task-create-title');
             }
           }}
           onCloseAutoFocus={(event) => {

@@ -6,13 +6,26 @@ import { useTaskNoticeFocus } from './TaskNoticeFocusContext';
 
 type NoticeAction = 'undo' | 'retry-undo' | 'retry-delete' | 'dismiss';
 
+function stillOwnsFocus(source: HTMLElement): boolean {
+  return (
+    document.activeElement === source ||
+    (!source.isConnected && document.activeElement === document.body)
+  );
+}
+
+function resolveAction(taskId: number, action: NoticeAction): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[data-task-notice-task="${taskId}"] [data-task-notice-action="${action}"]`
+  );
+}
+
 export function TaskLifecycleNoticeList(): React.JSX.Element | null {
   const lifecycle = useTaskLifecycle();
   const taskNoticeFocus = useTaskNoticeFocus();
   const { request: requestFocus } = useFocusHandoff();
   const pendingNoticesRef = useRef(new Set<string>());
   const previousNoticeIdsRef = useRef(new Set<string>());
-  const noticeRegionRef = useRef<HTMLDivElement>(null);
+  const noticeRegionRef = useRef<HTMLElement>(null);
   const [retryingUndoIds, setRetryingUndoIds] = useState<ReadonlySet<string>>(() => new Set());
 
   useLayoutEffect(() => {
@@ -51,19 +64,6 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
   }, [lifecycle.notices]);
 
   if (lifecycle.notices.length === 0) return null;
-
-  function stillOwnsFocus(source: HTMLElement): boolean {
-    return (
-      document.activeElement === source ||
-      (!source.isConnected && document.activeElement === document.body)
-    );
-  }
-
-  function resolveAction(taskId: number, action: NoticeAction): HTMLElement | null {
-    return document.querySelector<HTMLElement>(
-      `[data-task-notice-task="${taskId}"] [data-task-notice-action="${action}"]`
-    );
-  }
 
   async function undoNotice(
     noticeId: string,
@@ -146,11 +146,10 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
   }
 
   return (
-    <div
+    <section
       ref={noticeRegionRef}
       aria-label="Task updates"
       className="max-h-[30%] shrink-0 space-y-2 overflow-y-auto"
-      role="region"
     >
       {lifecycle.notices.map((notice) => (
         <div
@@ -227,6 +226,6 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
           </Button>
         </div>
       ))}
-    </div>
+    </section>
   );
 }
