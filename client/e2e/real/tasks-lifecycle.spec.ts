@@ -28,10 +28,8 @@ test.describe('AC-23.1 archive and restore an unfinished task', { tag: ['@AC-23.
     await expectUiInvariants(page, { step: 'after opening the Task row menu' });
     await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
     await expect(taskRow(page, 'Active', task)).toHaveCount(0);
-    // known defect #144: archiving moves the unfinished Task row and can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after archiving the unfinished Task',
-      allowBodyFocus: true,
     });
 
     await page.reload();
@@ -52,10 +50,8 @@ test.describe('AC-23.1 archive and restore an unfinished task', { tag: ['@AC-23.
     await expectUiInvariants(page, { step: 'after opening the archived Task row menu' });
     await page.getByRole('menuitem', { name: 'Restore', exact: true }).click();
     await expect.poll(async () => (await requireTask(api, task.id)).archivedAt).toBeNull();
-    // known defect #144: restoring moves the unfinished Task row and can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after restoring the unfinished Task',
-      allowBodyFocus: true,
     });
 
     await page.reload();
@@ -80,10 +76,8 @@ test.describe('AC-23.2 archive and restore completed tasks', { tag: ['@AC-23.2']
     const detail = page.getByTestId('task-detail-pane');
     await detail.getByRole('button', { name: 'Archive task', exact: true }).click();
     await expect(detail.getByRole('button', { name: 'Restore task', exact: true })).toBeVisible();
-    // known defect #144: archiving moves the completed Task row and can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after archiving the completed Task from detail',
-      allowBodyFocus: true,
     });
 
     const archivedAt = await requireTimestamp(api, task.id, 'archivedAt');
@@ -109,10 +103,8 @@ test.describe('AC-23.2 archive and restore completed tasks', { tag: ['@AC-23.2']
     await restoredDetail.getByRole('button', { name: 'Restore task', exact: true }).click();
     await expect.poll(async () => (await requireTask(api, task.id)).archivedAt).toBeNull();
     await expect.poll(async () => (await requireTask(api, task.id)).completedAt).toBe(completedAt);
-    // known defect #144: restoring moves the completed Task row and can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after restoring the completed Task',
-      allowBodyFocus: true,
     });
 
     await page.reload();
@@ -177,10 +169,8 @@ test.describe('AC-23.2 archive and restore completed tasks', { tag: ['@AC-23.2']
         .toBe(completedAt);
       await expect(taskRow(historyPage, 'Active', task)).toHaveCount(0);
       await expect(taskRow(historyPage, 'Completed', task)).toHaveCount(0);
-      // known defect #144: restoring moves the completed Task row and can leave focus on body.
       await expectUiInvariants(historyPage, {
         step: 'after restoring the older completed Task',
-        allowBodyFocus: true,
         clockControlled: true,
       });
 
@@ -228,7 +218,6 @@ test.describe('AC-23.3 soft delete can be restored', { tag: ['@AC-23.3'] }, () =
     await expect(rowMenu.getByRole('menuitem', { name: permanentDeleteAction })).toHaveCount(0);
     await expectUiInvariants(page, {
       step: 'after opening the recoverable Task row menu',
-      allowBodyFocus: true,
     });
     await pressAndExpectFocus(
       page,
@@ -241,10 +230,8 @@ test.describe('AC-23.3 soft delete can be restored', { tag: ['@AC-23.3'] }, () =
     await page.getByRole('button', { name: taskOpenerName(task), exact: true }).click();
     const detail = page.getByTestId('task-detail-pane');
     await expect(detail.getByRole('button', { name: permanentDeleteAction })).toHaveCount(0);
-    // known defect #144: opening a Task row re-renders its opener and can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after opening the recoverable Task detail',
-      allowBodyFocus: true,
     });
     await detail.getByRole('button', { name: 'Move to Trash', exact: true }).click();
     const confirmation = page.getByRole('alertdialog');
@@ -252,10 +239,8 @@ test.describe('AC-23.3 soft delete can be restored', { tag: ['@AC-23.3'] }, () =
     await expectUiInvariants(page, { step: 'after opening the Move to Trash confirmation' });
     await confirmation.getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(page).toHaveURL(/\/tasks$/);
-    // known defect #144: confirming the dialog can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after moving the Task to Trash',
-      allowBodyFocus: true,
     });
 
     await page.reload();

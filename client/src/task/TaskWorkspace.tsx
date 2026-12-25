@@ -54,6 +54,44 @@ interface CreatedTaskFocusState {
   createdTaskId: number | null;
 }
 
+function captureTaskNeighbour(taskId: number): {
+  sectionTitle: string | null;
+  resolveNeighbour: () => HTMLElement | null;
+} {
+  const row = document.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
+  const section = row?.closest<HTMLElement>('[data-task-section]') ?? null;
+  const sectionTitle = section?.dataset.taskSection ?? null;
+  const sectionRows = section
+    ? Array.from(section.querySelectorAll<HTMLElement>('[data-task-row]'))
+    : [];
+  const rowIndex = row ? sectionRows.indexOf(row) : -1;
+  const neighbourIds = [
+    sectionRows[rowIndex + 1]?.dataset.taskRow,
+    sectionRows[rowIndex - 1]?.dataset.taskRow,
+  ].filter((id): id is string => id !== undefined);
+
+  return {
+    sectionTitle,
+    resolveNeighbour: () => {
+      for (const neighbourId of neighbourIds) {
+        const neighbour = document.querySelector<HTMLElement>(
+          `[data-task-section="${sectionTitle}"] [data-task-row="${neighbourId}"] [data-task-open]`
+        );
+        if (neighbour) return neighbour;
+      }
+
+      if (sectionTitle) {
+        const sectionToggle = document.querySelector<HTMLElement>(
+          `[data-task-section="${sectionTitle}"] [data-task-section-toggle]`
+        );
+        if (sectionToggle) return sectionToggle;
+      }
+
+      return document.querySelector<HTMLElement>('[data-task-list-heading]');
+    },
+  };
+}
+
 export function TaskWorkspace({
   selection = { kind: 'none' },
   onSelectTask = () => {},
@@ -310,17 +348,7 @@ export function TaskWorkspace({
 
   const captureDeparture = useCallback(
     (taskId: number) => {
-      const row = document.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
-      const section = row?.closest<HTMLElement>('[data-task-section]') ?? null;
-      const sectionTitle = section?.dataset.taskSection ?? null;
-      const sectionRows = section
-        ? Array.from(section.querySelectorAll<HTMLElement>('[data-task-row]'))
-        : [];
-      const rowIndex = row ? sectionRows.indexOf(row) : -1;
-      const neighbourIds = [
-        sectionRows[rowIndex + 1]?.dataset.taskRow,
-        sectionRows[rowIndex - 1]?.dataset.taskRow,
-      ].filter((id): id is string => id !== undefined);
+      const { sectionTitle, resolveNeighbour } = captureTaskNeighbour(taskId);
 
       return () => {
         requestTaskFocus(() => {
@@ -330,21 +358,7 @@ export function TaskWorkspace({
             return currentRow.querySelector<HTMLElement>('[data-task-completion-toggle]');
           }
 
-          if (sectionTitle) {
-            for (const neighbourId of neighbourIds) {
-              const neighbour = document.querySelector<HTMLElement>(
-                `[data-task-section="${sectionTitle}"] [data-task-row="${neighbourId}"] [data-task-open]`
-              );
-              if (neighbour) return neighbour;
-            }
-
-            const sectionToggle = document.querySelector<HTMLElement>(
-              `[data-task-section="${sectionTitle}"] [data-task-section-toggle]`
-            );
-            if (sectionToggle) return sectionToggle;
-          }
-
-          return document.querySelector<HTMLElement>('[data-task-list-heading]');
+          return resolveNeighbour();
         });
       };
     },
@@ -352,36 +366,9 @@ export function TaskWorkspace({
   );
 
   const captureRemovalDeparture = useCallback((taskId: number) => {
-    const row = document.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
-    const section = row?.closest<HTMLElement>('[data-task-section]') ?? null;
-    const sectionTitle = section?.dataset.taskSection ?? null;
-    const sectionRows = section
-      ? Array.from(section.querySelectorAll<HTMLElement>('[data-task-row]'))
-      : [];
-    const rowIndex = row ? sectionRows.indexOf(row) : -1;
-    const neighbourIds = [
-      sectionRows[rowIndex + 1]?.dataset.taskRow,
-      sectionRows[rowIndex - 1]?.dataset.taskRow,
-    ].filter((id): id is string => id !== undefined);
-
+    const { resolveNeighbour } = captureTaskNeighbour(taskId);
     removalFocusTargetsRef.current.set(taskId, {
-      resolveTarget: () => {
-        for (const neighbourId of neighbourIds) {
-          const neighbour = document.querySelector<HTMLElement>(
-            `[data-task-section="${sectionTitle}"] [data-task-row="${neighbourId}"] [data-task-open]`
-          );
-          if (neighbour) return neighbour;
-        }
-
-        if (sectionTitle) {
-          const sectionToggle = document.querySelector<HTMLElement>(
-            `[data-task-section="${sectionTitle}"] [data-task-section-toggle]`
-          );
-          if (sectionToggle) return sectionToggle;
-        }
-
-        return document.querySelector<HTMLElement>('[data-task-list-heading]');
-      },
+      resolveTarget: resolveNeighbour,
       dialogClosed: false,
       succeeded: false,
     });

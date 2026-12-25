@@ -40,10 +40,8 @@ async function openTask(
   await opener.click();
   await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
   await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
-  // known defect #144: opening a Task row re-renders its opener and can leave focus on body.
   await expectUiInvariants(page, {
     step: 'after opening Task checklist detail',
-    allowBodyFocus: true,
   });
 }
 
@@ -399,10 +397,8 @@ test(
       detail.getByRole('checkbox', { name: `Reopen ${task.key}`, exact: true })
     ).toBeChecked();
     await expect.poll(async () => (await requireTask(api, task.id)).completedAt).not.toBeNull();
-    // known defect #144: confirming the dialog can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after confirming parent completion',
-      allowBodyFocus: true,
     });
 
     const afterParentComplete = await requireTask(api, task.id);
@@ -428,10 +424,8 @@ test(
       detail.getByRole('checkbox', { name: `Complete ${task.key}`, exact: true })
     ).not.toBeChecked();
     await expect.poll(async () => (await requireTask(api, task.id)).completedAt).toBeNull();
-    // known defect #144: reopening the Task moves its row and can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after reopening the parent task',
-      allowBodyFocus: true,
     });
     const afterParentReopen = await requireTask(api, task.id);
     expect(afterParentReopen.checklist).toEqual(afterParentComplete.checklist);

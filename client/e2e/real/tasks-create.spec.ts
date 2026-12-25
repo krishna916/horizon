@@ -18,16 +18,13 @@ async function createTitleOnly(page: Page, title: string): Promise<void> {
   const createForm = await openTaskCreateForm(page);
   await expectUiInvariants(page, {
     step: 'after opening the Task creation form',
-    allowBodyFocus: true,
   });
   await createForm.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
   await expectUiInvariants(page, { step: 'after entering the Task title' });
   await createForm.getByRole('button', { name: 'Create', exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\?task=\d+$/);
-  // known defect #144: the route-changing Create action can leave focus on body.
   await expectUiInvariants(page, {
     step: 'after creating a Task from the creation form',
-    allowBodyFocus: true,
   });
 }
 
@@ -82,10 +79,8 @@ test.describe('AC-18.2 and AC-18.6 task create flow', { tag: ['@AC-18.2', '@AC-1
         .getByRole('region', { name: 'Active' })
         .getByRole('button', { name: taskOpenerName(created), exact: true })
     ).toBeVisible();
-    // known defect #144: opening a Task row re-renders its opener and can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after opening the created Task detail',
-      allowBodyFocus: true,
     });
 
     await page.reload();
@@ -113,7 +108,6 @@ test.describe('AC-18.3 optional task fields', { tag: ['@AC-18.3'] }, () => {
     const createForm = await openTaskCreateForm(page);
     await expectUiInvariants(page, {
       step: 'after opening the optional Task fields form',
-      allowBodyFocus: true,
     });
     await createForm.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
     await expectUiInvariants(page, { step: 'after entering the optional-field Task title' });
@@ -125,10 +119,8 @@ test.describe('AC-18.3 optional task fields', { tag: ['@AC-18.3'] }, () => {
     await expectUiInvariants(page, { step: 'after entering the Task description' });
     await createForm.getByRole('button', { name: 'Create', exact: true }).click();
     await expect(page).toHaveURL(/\/tasks\?task=\d+$/);
-    // known defect #144: the route-changing Create action can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after creating a Task with optional fields',
-      allowBodyFocus: true,
     });
 
     const listedTask = await taskForTitle(api, title);
