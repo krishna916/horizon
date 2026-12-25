@@ -58,9 +58,9 @@ async function signOutFromSidebar(page: Page): Promise<void> {
   );
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page).toHaveURL(/\/login\/?$/);
+  await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeFocused();
   await expectUiInvariants(page, {
     step: 'after signing out from the Notes sidebar',
-    allowBodyFocus: true,
   });
   expect((await logoutResponse).ok()).toBe(true);
   expect((await page.request.get('/api/v1/users/me')).status()).toBe(401);

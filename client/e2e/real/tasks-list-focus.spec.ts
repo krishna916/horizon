@@ -570,12 +570,11 @@ for (const viewport of [
 
       await page.goBack();
       await expect(page).toHaveURL(/\/tasks$/);
-      await expectUiInvariants(page, {
-        step: `after browser Back at ${viewport.width}x${viewport.height}`,
-        allowBodyFocus: true,
-      });
       await expect(row).toBeVisible();
       await expect(row).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after browser Back at ${viewport.width}x${viewport.height}`,
+      });
     }
   );
 }

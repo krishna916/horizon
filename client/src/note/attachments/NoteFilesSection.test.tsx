@@ -18,6 +18,7 @@ const authSessionState = vi.hoisted(() => ({
 
 vi.mock('@/user/session/AuthSessionProvider', () => ({
   useAuthSession: () => authSessionState.value,
+  useOptionalAuthSession: () => authSessionState.value,
 }));
 
 const attachment: Attachment = {

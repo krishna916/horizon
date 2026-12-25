@@ -73,6 +73,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@/user/session/AuthSessionProvider', () => ({
   useAuthSession: () => state.session,
+  useOptionalAuthSession: () => state.session,
 }));
 vi.mock('./queries', () => ({
   useNoteDetail: () => ({

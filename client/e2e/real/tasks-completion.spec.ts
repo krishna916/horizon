@@ -246,14 +246,15 @@ test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] 
       allowBodyFocus: true,
     });
 
-    await page.getByRole('link', { name: 'Notes', exact: true }).click();
+    const notesNavigation = page.getByRole('link', { name: 'Notes', exact: true });
+    await notesNavigation.click();
     await expect(page).toHaveURL(/\/notes$/);
-    // Known defect #139: route changes can leave focus on body.
+    await expect(notesNavigation).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after navigating to Notes from Tasks',
-      allowBodyFocus: true,
     });
-    await page.getByRole('link', { name: 'Tasks', exact: true }).click();
+    const tasksNavigation = page.getByRole('link', { name: 'Tasks', exact: true });
+    await tasksNavigation.click();
     await expect(page).toHaveURL(/\/tasks$/);
     await expect(
       page
@@ -265,10 +266,9 @@ test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] 
         .getByRole('region', { name: 'Active' })
         .getByRole('button', { name: taskOpenerName(completedToday), exact: true })
     ).toHaveCount(0);
-    // Known defect #139: route changes can leave focus on body.
+    await expect(tasksNavigation).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after returning to Tasks from Notes',
-      allowBodyFocus: true,
     });
 
     await page.reload();

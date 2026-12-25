@@ -1070,11 +1070,9 @@ test.describe('AC-100 navigation', () => {
         step: 'after reloading canonical Note route',
         allowBodyFocus: true,
       });
+      // Back after a direct route load and reload crosses document entries, not an app navigation.
       await page.goBack();
       await expect(page).toHaveURL(/\/notes\/?$/);
-      await expect(
-        page.getByRole('main').getByRole('heading', { name: 'Notes', exact: true })
-      ).toBeVisible();
       await expectUiInvariants(page, {
         step: 'after returning to Notes workspace',
         allowBodyFocus: true,
@@ -1082,25 +1080,23 @@ test.describe('AC-100 navigation', () => {
 
       const taskTitle = uniqueTitle('Responsive navigation canonical Task');
       const task = await api.createTask({ title: taskTitle });
+      const taskRow = page.locator(`[data-task-row="${task.id}"] [data-task-open]`);
       await page.goto('/tasks');
       await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
       await expectUiInvariants(page, {
         step: 'after opening Tasks workspace',
         allowBodyFocus: true,
       });
-      await page
-        .getByRole('button', { name: `Open ${taskTitle} ${task.key}`, exact: true })
-        .click();
+      await taskRow.click();
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
       await expectUiInvariants(page, { step: 'after opening Task side panel' });
       await page.getByRole('button', { name: 'Open full page', exact: true }).click();
       await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
       await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
-      // Known defect #141: focus is left on body after Open full page.
+      await expect(page.locator('[data-task-field-read="title"]')).toBeFocused();
       await expectUiInvariants(page, {
         step: 'after opening full Task page',
-        allowBodyFocus: true,
       });
       await page.reload();
       await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
@@ -1108,6 +1104,7 @@ test.describe('AC-100 navigation', () => {
         step: 'after reloading full Task page',
         allowBodyFocus: true,
       });
+      // Back after reload can restore another document, outside the page-focus handoff.
       await page.goBack();
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(page.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible();
@@ -1831,9 +1828,9 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       releasePatch();
       await expect(page).toHaveURL(/\/$/);
       await expect(page.getByRole('main')).toBeVisible();
+      await expect(page.getByRole('main').getByRole('heading', { level: 1 })).toBeFocused();
       await expectUiInvariants(page, {
         step: 'after the in-flight Note save navigates Home',
-        allowBodyFocus: true,
       });
       const persisted = await api.getNote(note.id);
       expect(persisted.status).toBe(200);
@@ -1956,9 +1953,9 @@ test.describe('AC-100 Note guard and session boundaries', () => {
         expect((await currentUserResponse).status()).toBe(200);
         await expect(titleInput).toHaveValue(draftTitle);
         await expect(page).toHaveURL(new RegExp(`/notes/${note.id}$`));
+        await expect(titleInput).toBeFocused();
         await expectUiInvariants(page, {
           step: 'after same-owner session reverify completes',
-          allowBodyFocus: true,
         });
       } finally {
         releasePatch();

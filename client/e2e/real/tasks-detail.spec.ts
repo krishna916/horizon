@@ -50,10 +50,9 @@ test.describe('AC-19.3 canonical task detail page', { tag: ['@AC-19.3'] }, () =>
     await page.getByRole('button', { name: 'Open full page' }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
     await expect(page.getByRole('heading', { name: task.title, exact: true })).toBeVisible();
-    // Known defect #141: focus is left on body after Open full page.
+    await expect(page.locator('[data-task-field-read="title"]')).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after opening the canonical Task full page',
-      allowBodyFocus: true,
     });
 
     await page.reload();

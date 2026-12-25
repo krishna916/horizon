@@ -29,6 +29,7 @@ const retainedRecovery = vi.hoisted(() => ({
 
 vi.mock('@/user/session/AuthSessionProvider', () => ({
   useAuthSession: () => session.value,
+  useOptionalAuthSession: () => session.value,
 }));
 
 vi.mock('./NoteDraftRecoveryProvider', () => ({

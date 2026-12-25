@@ -593,10 +593,9 @@ test(
     });
     await restoredHeading.click();
     await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
-    // known defect #144: the activated Note link unmounts after route change.
+    await expect(page.getByRole('button', { name: 'Back to Notes', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after reopening restored inline image Note',
-      allowBodyFocus: true,
     });
     const readsBeforeReload = requests.filter(
       (request) => request.method === 'GET' && request.pathname === contentPath

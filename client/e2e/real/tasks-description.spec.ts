@@ -358,10 +358,9 @@ test(
     await page.getByRole('button', { name: 'Open full page', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
     await expectRichViewer(page);
-    // Known defect #141: focus is left on body after Open full page.
+    await expect(page.locator('[data-task-field-read="title"]')).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after opening the Task description full page',
-      allowBodyFocus: true,
     });
     await editDescriptionWithMarkdown(
       page,
@@ -386,10 +385,9 @@ test(
 
     await page.getByRole('button', { name: 'Back to Tasks', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
-    // Known defect #141: route changes can leave focus on body.
+    await expect(page.locator(`[data-task-row="${task.id}"] [data-task-open]`)).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after returning to the Task description panel',
-      allowBodyFocus: true,
     });
     await page.reload();
     viewer = await expectRichViewer(page);
@@ -423,10 +421,9 @@ test(
     });
     await page.getByRole('button', { name: 'Open full page', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
-    // Known defect #141: focus is left on body after Open full page.
+    await expect(page.locator('[data-task-field-read="title"]')).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after opening the rich Task description full page',
-      allowBodyFocus: true,
     });
     await page.reload();
     await expectAllFormats(page);
@@ -508,10 +505,9 @@ test(
     });
     await page.getByRole('button', { name: 'Back to Tasks', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
-    // Known defect #141: route changes can leave focus on body.
+    await expect(page.locator(`[data-task-row="${task.id}"] [data-task-open]`)).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after returning from the rich Task description full page',
-      allowBodyFocus: true,
     });
     await page.reload();
     await expectAllFormats(page);

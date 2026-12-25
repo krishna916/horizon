@@ -209,10 +209,9 @@ test(
     });
     await taskOpener.click();
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${taskCreated.id}$`));
-    // known defect #144: the Task opener unmounts after route change.
+    await expect(taskOpener).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after opening Task detail for shared Tag',
-      allowBodyFocus: true,
     });
     const detail = page.getByTestId('task-detail-pane');
     const editTags = detail.getByRole('button', { name: 'Edit tags', exact: true });
