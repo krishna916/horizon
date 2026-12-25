@@ -179,6 +179,7 @@ export function TaskSplitView({
   const taskDraftGuardTokenRef = useRef(taskDraftGuardToken);
   const [taskGuardTransitionToken, setTaskGuardTransitionToken] = useState<object | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const listPaneRef = useRef<HTMLDivElement>(null);
   const separatorRef = useRef<HTMLDivElement>(null);
   const dragPointerRef = useRef<number | null>(null);
   const inlineDetailSlotRef = useRef<HTMLDivElement | null>(null);
@@ -251,6 +252,16 @@ export function TaskSplitView({
     const workspace = workspaceRef.current;
     if (!workspace || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
+      const activeElement = document.activeElement;
+      const listPane = listPaneRef.current;
+      if (
+        activeElement instanceof HTMLElement &&
+        listPane?.contains(activeElement) &&
+        typeof activeElement.scrollIntoView === 'function'
+      ) {
+        activeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+
       const width = entries[0]?.contentRect.width;
       if (width === undefined) return;
 
@@ -515,6 +526,7 @@ export function TaskSplitView({
       className={`relative flex h-full min-h-0 w-full${atOverlayWidth ? '' : ' overflow-hidden'}`}
     >
       <div
+        ref={listPaneRef}
         data-testid="task-list-pane"
         className={`min-h-0 min-w-0 overflow-y-auto ${atOverlayWidth || !isOpen ? 'flex-1' : 'shrink-0'}`}
         style={{ width: atOverlayWidth || !isOpen ? undefined : `${listPixels}px` }}

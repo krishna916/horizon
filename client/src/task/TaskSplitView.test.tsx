@@ -40,9 +40,14 @@ class TestResizeObserver {
   }
   unobserve() {}
   disconnect() {}
-  resize(width: number) {
+  resize(width: number, height = 0) {
     this.callback(
-      [{ target: this.target!, contentRect: { width } as DOMRectReadOnly } as ResizeObserverEntry],
+      [
+        {
+          target: this.target!,
+          contentRect: { width, height } as DOMRectReadOnly,
+        } as ResizeObserverEntry,
+      ],
       this as unknown as ResizeObserver
     );
   }
@@ -418,6 +423,40 @@ describe('TaskSplitView', () => {
     );
     expect(screen.queryByRole('separator', { name: 'Resize task list and details' })).toBeNull();
     expect(screen.getByTestId('task-detail-pane')).toHaveAttribute('hidden');
+  });
+
+  it('keeps a focused list control in view after the pane resizes and ignores outside focus', () => {
+    const scrollIntoView = vi.fn();
+    render(
+      <>
+        <button type="button">Outside the Task list</button>
+        <TaskSplitView
+          list={<button type="button">Focused Task row</button>}
+          detail={<p>Task details</p>}
+          isOpen={false}
+          listRatio={60}
+          onListRatioChange={vi.fn()}
+        />
+      </>
+    );
+
+    const row = screen.getByRole('button', { name: 'Focused Task row' });
+    Object.defineProperty(row, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    const workspaceObserver = TestResizeObserver.instances.find(
+      (instance) => instance.target?.getAttribute('data-testid') === 'task-split-view'
+    );
+    if (!workspaceObserver) throw new Error('The Task pane has no resize observer.');
+
+    row.focus();
+    act(() => workspaceObserver.resize(800, 120));
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+
+    screen.getByRole('button', { name: 'Outside the Task list' }).focus();
+    act(() => workspaceObserver.resize(800, 80));
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
   it('uses the overlay below 845px and returns to the retained split ratio at 845px', async () => {

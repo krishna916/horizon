@@ -674,7 +674,7 @@ export function TaskWorkspace({
         <h1
           data-task-list-heading
           tabIndex={-1}
-          className="!m-0 !text-5xl font-medium !leading-[1.15] !tracking-[-0.03em] text-foreground max-[1250px]:!text-[40px]"
+          className="!m-0 scroll-m-2 !text-5xl font-medium !leading-[1.15] !tracking-[-0.03em] text-foreground max-[1250px]:!text-[40px]"
         >
           All Tasks
         </h1>

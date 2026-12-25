@@ -195,7 +195,7 @@ export function TaskLifecycleActions({
               size="icon"
               aria-label={`More actions for ${task.key}`}
               aria-disabled={state.pending}
-              className="size-8 shrink-0"
+              className="size-8 shrink-0 scroll-m-2"
             >
               <MoreHorizontal aria-hidden="true" className="size-4" />
             </Button>

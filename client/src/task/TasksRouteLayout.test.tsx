@@ -278,9 +278,12 @@ function createScrollableListRouter(initialEntry = '/tasks') {
     getParentRoute: () => tasksRoute,
     path: '$id',
     component: () => (
-      <div data-testid="long-task-page" style={{ minHeight: '2000px' }}>
-        Long Task page
-      </div>
+      <>
+        <LifecycleProbe />
+        <div data-testid="long-task-page" style={{ minHeight: '2000px' }}>
+          Long Task page
+        </div>
+      </>
     ),
   });
   return createRouter({
@@ -395,6 +398,23 @@ describe('TasksRouteLayout', () => {
     expect(outlet).toHaveClass('min-h-0', 'flex-1', 'overflow-y-auto');
     expect(outlet).toContainElement(page);
     expect(page).toHaveStyle({ minHeight: '2000px' });
+  });
+
+  it('keeps the notice scroller above the full Task page without replacing it', async () => {
+    mockLifecycleActions();
+    renderRouter(createScrollableListRouter('/tasks/123'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Archive test task' })).toBeEnabled()
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Archive test task' }));
+
+    const notice = await screen.findByText('TASK-91 archived');
+    const noticeRegion = screen.getByRole('region', { name: 'Task updates' });
+    const outlet = screen.getByTestId('tasks-route-outlet');
+    expect(noticeRegion).toHaveClass('max-h-[30%]', 'overflow-y-auto');
+    expect(noticeRegion).not.toHaveAttribute('tabindex');
+    expect(outlet).toContainElement(screen.getByTestId('long-task-page'));
+    expect(outlet).not.toContainElement(notice);
   });
 
   it('sortModeResetsAfterLeavingTasks', async () => {

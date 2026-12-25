@@ -313,6 +313,64 @@ describe('TaskLifecycleNoticeList', () => {
     expect(elsewhere).toHaveFocus();
   });
 
+  it('scrolls new notices into view without moving an in-area focused action out of view', async () => {
+    const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollIntoView'
+    );
+    const scrollTargets: Element[] = [];
+    let focusedUndoIsVisible = true;
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: HTMLElement) {
+        scrollTargets.push(this);
+        if (this.closest('[data-task-notice-task="2"]')) focusedUndoIsVisible = false;
+        if (this.getAttribute('aria-label') === 'Undo TASK-1 archive') {
+          focusedUndoIsVisible = true;
+        }
+      },
+    });
+
+    try {
+      vi.mocked(taskApi.archive).mockResolvedValue(
+        response(taskDetail(1, { archivedAt: '2026-10-24T09:00:00Z' }))
+      );
+      vi.mocked(taskApi.softDelete).mockResolvedValue(response(undefined));
+      renderNotices();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Archive first' }));
+      const undo = await screen.findByRole('button', { name: 'Undo TASK-1 archive' });
+      const notices = screen.getByRole('region', { name: 'Task updates' });
+      Object.defineProperty(notices, 'clientHeight', { configurable: true, value: 100 });
+      Object.defineProperty(notices, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => new DOMRect(0, 0, 200, 100),
+      });
+      await waitFor(() => expect(scrollTargets).toContain(undo));
+      undo.focus();
+      Object.defineProperty(undo, 'getBoundingClientRect', {
+        configurable: true,
+        value: () =>
+          focusedUndoIsVisible ? new DOMRect(10, 10, 40, 24) : new DOMRect(10, -24, 40, 24),
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Delete second' }));
+      const newestUndo = await screen.findByRole('button', { name: 'Undo TASK-2 delete' });
+
+      await waitFor(() => {
+        expect(scrollTargets.slice(-2)).toEqual([newestUndo, undo]);
+      });
+      expect(notices).not.toHaveAttribute('tabindex');
+      expect(undo).toHaveFocus();
+    } finally {
+      if (originalScrollIntoView) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+      }
+    }
+  });
+
   it('moves Dismiss focus to the next notice, previous notice, then the full-page title', async () => {
     vi.mocked(taskApi.archive).mockResolvedValue(
       response(taskDetail(1, { archivedAt: '2026-10-24T09:00:00Z' }))

@@ -116,7 +116,7 @@ export function TaskRow({
           data-task-open
           aria-pressed={selected}
           onClick={() => onOpen(task.id)}
-          className={`relative block w-full min-w-0 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? 'bg-muted/70' : ''}`}
+          className={`relative block w-full min-w-0 scroll-m-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? 'bg-muted/70' : ''}`}
         >
           <span className="sr-only">Open </span>
           <div className="min-w-0">

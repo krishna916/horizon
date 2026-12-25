@@ -57,6 +57,35 @@ async function shiftTabUntilFocused(page: Page, target: Locator, step: string): 
   await expect(target).toBeFocused();
 }
 
+async function expectFullyVisibleIn(
+  target: Locator,
+  scrollportSelector: string,
+  step: string
+): Promise<void> {
+  const fullyVisible = await target.evaluate((element, selector) => {
+    const scrollport = document.querySelector<HTMLElement>(selector);
+    if (!scrollport) return false;
+    const scrollportRect = scrollport.getBoundingClientRect();
+    const elementRect = element.getBoundingClientRect();
+    const top = scrollportRect.top + scrollport.clientTop + 4;
+    const bottom = scrollportRect.top + scrollport.clientTop + scrollport.clientHeight - 4;
+    return elementRect.top >= top && elementRect.bottom <= bottom;
+  }, scrollportSelector);
+  expect(fullyVisible, `${step}: focused control is fully visible with outline room`).toBe(true);
+}
+
+async function expectListPaneAtLeast60Percent(page: Page, step: string): Promise<void> {
+  const ratio = await page.evaluate(() => {
+    const frame = document.querySelector<HTMLElement>('[data-testid="tasks-route-frame"]');
+    const pane = document.querySelector<HTMLElement>('[data-testid="task-list-pane"]');
+    if (!frame || !pane || frame.clientHeight === 0) return 0;
+    return pane.clientHeight / frame.clientHeight;
+  });
+  expect(ratio, `${step}: Task list pane keeps at least 60% of the frame`).toBeGreaterThanOrEqual(
+    0.6
+  );
+}
+
 function taskOpenButton(page: Page, task: { key: string; title: string }): Locator {
   return page.getByRole('button', { name: taskOpenerName(task) });
 }
@@ -167,6 +196,180 @@ for (const viewport of [
       await expectUiInvariants(page, {
         step: `after returning from the deep-linked Task at ${viewport.width}x${viewport.height}`,
       });
+    }
+  );
+}
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 768, height: 360 },
+  { width: 1280, height: 900 },
+] as const) {
+  test(
+    `keeps the Task list usable as notices pile up at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.13'] },
+    async ({ api, page }) => {
+      const tasks: Array<{ id: number; key: string; title: string }> = [];
+      for (let index = 1; index <= 8; index += 1) {
+        tasks.push(await api.createTask({ title: uniqueTitle(`Notice overflow ${index}`) }));
+      }
+      const taskById = new Map(tasks.map((task) => [task.id, task]));
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+
+      const active = page.getByRole('region', { name: 'Active', exact: true });
+      const rows = active.locator('[data-task-row]');
+      await expect(rows).toHaveCount(8);
+      await expectUiInvariants(page, {
+        step: `after loading notice overflow Tasks at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+
+      let currentIds = await rows.evaluateAll((elements) =>
+        elements.map((element) => Number((element as HTMLElement).dataset.taskRow))
+      );
+      const archived: Array<{ id: number; key: string; title: string }> = [];
+      let focusedRow: Locator | null = null;
+
+      for (let index = 0; index < 8; index += 1) {
+        const taskId = currentIds[0];
+        if (taskId === undefined) throw new Error('Expected another Task to archive.');
+        const task = taskById.get(taskId);
+        if (!task) throw new Error(`The Task ${taskId} was not seeded by this test.`);
+        const row = page.locator(`[data-task-row="${task.id}"]`);
+        const more = row.getByRole('button', {
+          name: `More actions for ${task.key}`,
+          exact: true,
+        });
+        const archiveItem = page.getByRole('menuitem', { name: 'Archive', exact: true });
+        if (focusedRow) {
+          await press(
+            page,
+            'Tab',
+            more,
+            focusedRow,
+            `after reaching More actions for archive ${index + 1}`
+          );
+        } else {
+          await more.focus();
+          await expectUiInvariants(page, {
+            step: `after focusing More actions for archive ${index + 1}`,
+          });
+        }
+
+        await press(
+          page,
+          'Enter',
+          archiveItem,
+          more,
+          `after opening the Archive menu for notice ${index + 1}`
+        );
+
+        const neighbourId = currentIds[1];
+        const neighbour =
+          neighbourId === undefined
+            ? page.getByRole('button', { name: 'Collapse Active section', exact: true })
+            : page.locator(`[data-task-row="${neighbourId}"] [data-task-open]`);
+        await press(
+          page,
+          'Enter',
+          neighbour,
+          archiveItem,
+          `after archiving Task ${index + 1} at ${viewport.width}x${viewport.height}`
+        );
+        await expect(rows).toHaveCount(7 - index);
+        await expect(neighbour).toBeFocused();
+        await expectFullyVisibleIn(
+          neighbour,
+          '[data-testid="task-list-pane"]',
+          `after archive ${index + 1}`
+        );
+
+        archived.push(task);
+        const newestUndo = page.getByRole('button', {
+          name: `Undo ${task.key} archive`,
+          exact: true,
+        });
+        await expect(newestUndo).toBeVisible();
+        await expectFullyVisibleIn(newestUndo, '[aria-label="Task updates"]', 'newest Undo');
+        await expectListPaneAtLeast60Percent(page, `after archive ${index + 1}`);
+        focusedRow = neighbourId === undefined ? null : neighbour;
+        currentIds = currentIds.slice(1);
+      }
+
+      const firstTask = archived[0];
+      if (!firstTask) throw new Error('The first archived Task was not recorded.');
+      const firstUndo = page.getByRole('button', {
+        name: `Undo ${firstTask.key} archive`,
+        exact: true,
+      });
+      await shiftTabUntilFocused(page, firstUndo, 'reaching the first notice Undo');
+      let previousAction = firstUndo;
+      for (let index = 0; index < archived.length; index += 1) {
+        const task = archived[index];
+        if (!task) throw new Error(`Notice ${index + 1} was not recorded.`);
+        const undo = page.getByRole('button', { name: `Undo ${task.key} archive`, exact: true });
+        const dismiss = page.getByRole('button', {
+          name: `Dismiss ${task.key} notice`,
+          exact: true,
+        });
+        if (index > 0) {
+          await press(page, 'Tab', undo, previousAction, `after tabbing to Undo ${task.key}`);
+        } else {
+          await expect(undo).toBeFocused();
+        }
+        await expectFullyVisibleIn(undo, '[aria-label="Task updates"]', `Undo ${task.key}`);
+        await press(
+          page,
+          'Tab',
+          dismiss,
+          undo,
+          index === archived.length - 1
+            ? 'after tabbing from the last notice Undo to its Dismiss'
+            : `after tabbing to Dismiss ${task.key}`
+        );
+        await expectFullyVisibleIn(dismiss, '[aria-label="Task updates"]', `Dismiss ${task.key}`);
+        previousAction = dismiss;
+      }
+
+      const newestTask = archived[7];
+      if (!newestTask) throw new Error('The newest archived Task was not recorded.');
+      const newestDismiss = page.getByRole('button', {
+        name: `Dismiss ${newestTask.key} notice`,
+        exact: true,
+      });
+      const newestUndo = page.getByRole('button', {
+        name: `Undo ${newestTask.key} archive`,
+        exact: true,
+      });
+      await press(page, 'Shift+Tab', newestUndo, newestDismiss, 'after returning to newest Undo');
+      const restoredRow = page.locator(`[data-task-row="${newestTask.id}"] [data-task-open]`);
+      await press(page, 'Enter', restoredRow, newestUndo, 'after undoing the newest Task notice');
+      await expect(restoredRow).toBeVisible();
+      await expectFullyVisibleIn(restoredRow, '[data-testid="task-list-pane"]', 'restored Task');
+
+      const middleTask = archived[3];
+      const nextTask = archived[4];
+      if (!middleTask || !nextTask) throw new Error('The middle notice pair is missing.');
+      const middleDismiss = page.getByRole('button', {
+        name: `Dismiss ${middleTask.key} notice`,
+        exact: true,
+      });
+      const nextDismiss = page.getByRole('button', {
+        name: `Dismiss ${nextTask.key} notice`,
+        exact: true,
+      });
+      await shiftTabUntilFocused(page, middleDismiss, 'reaching the middle notice Dismiss');
+      await expectFullyVisibleIn(middleDismiss, '[aria-label="Task updates"]', 'middle Dismiss');
+      await press(
+        page,
+        'Enter',
+        nextDismiss,
+        middleDismiss,
+        'after dismissing the middle Task notice'
+      );
+      await expect(nextDismiss).toBeFocused();
+      await expectFullyVisibleIn(nextDismiss, '[aria-label="Task updates"]', 'next Dismiss');
     }
   );
 }

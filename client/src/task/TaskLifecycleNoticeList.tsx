@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { Button } from '@/components/ui/button';
 import { useTaskLifecycle } from './TaskLifecycleProvider';
@@ -11,7 +11,45 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
   const taskNoticeFocus = useTaskNoticeFocus();
   const { request: requestFocus } = useFocusHandoff();
   const pendingNoticesRef = useRef(new Set<string>());
+  const previousNoticeIdsRef = useRef(new Set<string>());
+  const noticeRegionRef = useRef<HTMLDivElement>(null);
   const [retryingUndoIds, setRetryingUndoIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  useLayoutEffect(() => {
+    const newestNotice = lifecycle.notices.at(-1);
+    const previousIds = previousNoticeIdsRef.current;
+    previousNoticeIdsRef.current = new Set(lifecycle.notices.map((notice) => notice.id));
+    if (!newestNotice || previousIds.has(newestNotice.id)) return;
+
+    const region = noticeRegionRef.current;
+    const newestElement = Array.from(region?.children ?? []).find(
+      (element): element is HTMLElement =>
+        element instanceof HTMLElement && element.dataset.taskNoticeId === newestNotice.id
+    );
+    if (!newestElement) return;
+    const newestAction = newestElement.querySelector<HTMLElement>('[data-task-notice-action]');
+    const newestScrollTarget = newestAction ?? newestElement;
+    if (typeof newestScrollTarget.scrollIntoView !== 'function') return;
+
+    const activeElement =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusedNoticeControl =
+      activeElement && activeElement !== region && region?.contains(activeElement)
+        ? activeElement
+        : null;
+
+    newestScrollTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+    if (!focusedNoticeControl || !region) return;
+    const regionRect = region.getBoundingClientRect();
+    const controlRect = focusedNoticeControl.getBoundingClientRect();
+    const visibleTop = regionRect.top + region.clientTop + 2;
+    const visibleBottom = regionRect.top + region.clientTop + region.clientHeight - 2;
+    if (controlRect.top < visibleTop || controlRect.bottom > visibleBottom) {
+      focusedNoticeControl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [lifecycle.notices]);
+
   if (lifecycle.notices.length === 0) return null;
 
   function stillOwnsFocus(source: HTMLElement): boolean {
@@ -108,7 +146,12 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
   }
 
   return (
-    <div aria-label="Task updates" className="space-y-2" role="region">
+    <div
+      ref={noticeRegionRef}
+      aria-label="Task updates"
+      className="max-h-[30%] shrink-0 space-y-2 overflow-y-auto"
+      role="region"
+    >
       {lifecycle.notices.map((notice) => (
         <div
           key={notice.id}
@@ -132,6 +175,7 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
               type="button"
               size="sm"
               variant="outline"
+              className="scroll-m-2"
               aria-disabled={notice.retrying}
               data-task-notice-action="undo"
               onClick={(event) =>
@@ -148,6 +192,7 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
               type="button"
               size="sm"
               variant="outline"
+              className="scroll-m-2"
               aria-disabled={notice.retrying}
               data-task-notice-action={
                 notice.kind === 'delete-unconfirmed' ? 'retry-delete' : 'retry-undo'
@@ -172,6 +217,7 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
             type="button"
             size="sm"
             variant="ghost"
+            className="scroll-m-2"
             disabled={notice.retrying}
             data-task-notice-action="dismiss"
             onClick={(event) => dismissNotice(notice.id, event.currentTarget)}
