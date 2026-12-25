@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { taskApi } from './api';
 import { TaskLifecycleNoticeList } from './TaskLifecycleNoticeList';
 import { TaskLifecycleProvider, useTaskLifecycle } from './TaskLifecycleProvider';
+import { TaskNoticeFocusProvider } from './TaskNoticeFocusContext';
 import type { TaskDetail, TaskSummary } from './types';
 
 vi.mock('./api', async (importOriginal) => {
@@ -53,19 +54,33 @@ function renderNotices() {
     const lifecycle = useTaskLifecycle();
     return (
       <div>
+        <button data-task-field-read="title">Task title: Notice focus target</button>
         <button onClick={() => void lifecycle.run(1, task(1), 'archive')}>Archive first</button>
         <button onClick={() => void lifecycle.run(1, task(2), 'delete')}>Delete second</button>
+        <button onClick={() => void lifecycle.run(1, task(3), 'archive')}>Archive third</button>
       </div>
     );
   }
   return render(
     <QueryClientProvider client={queryClient}>
-      <TaskLifecycleProvider userId={1}>
-        <Controls />
-        <TaskLifecycleNoticeList />
-      </TaskLifecycleProvider>
+      <TaskNoticeFocusProvider>
+        <TaskLifecycleProvider userId={1}>
+          <Controls />
+          <TaskLifecycleNoticeList />
+        </TaskLifecycleProvider>
+      </TaskNoticeFocusProvider>
     </QueryClientProvider>
   );
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
 }
 
 describe('TaskLifecycleNoticeList', () => {
@@ -151,5 +166,236 @@ describe('TaskLifecycleNoticeList', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps Undo focused while pending, sends one request, and focuses the full-page title on success', async () => {
+    const undoRequest = deferred<AxiosResponse<TaskDetail>>();
+    vi.mocked(taskApi.archive).mockResolvedValue(
+      response(taskDetail(1, { archivedAt: '2026-10-24T09:00:00Z' }))
+    );
+    vi.mocked(taskApi.restoreArchive).mockReturnValue(undoRequest.promise);
+    renderNotices();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive first' }));
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-1 archive' });
+    undo.focus();
+    fireEvent.click(undo);
+    await waitFor(() => expect(taskApi.restoreArchive).toHaveBeenCalledOnce());
+
+    expect(undo).toHaveAttribute('aria-disabled', 'true');
+    expect(undo).toHaveProperty('disabled', false);
+    expect(undo).toHaveFocus();
+    fireEvent.click(undo);
+    expect(taskApi.restoreArchive).toHaveBeenCalledOnce();
+
+    await act(async () => undoRequest.resolve(response(taskDetail(1))));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Task title: Notice focus target' })).toHaveFocus()
+    );
+  });
+
+  it('keeps Retry undo focused while pending and after a failed retry', async () => {
+    const retryRequest = deferred<AxiosResponse<TaskDetail>>();
+    vi.mocked(taskApi.archive).mockResolvedValue(
+      response(taskDetail(1, { archivedAt: '2026-10-24T09:00:00Z' }))
+    );
+    vi.mocked(taskApi.restoreArchive)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(retryRequest.promise);
+    renderNotices();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive first' }));
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-1 archive' });
+    undo.focus();
+    fireEvent.click(undo);
+    const retry = await screen.findByRole('button', { name: 'Retry undo for TASK-1' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(taskApi.restoreArchive).toHaveBeenCalledTimes(2));
+
+    const retrying = screen.getByRole('button', { name: 'Retry undo for TASK-1' });
+    expect(retrying).toBe(retry);
+    expect(retrying).toHaveAttribute('aria-disabled', 'true');
+    expect(retrying).toHaveProperty('disabled', false);
+    expect(retrying).toHaveFocus();
+    fireEvent.click(retrying);
+    expect(taskApi.restoreArchive).toHaveBeenCalledTimes(2);
+
+    await act(async () => retryRequest.reject(new Error('still offline')));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Retry undo for TASK-1' })).toBe(retry);
+      expect(retry).toHaveFocus();
+    });
+  });
+
+  it('keeps Retry delete focused while pending and after failure', async () => {
+    const retryRequest = deferred<AxiosResponse<void>>();
+    vi.mocked(taskApi.softDelete)
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+    renderNotices();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete second' }));
+    const retry = await screen.findByRole('button', { name: 'Retry delete for TASK-2' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+
+    const retrying = screen.getByRole('button', { name: 'Retry delete for TASK-2' });
+    expect(retrying).toBe(retry);
+    expect(retrying).toHaveAttribute('aria-disabled', 'true');
+    expect(retrying).toHaveProperty('disabled', false);
+    expect(retrying).toHaveFocus();
+    fireEvent.click(retrying);
+    expect(taskApi.softDelete).toHaveBeenCalledTimes(2);
+
+    await act(async () => retryRequest.reject(new Error('still unconfirmed')));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Retry delete for TASK-2' })).toBe(retry);
+      expect(retry).toHaveFocus();
+    });
+  });
+
+  it('focuses the replacement Undo after Retry delete succeeds', async () => {
+    vi.mocked(taskApi.softDelete)
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce(response(undefined));
+    renderNotices();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete second' }));
+    const retry = await screen.findByRole('button', { name: 'Retry delete for TASK-2' });
+    retry.focus();
+    fireEvent.click(retry);
+
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-2 delete' });
+    await waitFor(() => expect(undo).toHaveFocus());
+  });
+
+  it('does not steal focus after a slow Undo when the user moves elsewhere', async () => {
+    const undoRequest = deferred<AxiosResponse<TaskDetail>>();
+    vi.mocked(taskApi.archive).mockResolvedValue(
+      response(taskDetail(1, { archivedAt: '2026-10-24T09:00:00Z' }))
+    );
+    vi.mocked(taskApi.restoreArchive).mockReturnValue(undoRequest.promise);
+    renderNotices();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive first' }));
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-1 archive' });
+    undo.focus();
+    fireEvent.click(undo);
+    await waitFor(() => expect(taskApi.restoreArchive).toHaveBeenCalledOnce());
+    const elsewhere = screen.getByRole('button', { name: 'Archive third' });
+    elsewhere.focus();
+
+    await act(async () => undoRequest.resolve(response(taskDetail(1))));
+    expect(elsewhere).toHaveFocus();
+  });
+
+  it('does not move focus when a notice appears, changes, or disappears elsewhere', async () => {
+    vi.mocked(taskApi.archive).mockResolvedValue(
+      response(taskDetail(1, { archivedAt: '2026-10-24T09:00:00Z' }))
+    );
+    vi.mocked(taskApi.restoreArchive).mockRejectedValue(new Error('offline'));
+    renderNotices();
+
+    const elsewhere = screen.getByRole('button', { name: 'Archive third' });
+    elsewhere.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Archive first' }));
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-1 archive' });
+    expect(elsewhere).toHaveFocus();
+
+    fireEvent.click(undo);
+    await screen.findByText("Couldn't restore this task. Try again.");
+    expect(elsewhere).toHaveFocus();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss TASK-1 notice' }));
+    expect(screen.queryByText('TASK-1 archived')).not.toBeInTheDocument();
+    expect(elsewhere).toHaveFocus();
+  });
+
+  it('scrolls new notices into view without moving an in-area focused action out of view', async () => {
+    const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollIntoView'
+    );
+    const scrollTargets: Element[] = [];
+    let focusedUndoIsVisible = true;
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: HTMLElement) {
+        scrollTargets.push(this);
+        if (this.closest('[data-task-notice-task="2"]')) focusedUndoIsVisible = false;
+        if (this.getAttribute('aria-label') === 'Undo TASK-1 archive') {
+          focusedUndoIsVisible = true;
+        }
+      },
+    });
+
+    try {
+      vi.mocked(taskApi.archive).mockResolvedValue(
+        response(taskDetail(1, { archivedAt: '2026-10-24T09:00:00Z' }))
+      );
+      vi.mocked(taskApi.softDelete).mockResolvedValue(response(undefined));
+      renderNotices();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Archive first' }));
+      const undo = await screen.findByRole('button', { name: 'Undo TASK-1 archive' });
+      const notices = screen.getByRole('region', { name: 'Task updates' });
+      Object.defineProperty(notices, 'clientHeight', { configurable: true, value: 100 });
+      Object.defineProperty(notices, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => new DOMRect(0, 0, 200, 100),
+      });
+      await waitFor(() => expect(scrollTargets).toContain(undo));
+      undo.focus();
+      Object.defineProperty(undo, 'getBoundingClientRect', {
+        configurable: true,
+        value: () =>
+          focusedUndoIsVisible ? new DOMRect(10, 10, 40, 24) : new DOMRect(10, -24, 40, 24),
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Delete second' }));
+      const newestUndo = await screen.findByRole('button', { name: 'Undo TASK-2 delete' });
+
+      await waitFor(() => {
+        expect(scrollTargets.slice(-2)).toEqual([newestUndo, undo]);
+      });
+      expect(notices).not.toHaveAttribute('tabindex');
+      expect(undo).toHaveFocus();
+    } finally {
+      if (originalScrollIntoView) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+      }
+    }
+  });
+
+  it('moves Dismiss focus to the next notice, previous notice, then the full-page title', async () => {
+    vi.mocked(taskApi.archive).mockResolvedValue(
+      response(taskDetail(1, { archivedAt: '2026-10-24T09:00:00Z' }))
+    );
+    vi.mocked(taskApi.softDelete).mockResolvedValue(response(undefined));
+    renderNotices();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive first' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete second' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Archive third' }));
+    await screen.findByRole('button', { name: 'Dismiss TASK-3 notice' });
+
+    const firstDismiss = screen.getByRole('button', { name: 'Dismiss TASK-1 notice' });
+    firstDismiss.focus();
+    fireEvent.click(firstDismiss);
+    expect(screen.getByRole('button', { name: 'Dismiss TASK-2 notice' })).toHaveFocus();
+
+    const lastDismiss = screen.getByRole('button', { name: 'Dismiss TASK-3 notice' });
+    lastDismiss.focus();
+    fireEvent.click(lastDismiss);
+    expect(screen.getByRole('button', { name: 'Dismiss TASK-2 notice' })).toHaveFocus();
+
+    const onlyDismiss = screen.getByRole('button', { name: 'Dismiss TASK-2 notice' });
+    onlyDismiss.focus();
+    fireEvent.click(onlyDismiss);
+    expect(screen.getByRole('button', { name: 'Task title: Notice focus target' })).toHaveFocus();
   });
 });

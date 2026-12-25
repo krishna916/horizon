@@ -19,6 +19,7 @@ import { useTaskLifecycle } from './TaskLifecycleProvider';
 import { TaskCompletionProvider } from './TaskCompletionProvider';
 import { TaskDraftNavigationGuard } from './TaskDraftNavigationGuard';
 import { useTasksLayout, TasksRouteLayout } from './TasksRouteLayout';
+import { TaskSplitView } from './TaskSplitView';
 import type { TaskDetail, TaskSummary } from './types';
 import { useEffect, useState } from 'react';
 import { TaskDetailView } from './TaskDetailView';
@@ -108,6 +109,7 @@ function LifecycleProbe() {
   const [revalidationFinished, setRevalidationFinished] = useState(false);
   async function revalidate() {
     setVerifying(true);
+    setRevalidationFinished(false);
     await queryClient.refetchQueries({ queryKey: ['me'], exact: true });
     setRevalidationFinished(true);
     setVerifying(false);
@@ -245,6 +247,51 @@ function createTestRouter(initialEntry: string) {
   return router;
 }
 
+function createScrollableListRouter(initialEntry = '/tasks') {
+  const rootRoute = createRootRoute({ component: () => <Outlet /> });
+  const tasksRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/tasks',
+    component: TasksRouteLayout,
+  });
+  const tasksIndexRoute = createRoute({
+    getParentRoute: () => tasksRoute,
+    path: '/',
+    component: () => (
+      <>
+        <LifecycleProbe />
+        <TaskSplitView
+          list={
+            <div data-testid="long-task-list" style={{ minHeight: '2000px' }}>
+              Long Task list
+            </div>
+          }
+          detail={null}
+          isOpen={false}
+          listRatio={60}
+          onListRatioChange={vi.fn()}
+        />
+      </>
+    ),
+  });
+  const taskPageRoute = createRoute({
+    getParentRoute: () => tasksRoute,
+    path: '$id',
+    component: () => (
+      <>
+        <LifecycleProbe />
+        <div data-testid="long-task-page" style={{ minHeight: '2000px' }}>
+          Long Task page
+        </div>
+      </>
+    ),
+  });
+  return createRouter({
+    routeTree: rootRoute.addChildren([tasksRoute.addChildren([tasksIndexRoute, taskPageRoute])]),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
+  });
+}
+
 function createDescriptionRouter(component = DescriptionGuardProbe) {
   const rootRoute = createRootRoute({
     component: () => <Outlet />,
@@ -320,6 +367,54 @@ describe('TasksRouteLayout', () => {
 
     const state = await screen.findByTestId('task-view-state');
     expect(JSON.parse(state.textContent ?? '{}').sortMode).toBe('newest');
+  });
+
+  it('keeps lifecycle notices above the single closed-list scroll pane', async () => {
+    mockLifecycleActions();
+    renderRouter(createScrollableListRouter());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Archive test task' })).toBeEnabled()
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Archive test task' }));
+
+    const notice = await screen.findByText('TASK-91 archived');
+    const routeFrame = screen.getByTestId('tasks-route-frame');
+    const outlet = screen.getByTestId('tasks-route-outlet');
+    const listPane = screen.getByTestId('task-list-pane');
+    expect(routeFrame).toHaveClass('flex', 'h-full', 'min-h-0', 'flex-col');
+    expect(outlet).toHaveClass('min-h-0', 'flex-1', 'overflow-y-auto');
+    expect(listPane).toHaveClass('flex-1', 'overflow-y-auto');
+    expect(listPane).toContainElement(screen.getByTestId('long-task-list'));
+    expect(outlet).not.toContainElement(notice);
+    expect(notice.compareDocumentPosition(outlet) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('separator', { name: 'Resize task list and details' })).toBeNull();
+  });
+
+  it('keeps the full Task page inside the scrollable Tasks outlet', async () => {
+    renderRouter(createScrollableListRouter('/tasks/123'));
+
+    const outlet = await screen.findByTestId('tasks-route-outlet');
+    const page = await screen.findByTestId('long-task-page');
+    expect(outlet).toHaveClass('min-h-0', 'flex-1', 'overflow-y-auto');
+    expect(outlet).toContainElement(page);
+    expect(page).toHaveStyle({ minHeight: '2000px' });
+  });
+
+  it('keeps the notice scroller above the full Task page without replacing it', async () => {
+    mockLifecycleActions();
+    renderRouter(createScrollableListRouter('/tasks/123'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Archive test task' })).toBeEnabled()
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Archive test task' }));
+
+    const notice = await screen.findByText('TASK-91 archived');
+    const noticeRegion = screen.getByRole('region', { name: 'Task updates' });
+    const outlet = screen.getByTestId('tasks-route-outlet');
+    expect(noticeRegion).toHaveClass('max-h-[30%]', 'overflow-y-auto');
+    expect(noticeRegion).not.toHaveAttribute('tabindex');
+    expect(outlet).toContainElement(screen.getByTestId('long-task-page'));
+    expect(outlet).not.toContainElement(notice);
   });
 
   it('sortModeResetsAfterLeavingTasks', async () => {
@@ -510,7 +605,7 @@ describe('TasksRouteLayout', () => {
     );
   });
 
-  it('hides an existing notice during same-owner verification and restores it after success', async () => {
+  it('keeps the same notice and focus during same-owner verification', async () => {
     let resolveRevalidation!: (value: { data: { id: number; email: string } }) => void;
     vi.spyOn(userApi, 'getCurrentUser')
       .mockResolvedValueOnce({ data: { id: 1, email: 'tasks@example.com' } } as never)
@@ -521,22 +616,23 @@ describe('TasksRouteLayout', () => {
     const restoreSpy = vi.spyOn(taskApi, 'restoreArchive');
     await renderTaskLifecycleNotices();
 
+    const undo = screen.getByRole('button', { name: 'Undo TASK-91 archive' });
+    undo.focus();
+    expect(undo).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: 'Revalidate session' }));
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
-    expect(screen.getByText('Verifying session…')).toBeInTheDocument();
-    expect(screen.queryByText('TASK-91 archived')).not.toBeInTheDocument();
-    expect(screen.queryByText("Couldn't confirm moving TASK-92 to Trash")).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Undo TASK-91 archive' })).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'Retry delete for TASK-92' })
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Undo TASK-91 archive' })).toBe(undo);
+    expect(undo).toBeVisible();
+    expect(undo).toHaveFocus();
+    expect(screen.getByText('TASK-91 archived')).toBeInTheDocument();
+    expect(screen.getByText("Couldn't confirm moving TASK-92 to Trash")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry delete for TASK-92' })).toBeInTheDocument();
     expect(deleteSpy).toHaveBeenCalledTimes(1);
     expect(restoreSpy).not.toHaveBeenCalled();
 
     await act(async () => resolveRevalidation({ data: { id: 1, email: 'tasks@example.com' } }));
-    expect(await screen.findByText('TASK-91 archived')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Retry delete for TASK-92' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Undo TASK-91 archive' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Undo TASK-91 archive' })).toBe(undo);
+    expect(undo).toHaveFocus();
   });
 
   it('clears old notices after account change or failed session verification', async () => {
@@ -551,8 +647,12 @@ describe('TasksRouteLayout', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Revalidate session' }));
     await waitFor(() => expect(currentUserSpy).toHaveBeenCalledTimes(2));
     await act(async () => resolveSwitch({ data: { id: 2, email: 'other@example.com' } }));
-    expect(screen.queryByText('TASK-91 archived')).not.toBeInTheDocument();
-    expect(screen.queryByText("Couldn't confirm moving TASK-92 to Trash")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText('TASK-91 archived')).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Couldn't confirm moving TASK-92 to Trash")
+      ).not.toBeInTheDocument();
+    });
     await act(async () => router.navigate({ to: '/notes' }));
     await act(async () =>
       router.navigate({ to: '/tasks', search: { task: undefined, create: undefined } })
@@ -578,15 +678,13 @@ describe('TasksRouteLayout', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Revalidate session' }));
     await waitFor(() => expect(currentUserSpy).toHaveBeenCalledTimes(2));
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await screen.findByText('Revalidation finished');
     expect(screen.queryByText('TASK-91 archived')).not.toBeInTheDocument();
     expect(screen.queryByText("Couldn't confirm moving TASK-92 to Trash")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Revalidate session' }));
     await waitFor(() => expect(currentUserSpy).toHaveBeenCalledTimes(3));
+    await screen.findByText('Revalidation finished');
     expect(await screen.findByText('List ratio: 60')).toBeInTheDocument();
     expect(screen.queryByText('TASK-91 archived')).not.toBeInTheDocument();
     expect(screen.queryByText("Couldn't confirm moving TASK-92 to Trash")).not.toBeInTheDocument();

@@ -294,7 +294,7 @@ test('deleting the selected task from its row menu returns to Tasks and Undo res
   await page.getByRole('alertdialog').getByRole('button', { name: 'Move to Trash' }).click();
 
   await expect(page).toHaveURL(/\/tasks$/);
-  await expect(page.getByTestId('task-detail-pane')).toHaveCount(0);
+  await expect(page.getByTestId('task-detail-pane')).toBeHidden();
   await expect(page.getByText('TASK-1 moved to Trash')).toBeVisible();
   await page.getByRole('button', { name: 'Undo TASK-1 delete' }).click();
   await expect(page.getByRole('button', { name: /^Open Lifecycle task 1\b/ })).toBeVisible();

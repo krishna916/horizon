@@ -34,7 +34,7 @@ export function TaskSection({
   };
 
   return (
-    <section aria-labelledby={headingId} className="mt-8">
+    <section data-task-section={title} aria-labelledby={headingId} className="mt-8">
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2
@@ -47,11 +47,12 @@ export function TaskSection({
         </div>
         <button
           type="button"
+          data-task-section-toggle
           aria-label={`${expanded ? 'Collapse' : 'Expand'} ${title} section`}
           aria-expanded={expanded}
           aria-controls={contentId}
           onClick={() => onExpandedChange(!expanded)}
-          className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="scroll-m-2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ChevronDown
             aria-hidden="true"

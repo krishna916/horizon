@@ -562,6 +562,30 @@ describe('TasksListPage', () => {
     expect(screen.getByRole('heading', { name: 'Saved title' })).toBeInTheDocument();
   });
 
+  it('does not leave stale menu focus suppression when a guarded row Trash opens after its menu closes', async () => {
+    vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'Task 1')]) as never);
+    renderTasks('/tasks', true);
+    const trigger = await screen.findByRole('button', { name: 'More actions for TASK-1' });
+    act(() => registerProbeDraft?.());
+
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('unsaved changes');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }));
+    await waitFor(() => expect(probeSaveResolver).toBeDefined());
+    await act(async () => probeSaveResolver?.(true));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('Move TASK-1 to Trash?');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(trigger).toHaveFocus());
+
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
   it('replaces the panel selection with the Tasks list after confirmed soft-delete', async () => {
     vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'Task 1')]) as never);
     vi.spyOn(taskApi, 'get').mockResolvedValue(detailResponse(1));

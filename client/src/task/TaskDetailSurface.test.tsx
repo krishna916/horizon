@@ -158,6 +158,100 @@ describe('TaskDetailSurface', () => {
     expect(onDeleted).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the header lifecycle button focused after a failed archive and focuses it on Retry', async () => {
+    getSpy.mockResolvedValue(response(detail(7, 'Lifecycle task')) as never);
+    let rejectArchive!: (reason: Error) => void;
+    vi.spyOn(taskApi, 'archive')
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          rejectArchive = reject;
+        }) as never
+      )
+      .mockResolvedValueOnce(
+        response({ ...detail(7, 'Lifecycle task'), archivedAt: '2026-10-24T12:00:00Z' }) as never
+      );
+    const { Wrapper } = createWrapper();
+    render(<TaskDetailSurface taskId={7} surface="panel" />, { wrapper: Wrapper });
+
+    const archive = await screen.findByRole('button', { name: 'Archive task' });
+    archive.focus();
+    fireEvent.click(archive);
+    fireEvent.click(archive);
+    await waitFor(() => expect(taskApi.archive).toHaveBeenCalledWith(7));
+    expect(taskApi.archive).toHaveBeenCalledTimes(1);
+    expect(archive).toHaveAttribute('aria-disabled', 'true');
+    expect(archive).toHaveProperty('disabled', false);
+    expect(archive).toHaveFocus();
+
+    rejectArchive(new Error('archive failed'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't archive this task/i);
+    expect(archive).toHaveFocus();
+
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(archive).toHaveFocus();
+    await waitFor(() => expect(taskApi.archive).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps the full-page lifecycle header focused after Archive succeeds', async () => {
+    getSpy.mockResolvedValue(response(detail(7, 'Lifecycle task')) as never);
+    vi.spyOn(taskApi, 'archive').mockResolvedValue(
+      response({ ...detail(7, 'Lifecycle task'), archivedAt: '2026-10-24T12:00:00Z' }) as never
+    );
+    const { Wrapper } = createWrapper();
+    render(<TaskDetailSurface taskId={7} surface="page" />, { wrapper: Wrapper });
+
+    const archive = await screen.findByRole('button', { name: 'Archive task' });
+    archive.focus();
+    fireEvent.click(archive);
+
+    const restore = await screen.findByRole('button', { name: 'Restore task' });
+    expect(restore).toBe(archive);
+    expect(restore).toHaveFocus();
+  });
+
+  it('returns focus to the panel Move to Trash button when its dialog closes with Escape', async () => {
+    const { deleteSpy } = renderDeleteConfirmation();
+    const opener = await screen.findByRole('button', { name: 'Move to Trash' });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(opener).toHaveFocus();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the panel Trash confirm focused during a held delete and submits once', async () => {
+    getSpy.mockResolvedValue(response(detail(7, 'Lifecycle task')) as never);
+    let resolveDelete!: (value: { data: undefined }) => void;
+    const deleteSpy = vi.spyOn(taskApi, 'softDelete').mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDelete = resolve;
+      }) as never
+    );
+    const { Wrapper } = createWrapper();
+    render(<TaskDetailSurface taskId={7} surface="panel" />, { wrapper: Wrapper });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Move to Trash' });
+    confirm.focus();
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    expect(confirm).toHaveProperty('disabled', false);
+    expect(confirm).toHaveFocus();
+
+    resolveDelete({ data: undefined });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
   it('shows loading then server data and working panel navigation controls', async () => {
     let resolveDetail!: (value: AxiosResponse<TaskDetail>) => void;
     getSpy.mockImplementation(
@@ -273,22 +367,38 @@ describe('TaskDetailSurface', () => {
     expect(getSpy).not.toHaveBeenCalled();
   });
 
-  it('hides cached detail while the session is pending or invalid', async () => {
+  it('shows loading while no user has been verified yet', () => {
+    mockUseCurrentUser.mockReturnValue({
+      data: undefined,
+      isPending: true,
+      isFetching: true,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    const { Wrapper } = createWrapper();
+
+    render(<TaskDetailSurface taskId={7} surface="panel" />, { wrapper: Wrapper });
+
+    expect(screen.getByText('Loading task details…')).toBeInTheDocument();
+    expect(getSpy).not.toHaveBeenCalled();
+  });
+
+  it('shows the session error and hides cached detail after verification fails', async () => {
     getSpy.mockResolvedValue(response(detail(7, 'Cached private task')) as never);
     const { Wrapper } = createWrapper();
     const view = render(<TaskDetailSurface taskId={7} surface="panel" />, { wrapper: Wrapper });
     expect(await screen.findByText('Cached private task')).toBeInTheDocument();
 
     mockUseCurrentUser.mockReturnValue({
-      data: undefined,
+      data: { id: 1, email: 'user-1@example.com' },
       isPending: false,
-      isFetching: true,
-      isError: false,
+      isFetching: false,
+      isError: true,
       refetch: vi.fn(),
     });
     view.rerender(<TaskDetailSurface taskId={7} surface="panel" />);
 
-    expect(screen.getByText('Verifying session…')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/couldn't verify your session/i);
     expect(screen.queryByText('Cached private task')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Task title:/ })).not.toBeInTheDocument();
   });
@@ -296,7 +406,7 @@ describe('TaskDetailSurface', () => {
   it('does not expose one user cache when the same task is selected under another account', async () => {
     getSpy
       .mockResolvedValueOnce(response(detail(7, 'Account one private task')) as never)
-      .mockImplementationOnce(() => new Promise(() => {}) as Promise<AxiosResponse<TaskDetail>>);
+      .mockResolvedValueOnce(response(detail(7, 'Account two task')) as never);
     const { Wrapper } = createWrapper();
     const view = render(<TaskDetailSurface taskId={7} surface="panel" />, { wrapper: Wrapper });
     expect(await screen.findByText('Account one private task')).toBeInTheDocument();
@@ -304,7 +414,7 @@ describe('TaskDetailSurface', () => {
     authenticateAs(2);
     view.rerender(<TaskDetailSurface taskId={7} surface="panel" />);
 
-    expect(screen.getByText('Loading task details…')).toBeInTheDocument();
+    expect(await screen.findByText('Account two task')).toBeInTheDocument();
     expect(screen.queryByText('Account one private task')).not.toBeInTheDocument();
   });
 
@@ -387,9 +497,11 @@ describe('TaskDetailSurface', () => {
     fireEvent.doubleClick(
       await screen.findByRole('button', { name: 'Task title: Draft survives revalidation' })
     );
-    fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), {
+    const titleInput = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(titleInput, {
       target: { value: 'Unsaved same-owner draft' },
     });
+    titleInput.focus();
 
     mockUseCurrentUser.mockReturnValue({
       data: { id: 1, email: 'user-1@example.com' },
@@ -400,14 +512,10 @@ describe('TaskDetailSurface', () => {
     });
     view.rerender(<TaskDetailSurface taskId={7} surface="panel" />);
 
-    expect(screen.getByText('Verifying session…')).toBeVisible();
-    expect(
-      view.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Title"]')?.value
-    ).toBe('Unsaved same-owner draft');
-
-    authenticateAs(1);
-    view.rerender(<TaskDetailSurface taskId={7} surface="panel" />);
-    expect(screen.getByRole('textbox', { name: 'Title' })).toHaveValue('Unsaved same-owner draft');
+    expect(screen.getByRole('textbox', { name: 'Title' })).toBe(titleInput);
+    expect(titleInput).toBeVisible();
+    expect(titleInput).toHaveValue('Unsaved same-owner draft');
+    expect(titleInput).toHaveFocus();
   });
 
   it('forwards completion intent from the panel and leaves the dedicated page unretained', async () => {

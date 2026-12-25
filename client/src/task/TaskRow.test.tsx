@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { AxiosResponse } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { taskApi } from './api';
 import { TaskCompletionProvider } from './TaskCompletionProvider';
 import { TaskLifecycleProvider } from './TaskLifecycleProvider';
-import type { TaskSummary } from './types';
+import type { TaskDetail, TaskSummary } from './types';
 import { TaskRow } from './TaskRow';
 import { TaskSection } from './TaskSection';
 
@@ -230,6 +231,104 @@ describe('TaskRow', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
+  it('keeps More actions focused after a failed archive and focuses it when lifecycle Retry is pressed', async () => {
+    vi.mocked(taskApi.archive).mockRejectedValueOnce(new Error('archive failed'));
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't archive this task/i);
+    expect(trigger).toHaveFocus();
+
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(trigger).toHaveFocus();
+  });
+
+  it('returns focus to More actions when the row Trash dialog is cancelled with Escape', async () => {
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+    expect(taskApi.softDelete).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Trash confirm button focused and enabled during a held delete, with one request', async () => {
+    let resolveDelete!: (value: { data: undefined }) => void;
+    vi.mocked(taskApi.softDelete).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDelete = resolve;
+      }) as never
+    );
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Move to Trash' });
+    confirm.focus();
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    expect(confirm).toHaveProperty('disabled', false);
+    expect(confirm).toHaveFocus();
+
+    resolveDelete({ data: undefined });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
+  it('keeps the Trash confirm button focused after a failed delete', async () => {
+    vi.mocked(taskApi.softDelete).mockRejectedValueOnce(new Error('delete failed'));
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Move to Trash' });
+    confirm.focus();
+    fireEvent.click(confirm);
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      /couldn't move this task to Trash/i
+    );
+    expect(confirm).toHaveFocus();
+    expect(confirm).toHaveProperty('disabled', false);
+  });
+
+  it('retries the failed delete operation from the row lifecycle Retry', async () => {
+    vi.mocked(taskApi.softDelete)
+      .mockRejectedValueOnce(new Error('delete failed'))
+      .mockResolvedValueOnce({ data: undefined } as never);
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+    await within(dialog).findByRole('alert');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    retry.focus();
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+    expect(taskApi.archive).not.toHaveBeenCalled();
+    expect(trigger).toHaveFocus();
+  });
+
   // @covers AC-17.3, AC-17.5
   it('renders title and available metadata in the approved two-line order', () => {
     const { container } = renderTaskRow();
@@ -331,6 +430,75 @@ describe('TaskRow', () => {
     await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
   });
 
+  it('serializes a row completion followed by an immediate reopen and keeps checkbox focus', async () => {
+    vi.mocked(taskApi.get).mockResolvedValue({
+      data: { ...task(), description: null, deletedAt: null, checklist: [] },
+    } as never);
+    let finishComplete!: (response: AxiosResponse<TaskDetail>) => void;
+    let finishReopen!: (response: AxiosResponse<TaskDetail>) => void;
+    const calls: string[] = [];
+    const completeSpy = vi.spyOn(taskApi, 'complete').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          calls.push('complete');
+          finishComplete = resolve;
+        })
+    );
+    const reopenSpy = vi.spyOn(taskApi, 'reopen').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          calls.push('reopen');
+          finishReopen = resolve;
+        })
+    );
+    renderTaskRow();
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete TASK-7' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    await waitFor(() => expect(completeSpy).toHaveBeenCalledTimes(1));
+    expect(checkbox).toHaveFocus();
+    expect(checkbox).not.toHaveAttribute('aria-disabled', 'true');
+
+    fireEvent.click(checkbox);
+    expect(checkbox).toHaveFocus();
+    expect(checkbox).toHaveAttribute('aria-checked', 'false');
+    expect(reopenSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(document.body);
+
+    await act(async () =>
+      finishComplete({
+        data: {
+          ...task(),
+          completedAt: '2026-10-22T01:00:00Z',
+          description: null,
+          deletedAt: null,
+          checklist: [],
+        },
+      } as never)
+    );
+    await waitFor(() => expect(reopenSpy).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual(['complete', 'reopen']);
+    expect(screen.getByRole('checkbox', { name: 'Complete TASK-7' })).toBe(checkbox);
+    expect(checkbox).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+
+    await act(async () =>
+      finishReopen({
+        data: {
+          ...task(),
+          completedAt: null,
+          description: null,
+          deletedAt: null,
+          checklist: [],
+        },
+      } as never)
+    );
+    await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
+    expect(checkbox).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
   it('keeps the native completion button keyboard-focusable without opening the row', () => {
     const onOpen = vi.fn();
     renderTaskRow({}, { onOpen });
@@ -369,6 +537,37 @@ describe('TaskRow', () => {
       'false'
     );
     expect(screen.getByText(/Could not save TASK-7/)).toBeInTheDocument();
+  });
+
+  it('returns focus to the completion checkbox when a failed save is retried', async () => {
+    vi.mocked(taskApi.get)
+      .mockResolvedValueOnce({
+        data: { ...task(), description: null, deletedAt: null, checklist: [] },
+      } as never)
+      .mockRejectedValueOnce(new Error('offline'));
+    vi.mocked(taskApi.complete)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        data: {
+          ...task(),
+          completedAt: '2026-10-22T01:00:00Z',
+          description: null,
+          deletedAt: null,
+        },
+      } as never);
+    renderTaskRow();
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete TASK-7' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    await screen.findByRole('alert');
+
+    const retry = screen.getByRole('button', { name: 'Retry TASK-7 completion save' });
+    retry.focus();
+    fireEvent.click(retry);
+
+    const reopened = await screen.findByRole('checkbox', { name: 'Reopen TASK-7' });
+    expect(reopened).toHaveFocus();
   });
 
   // @covers AC-19.1

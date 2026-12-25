@@ -13,7 +13,6 @@ async function openCreateTaskForm(page: Page, title: string) {
   const createForm = await openTaskCreateForm(page);
   await expectUiInvariants(page, {
     step: 'after opening the Task form for tag entry',
-    allowBodyFocus: true,
   });
   await createForm.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
   await expectUiInvariants(page, { step: 'after entering the tagged Task title' });
@@ -28,10 +27,8 @@ async function submitCreateTaskForm(
 ): Promise<TaskDetail> {
   await createForm.getByRole('button', { name: 'Create', exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\?task=\d+$/);
-  // known defect #144: the route-changing Create action can leave focus on body.
   await expectUiInvariants(page, {
     step: 'after creating a Task with tags',
-    allowBodyFocus: true,
   });
   const taskId = new URL(page.url()).searchParams.get('task');
   if (!taskId) throw new Error('The create form did not navigate to the created task');
@@ -41,10 +38,8 @@ async function submitCreateTaskForm(
   await expect(
     page.getByTestId('task-detail-pane').getByRole('heading', { name: title, exact: true })
   ).toBeVisible();
-  // known defect #144: the Create action's route change can leave focus on body.
   await expectUiInvariants(page, {
     step: 'after opening the created tagged Task detail',
-    allowBodyFocus: true,
   });
   return created;
 }
@@ -84,10 +79,8 @@ async function openTaskDetail(page: Page, task: CreatedTask): Promise<void> {
   await expect(
     page.getByTestId('task-detail-pane').getByRole('heading', { name: task.title, exact: true })
   ).toBeVisible();
-  // known defect #144: opening a Task row re-renders its opener and can leave focus on body.
   await expectUiInvariants(page, {
     step: 'after opening the Task for tag editing',
-    allowBodyFocus: true,
   });
 }
 

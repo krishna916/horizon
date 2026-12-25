@@ -149,14 +149,14 @@ test(
     await page.keyboard.press('Space');
     const reopen = page.getByRole('checkbox', { name: 'Reopen TASK-1' });
     await expect(reopen).toHaveAttribute('aria-checked', 'true');
+    await expect(reopen).toBeFocused();
     await expect(page.getByText('Saving…')).toBeVisible();
     await started;
-    await reopen.click();
+    await page.keyboard.press('Space');
     release();
-    await expect(page.getByRole('checkbox', { name: 'Complete TASK-1' })).toHaveAttribute(
-      'aria-checked',
-      'false'
-    );
+    const reopened = page.getByRole('checkbox', { name: 'Complete TASK-1' });
+    await expect(reopened).toHaveAttribute('aria-checked', 'false');
+    await expect(reopened).toBeFocused();
     await expect(page.getByRole('button', { name: /^Open Completion task 1\b/ })).toBeVisible();
     await expect.poll(() => api.commands).toEqual(['complete:1', 'reopen:1']);
     await expect(page).toHaveURL(/\/tasks$/);

@@ -61,6 +61,14 @@ function renderForm(props: Partial<React.ComponentProps<typeof TaskCreateForm>> 
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   createTask.mockReset();
@@ -175,6 +183,143 @@ describe('TaskCreateForm', () => {
 
     await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
     expect(createTask.mock.calls[0]?.[0]).toEqual({ title: 'A task without notes' });
+  });
+
+  it('keeps Title read-only and Create aria-disabled while one Enter submission is pending', async () => {
+    const request = deferred<TaskDetail>();
+    createTask.mockReturnValueOnce(request.promise);
+    renderForm();
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.change(title, { target: { value: 'One task only' } });
+    title.focus();
+
+    fireEvent.submit(form);
+    await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
+    expect(title).toHaveAttribute('readonly');
+    expect(title).not.toBeDisabled();
+    expect(screen.getByLabelText('Priority (optional)')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add checklist draft item' })).toBeDisabled();
+    const create = screen.getByRole('button', { name: 'Creating…' });
+    expect(create).toHaveAttribute('aria-disabled', 'true');
+    expect((create as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.submit(form);
+    expect(createTask).toHaveBeenCalledTimes(1);
+
+    await act(async () => request.resolve(createdTask));
+  });
+
+  it('keeps the Create button focused while a button submission is pending', async () => {
+    const request = deferred<TaskDetail>();
+    createTask.mockReturnValueOnce(request.promise);
+    renderForm();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), {
+      target: { value: 'Create from the button' },
+    });
+    const create = screen.getByRole('button', { name: 'Create' });
+    create.focus();
+    fireEvent.click(create);
+
+    const pendingCreate = await screen.findByRole('button', { name: 'Creating…' });
+    expect(pendingCreate).toBe(create);
+    expect(pendingCreate).toHaveFocus();
+    expect(pendingCreate).toHaveAttribute('aria-disabled', 'true');
+    expect((pendingCreate as HTMLButtonElement).disabled).toBe(false);
+
+    await act(async () => request.resolve(createdTask));
+  });
+
+  it('keeps a checklist title read-only and focusable while it submits the Task', async () => {
+    const request = deferred<TaskDetail>();
+    createTask.mockReturnValueOnce(request.promise);
+    renderForm();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), {
+      target: { value: 'Task with an initial checklist' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add checklist draft item' }));
+    const itemTitle = screen.getByRole('textbox', { name: 'Checklist item 1 title' });
+    itemTitle.focus();
+    const form = itemTitle.closest('form');
+    if (!form) throw new Error('Expected the create form');
+
+    fireEvent.submit(form);
+    await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
+
+    expect(itemTitle).toHaveAttribute('readonly');
+    expect(itemTitle).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove checklist draft item 1' })).toBeDisabled();
+
+    await act(async () => request.resolve(createdTask));
+  });
+
+  it('focuses the first field error after a rejected create', async () => {
+    createTask.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 400,
+        data: { errors: { priority: 'Choose a valid priority.', title: 'Use another title.' } },
+      },
+    });
+    renderForm();
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Rejected title' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => expect(title).toHaveFocus());
+  });
+
+  it('keeps the submitting control focused after a non-field create failure', async () => {
+    createTask.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 409, data: { detail: 'The create request was rejected.' } },
+    });
+    renderForm();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), {
+      target: { value: 'Rejected request' },
+    });
+    const create = screen.getByRole('button', { name: 'Create' });
+    create.focus();
+    fireEvent.click(create);
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('rejected'));
+    expect(create).toHaveFocus();
+  });
+
+  it('keeps the create form open on Escape outside a modal overlay', () => {
+    const { onCancel } = renderForm();
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    title.focus();
+    fireEvent.keyDown(title, { key: 'Escape' });
+
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(title).toHaveFocus();
+  });
+
+  it('keeps Retry creation focused and focusable while retrying an unconfirmed create', async () => {
+    const retryRequest = deferred<TaskDetail>();
+    createTask
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+    renderForm();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), {
+      target: { value: 'Retry this create' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    const retry = await screen.findByRole('button', { name: 'Retry creation' });
+    expect(retry).toHaveFocus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    const retrying = await screen.findByRole('button', { name: 'Retrying…' });
+    expect(retrying).toBe(retry);
+    expect(retrying).toHaveFocus();
+    expect(retrying).toHaveAttribute('aria-disabled', 'true');
+    expect((retrying as HTMLButtonElement).disabled).toBe(false);
+    expect(createTask).toHaveBeenCalledTimes(2);
+
+    await act(async () => retryRequest.resolve(createdTask));
   });
 
   it('preserves an intentionally inserted empty table in the create payload', async () => {
@@ -479,7 +624,8 @@ describe('TaskCreateForm', () => {
     fireEvent.click(create);
     fireEvent.click(create);
     await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
-    expect(create).toBeDisabled();
+    expect(create).toHaveAttribute('aria-disabled', 'true');
+    expect((create as HTMLButtonElement).disabled).toBe(false);
     await act(async () => {
       resolveCreate(createdTask);
       await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));

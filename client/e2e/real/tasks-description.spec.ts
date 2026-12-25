@@ -318,16 +318,13 @@ test(
     ).toBeVisible();
     await expectUiInvariants(page, {
       step: 'after entering the initial Task description',
-      allowBodyFocus: true,
     });
     await page.getByRole('button', { name: 'Create', exact: true }).click();
 
     const task = await taskForTitle(api, title);
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
-    // known defect #144: the route-changing Create action can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after creating a Task with a description',
-      allowBodyFocus: true,
     });
     await page.reload();
     let viewer = await expectRichViewer(page);
@@ -389,7 +386,7 @@ test(
 
     await page.getByRole('button', { name: 'Back to Tasks', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
-    // known defect #144: route changes can leave focus on body.
+    // Known defect #141: route changes can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after returning to the Task description panel',
       allowBodyFocus: true,
@@ -511,7 +508,7 @@ test(
     });
     await page.getByRole('button', { name: 'Back to Tasks', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
-    // known defect #144: route changes can leave focus on body.
+    // Known defect #141: route changes can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after returning from the rich Task description full page',
       allowBodyFocus: true,

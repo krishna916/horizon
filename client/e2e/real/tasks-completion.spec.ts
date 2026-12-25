@@ -61,10 +61,8 @@ test.describe('AC-21.1 task completion and reopening', { tag: ['@AC-21.1'] }, ()
 
     await completionControl(page, 'Complete', task).click();
     await waitForCompletionTimestamp(api, task.id);
-    // known defect #144: completing the Task moves its row and can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after completing the task from its row',
-      allowBodyFocus: true,
     });
 
     await page.reload();
@@ -81,10 +79,8 @@ test.describe('AC-21.1 task completion and reopening', { tag: ['@AC-21.1'] }, ()
 
     await reopenControl.click();
     await expect.poll(async () => (await requireTask(api, task.id)).completedAt).toBeNull();
-    // known defect #144: reopening the Task moves its row and can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after reopening the task from its row',
-      allowBodyFocus: true,
     });
 
     await page.reload();
@@ -132,16 +128,13 @@ test.describe(
       await expect(cancelDialog).toContainText('2 checklist items are unfinished');
       await expectUiInvariants(page, {
         step: 'after opening the cancelled task completion warning',
-        allowBodyFocus: true,
       });
       await cancelDialog.getByRole('button', { name: 'Cancel completion', exact: true }).click();
       await expect
         .poll(async () => (await requireTask(api, cancelledTask.id)).completedAt)
         .toBeNull();
-      // known defect #144: Cancel completion can leave focus on body.
       await expectUiInvariants(page, {
         step: 'after cancelling task completion',
-        allowBodyFocus: true,
       });
 
       await page.reload();
@@ -173,10 +166,8 @@ test.describe(
       await expect
         .poll(async () => (await requireTask(api, completedTask.id)).completedAt)
         .not.toBeNull();
-      // known defect #144: confirming the dialog can leave focus on body.
       await expectUiInvariants(page, {
         step: 'after confirming task completion',
-        allowBodyFocus: true,
       });
 
       const completed = await requireTask(api, completedTask.id);
@@ -211,10 +202,8 @@ test.describe(
       await expect(
         detail.getByRole('checkbox', { name: `Reopen ${completedTask.key}`, exact: true })
       ).toBeChecked();
-      // known defect #144: opening a Task row re-renders its opener and can leave focus on body.
       await expectUiInvariants(page, {
         step: 'after opening the completed task detail',
-        allowBodyFocus: true,
       });
     });
   }
@@ -259,7 +248,7 @@ test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] 
 
     await page.getByRole('link', { name: 'Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes$/);
-    // known defect #144: route changes can leave focus on body.
+    // Known defect #139: route changes can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after navigating to Notes from Tasks',
       allowBodyFocus: true,
@@ -276,7 +265,7 @@ test.describe('AC-21.3 completion placement after reentry', { tag: ['@AC-21.3'] 
         .getByRole('region', { name: 'Active' })
         .getByRole('button', { name: taskOpenerName(completedToday), exact: true })
     ).toHaveCount(0);
-    // known defect #144: route changes can leave focus on body.
+    // Known defect #139: route changes can leave focus on body.
     await expectUiInvariants(page, {
       step: 'after returning to Tasks from Notes',
       allowBodyFocus: true,

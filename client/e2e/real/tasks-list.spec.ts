@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import type { CreatedTask } from '../support/api';
 import { expect, test } from '../support/fixtures';
+import { pressAndExpectFocus } from '../support/keyboard';
 import { taskOpenerName } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
@@ -15,19 +16,31 @@ function taskRow(page: Page, task: CreatedTask) {
   });
 }
 
-// Known defect #144: opening a Task row re-renders its opener and leaves focus on body.
-test.fail(
-  'moves focus off body after opening a Task from its row at split width',
+test(
+  'keeps focus on a Task row after opening its split detail',
+  { tag: ['@BUG-144.8'] },
   async ({ api, page }) => {
     const title = uniqueTitle('Task row opener focus');
     const task = await api.createTask({ title });
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/tasks');
-    await taskRow(page, task).click();
+    const row = taskRow(page, task);
+    await expect(row).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the Task row focus regression case',
+      allowBodyFocus: true,
+    });
+    await row.focus();
+    await expectUiInvariants(page, { step: 'after focusing the Task row for keyboard activation' });
+    await pressAndExpectFocus(page, 'Enter', row, {
+      target: row,
+      step: 'after opening Task details',
+    });
+    await expectUiInvariants(page, { step: 'after opening Task details from its row' });
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
     // readiness: Task detail content visible in split mode at 1280px
     await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
-    expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+    await expectUiInvariants(page, { step: 'after Task details loaded in split view' });
   }
 );
 

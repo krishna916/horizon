@@ -6,6 +6,7 @@ import { useCurrentUser } from '@/user/hooks/useCurrentUser';
 import { TaskDraftNavigationGuard } from './TaskDraftNavigationGuard';
 import { TaskLifecycleProvider } from './TaskLifecycleProvider';
 import { TaskLifecycleNoticeList } from './TaskLifecycleNoticeList';
+import { TaskNoticeFocusProvider } from './TaskNoticeFocusContext';
 import { TasksRouteReconciler } from './TaskSessionRouteReconciler';
 import type { TaskSortMode } from './task-sort';
 
@@ -53,10 +54,7 @@ export function TasksRouteLayout() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const currentUser = useCurrentUser();
   const sessionVerified =
-    currentUser.data !== undefined &&
-    !currentUser.isPending &&
-    !currentUser.isFetching &&
-    !currentUser.isError;
+    currentUser.data !== undefined && !currentUser.isPending && !currentUser.isError;
   const lifecycleOwnerKey = currentUser.isError ? 'no-user' : (currentUser.data?.id ?? 'no-user');
   const layoutSessionKey = `${lifecycleOwnerKey}:${pathname.startsWith('/tasks') ? 'tasks' : 'outside'}`;
 
@@ -68,10 +66,14 @@ export function TasksRouteLayout() {
           listRatio={listRatio}
           setListRatio={setListRatio}
         >
-          <div className="h-full min-h-0 w-full">
-            <TasksRouteReconciler />
-            {sessionVerified && <TaskLifecycleNoticeList />}
-            <Outlet />
+          <div data-testid="tasks-route-frame" className="flex h-full min-h-0 w-full flex-col">
+            <TaskNoticeFocusProvider>
+              <TasksRouteReconciler />
+              {sessionVerified && <TaskLifecycleNoticeList />}
+              <div data-testid="tasks-route-outlet" className="min-h-0 flex-1 overflow-y-auto">
+                <Outlet />
+              </div>
+            </TaskNoticeFocusProvider>
           </div>
         </TasksLayoutSession>
       </TaskLifecycleProvider>

@@ -2,6 +2,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { taskApi } from './api';
 import type { TaskDetail, TaskSummary } from './types';
 
@@ -13,21 +14,28 @@ interface CompletionIntent {
 }
 
 export interface TaskCompletionGateState {
-  readonly requestToggle: () => void;
+  readonly requestToggle: (
+    trigger?: HTMLElement,
+    onAccepted?: () => void,
+    completedNow?: boolean
+  ) => boolean;
   readonly checking: boolean;
   readonly error: string | null;
-  readonly retry: () => void;
+  readonly retry: (onAccepted?: () => void, completedNow?: boolean) => boolean;
   readonly unfinishedCount: number | null;
   readonly confirm: () => void;
   readonly cancel: () => void;
+  readonly restoreFocus: () => void;
 }
 
 export function TaskCompletionGateControls({
   taskKey,
   gate,
+  onRetry,
 }: {
   readonly taskKey: string;
   readonly gate: TaskCompletionGateState;
+  readonly onRetry?: () => void;
 }) {
   return (
     <>
@@ -39,7 +47,11 @@ export function TaskCompletionGateControls({
       {gate.error && (
         <div role="alert" className="mt-2 flex items-center gap-2 text-xs text-destructive">
           <span>{gate.error}</span>
-          <button type="button" onClick={gate.retry} className="underline underline-offset-2">
+          <button
+            type="button"
+            onClick={() => (onRetry ?? gate.retry)()}
+            className="underline underline-offset-2"
+          >
             Retry checklist check
           </button>
         </div>
@@ -49,6 +61,7 @@ export function TaskCompletionGateControls({
         unfinishedCount={gate.unfinishedCount}
         onConfirm={gate.confirm}
         onCancel={gate.cancel}
+        onRestoreFocus={gate.restoreFocus}
       />
     </>
   );
@@ -58,7 +71,7 @@ export function useTaskCompletionGate(
   userId: number,
   task: TaskSummary,
   completed: boolean,
-  proceed: () => void
+  proceed: (fromConfirmation: boolean) => void
 ): TaskCompletionGateState {
   const queryClient = useQueryClient();
   const [checking, setChecking] = useState(false);
@@ -67,8 +80,19 @@ export function useTaskCompletionGate(
   const sequence = useRef(0);
   const checkingRef = useRef(false);
   const mounted = useRef(false);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const restoreFocusOnCloseRef = useRef(false);
+  const { request: requestFocus } = useFocusHandoff();
   const latest = useRef({ userId, task, completed, proceed });
   const identity = useRef({ userId, taskId: task.id });
+
+  const proceedCompletion = useCallback(
+    (current: typeof latest.current, fromConfirmation: boolean) => {
+      latest.current = { ...latest.current, completed: !current.completed };
+      current.proceed(fromConfirmation);
+    },
+    []
+  );
 
   useEffect(() => {
     mounted.current = true;
@@ -90,64 +114,98 @@ export function useTaskCompletionGate(
     setChecking(false);
     setError(null);
     setConfirmation(null);
+    openerRef.current = null;
+    restoreFocusOnCloseRef.current = false;
   }, [task.id, userId]);
 
-  const requestToggle = useCallback(() => {
-    if (checkingRef.current) return;
-    const current = latest.current;
-    const requestId = ++sequence.current;
-    if (current.completed) {
-      setChecking(false);
+  const requestToggle = useCallback(
+    (trigger?: HTMLElement, onAccepted?: () => void, completedNow?: boolean) => {
+      if (checkingRef.current) return false;
+      if (trigger) openerRef.current = trigger;
+      const current = { ...latest.current, completed: completedNow ?? latest.current.completed };
+      const requestId = ++sequence.current;
+      if (current.completed) {
+        onAccepted?.();
+        setChecking(false);
+        setError(null);
+        setConfirmation(null);
+        proceedCompletion(current, false);
+        openerRef.current = null;
+        return true;
+      }
+
+      checkingRef.current = true;
+      onAccepted?.();
+      setChecking(true);
       setError(null);
       setConfirmation(null);
-      current.proceed();
-      return;
-    }
-
-    checkingRef.current = true;
-    setChecking(true);
-    setError(null);
-    setConfirmation(null);
-    void taskApi
-      .get(current.task.id)
-      .then(({ data }) => {
-        if (!mounted.current || sequence.current !== requestId) return;
-        const active = latest.current;
-        if (active.userId !== current.userId || active.task.id !== current.task.id) return;
-        queryClient.setQueryData<TaskDetail>(
-          ['tasks', current.userId, 'detail', current.task.id],
-          (cached) => (cached ? { ...cached, checklist: data.checklist } : data)
-        );
-        checkingRef.current = false;
-        setChecking(false);
-        if (active.completed) return;
-        const unfinishedCount = data.checklist.filter((item) => item.completedAt === null).length;
-        if (unfinishedCount === 0) {
-          active.proceed();
-          return;
-        }
-        setConfirmation({
-          userId: current.userId,
-          taskId: current.task.id,
-          taskKey: current.task.key,
-          unfinishedCount,
+      void taskApi
+        .get(current.task.id)
+        .then(({ data }) => {
+          if (!mounted.current || sequence.current !== requestId) return;
+          const active = latest.current;
+          if (active.userId !== current.userId || active.task.id !== current.task.id) return;
+          queryClient.setQueryData<TaskDetail>(
+            ['tasks', current.userId, 'detail', current.task.id],
+            (cached) => (cached ? { ...cached, checklist: data.checklist } : data)
+          );
+          checkingRef.current = false;
+          setChecking(false);
+          if (latest.current.completed) return;
+          const unfinishedCount = data.checklist.filter((item) => item.completedAt === null).length;
+          if (unfinishedCount === 0) {
+            proceedCompletion(latest.current, false);
+            openerRef.current = null;
+            return;
+          }
+          setConfirmation({
+            userId: current.userId,
+            taskId: current.task.id,
+            taskKey: current.task.key,
+            unfinishedCount,
+          });
+        })
+        .catch(() => {
+          if (!mounted.current || sequence.current !== requestId) return;
+          checkingRef.current = false;
+          setChecking(false);
+          setError('Could not check checklist items.');
         });
-      })
-      .catch(() => {
-        if (!mounted.current || sequence.current !== requestId) return;
-        checkingRef.current = false;
-        setChecking(false);
-        setError('Could not check checklist items.');
-      });
-  }, [queryClient]);
+      return true;
+    },
+    [proceedCompletion, queryClient]
+  );
+
+  const retryChecklistCheck = useCallback(
+    (onAccepted?: () => void, completedNow?: boolean) => {
+      const accepted = requestToggle(undefined, onAccepted, completedNow);
+      if (!accepted) return false;
+      const opener = openerRef.current;
+      if (opener) requestFocus(() => opener);
+      return true;
+    },
+    [requestFocus, requestToggle]
+  );
 
   const cancel = useCallback(() => {
+    restoreFocusOnCloseRef.current = true;
     sequence.current += 1;
     checkingRef.current = false;
     setChecking(false);
     setError(null);
     setConfirmation(null);
   }, []);
+
+  const restoreFocus = useCallback(() => {
+    if (!restoreFocusOnCloseRef.current) return;
+    restoreFocusOnCloseRef.current = false;
+    const opener = openerRef.current;
+    openerRef.current = null;
+    if (opener) {
+      // Radix removes its aria-hidden siblings after this callback returns.
+      queueMicrotask(() => requestFocus(() => opener));
+    }
+  }, [requestFocus]);
 
   const confirm = useCallback(() => {
     const intent = confirmation;
@@ -161,8 +219,10 @@ export function useTaskCompletionGate(
     ) {
       return;
     }
-    current.proceed();
-  }, [confirmation]);
+    restoreFocusOnCloseRef.current = false;
+    proceedCompletion(current, true);
+    openerRef.current = null;
+  }, [confirmation, proceedCompletion]);
 
   const visibleConfirmation =
     confirmation?.userId === userId && confirmation.taskId === task.id ? confirmation : null;
@@ -171,10 +231,11 @@ export function useTaskCompletionGate(
     requestToggle,
     checking,
     error,
-    retry: requestToggle,
+    retry: retryChecklistCheck,
     unfinishedCount: visibleConfirmation?.unfinishedCount ?? null,
     confirm,
     cancel,
+    restoreFocus,
   };
 }
 
@@ -183,11 +244,13 @@ export function TaskCompletionGateDialog({
   unfinishedCount,
   onConfirm,
   onCancel,
+  onRestoreFocus,
 }: {
   readonly taskKey: string;
   readonly unfinishedCount: number | null;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
+  readonly onRestoreFocus: () => void;
 }) {
   const open = unfinishedCount !== null;
   return (
@@ -197,6 +260,10 @@ export function TaskCompletionGateDialog({
         <Dialog.Content
           role="alertdialog"
           aria-describedby="task-completion-gate-description"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            onRestoreFocus();
+          }}
           className="fixed left-1/2 top-1/2 z-[101] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
         >
           <Dialog.Title className="text-base font-semibold text-foreground">
@@ -213,7 +280,10 @@ export function TaskCompletionGateDialog({
           <div className="mt-6 flex justify-end gap-2">
             <button
               type="button"
-              onClick={onCancel}
+              onClick={() => {
+                onCancel();
+                onRestoreFocus();
+              }}
               className="rounded-md border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               Cancel completion

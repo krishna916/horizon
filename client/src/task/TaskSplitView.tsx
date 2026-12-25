@@ -19,6 +19,9 @@ interface TaskSplitViewProps {
   readonly listRatio: number;
   readonly onListRatioChange: (ratio: number) => void;
   readonly onCloseOverlay?: () => void;
+  readonly focusTaskTitle?: boolean;
+  readonly focusCreateTitle?: boolean;
+  readonly onRestoreFocus?: () => boolean;
   readonly overlayLabel?: string;
 }
 
@@ -164,6 +167,9 @@ export function TaskSplitView({
   listRatio,
   onListRatioChange,
   onCloseOverlay = () => {},
+  focusTaskTitle = false,
+  focusCreateTitle = false,
+  onRestoreFocus,
   overlayLabel = 'Task details',
 }: TaskSplitViewProps): React.JSX.Element {
   const { drawerOpen: navigationDrawerOpen, closeDrawer: closeNavigationDrawer } =
@@ -173,6 +179,7 @@ export function TaskSplitView({
   const taskDraftGuardTokenRef = useRef(taskDraftGuardToken);
   const [taskGuardTransitionToken, setTaskGuardTransitionToken] = useState<object | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const listPaneRef = useRef<HTMLDivElement>(null);
   const separatorRef = useRef<HTMLDivElement>(null);
   const dragPointerRef = useRef<number | null>(null);
   const inlineDetailSlotRef = useRef<HTMLDivElement | null>(null);
@@ -196,6 +203,7 @@ export function TaskSplitView({
   const [layoutTransition, setLayoutTransition] = useState<LayoutTransitionSnapshot | null>(null);
   const detailHostRef = useRef(detailHost);
   const isOpenRef = useRef(isOpen);
+  const previousIsOpenRef = useRef(isOpen);
 
   useLayoutEffect(() => {
     taskDraftGuardTokenRef.current = taskDraftGuardToken;
@@ -244,6 +252,16 @@ export function TaskSplitView({
     const workspace = workspaceRef.current;
     if (!workspace || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
+      const activeElement = document.activeElement;
+      const listPane = listPaneRef.current;
+      if (
+        activeElement instanceof HTMLElement &&
+        listPane?.contains(activeElement) &&
+        typeof activeElement.scrollIntoView === 'function'
+      ) {
+        activeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+
       const width = entries[0]?.contentRect.width;
       if (width === undefined) return;
 
@@ -295,6 +313,12 @@ export function TaskSplitView({
     : 0;
   const actualListRatio = innerWidth ? toPercent(listPixels, innerWidth) : listRatio;
   const atOverlayWidth = workspaceWidth > 0 && workspaceWidth < OVERLAY_BELOW_PX;
+  useLayoutEffect(() => {
+    const wasOpen = previousIsOpenRef.current;
+    previousIsOpenRef.current = isOpen;
+    if (wasOpen && !isOpen && !atOverlayWidth) onRestoreFocus?.();
+  }, [atOverlayWidth, isOpen, onRestoreFocus]);
+
   const overlayIsModal =
     taskDraftGuardToken === null
       ? !navigationDrawerOpen
@@ -310,15 +334,12 @@ export function TaskSplitView({
     const snapshot = layoutTransitionRef.current;
     const host = detailHostRef.current;
     const destination = atOverlayWidth ? overlayDetailSlotRef.current : inlineDetailSlotRef.current;
-    if (
-      !snapshot ||
-      !host ||
-      !isOpenRef.current ||
-      !destination ||
-      host.parentElement !== destination
-    ) {
+    if (!snapshot || !host) return;
+    if (!isOpenRef.current) {
+      onRestoreFocus?.();
       return;
     }
+    if (!destination || host.parentElement !== destination) return;
     const activeModal = findOpenModal(overlayContentRef.current);
     if (activeModal) {
       if (!activeModal.contains(document.activeElement)) focusFirstInScope(activeModal);
@@ -404,7 +425,7 @@ export function TaskSplitView({
     if (layoutTransitionRef.current?.id === snapshot.id) {
       layoutTransitionRef.current = null;
     }
-  }, [atOverlayWidth]);
+  }, [atOverlayWidth, onRestoreFocus]);
 
   const updateFromPointer = useCallback(
     (clientX: number) => {
@@ -505,9 +526,10 @@ export function TaskSplitView({
       className={`relative flex h-full min-h-0 w-full${atOverlayWidth ? '' : ' overflow-hidden'}`}
     >
       <div
+        ref={listPaneRef}
         data-testid="task-list-pane"
-        className={`min-h-0 min-w-0 overflow-y-auto ${atOverlayWidth ? 'flex-1' : 'shrink-0'}`}
-        style={{ width: atOverlayWidth ? undefined : `${listPixels}px` }}
+        className={`min-h-0 min-w-0 overflow-y-auto ${atOverlayWidth || !isOpen ? 'flex-1' : 'shrink-0'}`}
+        style={{ width: atOverlayWidth || !isOpen ? undefined : `${listPixels}px` }}
       >
         {list}
       </div>
@@ -542,6 +564,9 @@ export function TaskSplitView({
           modal={overlayIsModal}
           onGuardEscape={onOverlayGuardEscape}
           onClose={onCloseOverlay}
+          focusTaskTitle={focusTaskTitle}
+          focusCreateTitle={focusCreateTitle}
+          onRestoreFocus={onRestoreFocus}
           ariaLabel={overlayLabel}
           workspaceHost={workspaceHost}
           layoutTransition={layoutTransition !== null}

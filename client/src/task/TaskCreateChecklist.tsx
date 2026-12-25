@@ -1,5 +1,6 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { useRef } from 'react';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
 
 export interface CreateChecklistDraft {
   localId: string;
@@ -11,26 +12,45 @@ interface TaskCreateChecklistProps {
   readonly items: CreateChecklistDraft[];
   readonly onChange: (items: CreateChecklistDraft[]) => void;
   readonly disabled: boolean;
+  readonly readOnly?: boolean;
 }
 
-export function TaskCreateChecklist({ items, onChange, disabled }: TaskCreateChecklistProps) {
+export function TaskCreateChecklist({
+  items,
+  onChange,
+  disabled,
+  readOnly = false,
+}: TaskCreateChecklistProps) {
   const nextLocalId = useRef(1);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const focusHandoff = useFocusHandoff();
 
   function addItem() {
-    onChange([
-      ...items,
-      { localId: `checklist-draft-${nextLocalId.current++}`, title: '', dueDate: null },
-    ]);
+    if (disabled) return;
+    const item = { localId: `checklist-draft-${nextLocalId.current++}`, title: '', dueDate: null };
+    focusHandoff.request(() =>
+      document.querySelector<HTMLElement>(`[data-create-checklist-item="${item.localId}"]`)
+    );
+    onChange([...items, item]);
   }
 
   function updateItem(
     localId: string,
     patch: Partial<Pick<CreateChecklistDraft, 'title' | 'dueDate'>>
   ) {
+    if (disabled) return;
     onChange(items.map((item) => (item.localId === localId ? { ...item, ...patch } : item)));
   }
 
   function removeItem(localId: string) {
+    if (disabled) return;
+    const index = items.findIndex((item) => item.localId === localId);
+    const neighbourId = items[index + 1]?.localId ?? items[index - 1]?.localId ?? null;
+    focusHandoff.request(() =>
+      neighbourId
+        ? document.querySelector<HTMLElement>(`[data-create-checklist-item="${neighbourId}"]`)
+        : addButtonRef.current
+    );
     onChange(items.filter((item) => item.localId !== localId));
   }
 
@@ -49,9 +69,11 @@ export function TaskCreateChecklist({ items, onChange, disabled }: TaskCreateChe
               <input
                 type="text"
                 maxLength={255}
+                data-create-checklist-item={item.localId}
                 aria-label={`Checklist item ${index + 1} title`}
                 value={item.title}
-                disabled={disabled}
+                disabled={disabled && !readOnly}
+                readOnly={readOnly}
                 onChange={(event) => updateItem(item.localId, { title: event.currentTarget.value })}
                 placeholder="Checklist item title"
                 className="h-9 min-w-0 rounded-md border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
@@ -80,6 +102,7 @@ export function TaskCreateChecklist({ items, onChange, disabled }: TaskCreateChe
         </ul>
       )}
       <button
+        ref={addButtonRef}
         type="button"
         aria-label="Add checklist draft item"
         disabled={disabled}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTaskFieldEdit } from './useTaskFieldEdit';
 import type { TaskFieldName } from './useTaskFieldEdit';
 import { TaskFieldEditor } from './TaskFieldEditor';
@@ -19,14 +19,23 @@ import { TaskCompletionGateControls, useTaskCompletionGate } from './TaskComplet
 import { TaskTagsField } from './TaskTagsField';
 import { useTaskTagsEdit } from './useTaskTagsEdit';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
+import { focusTargetSafely } from '@/lib/focus';
 
 interface TaskDetailViewProps {
   readonly task: TaskDetail;
   readonly userId: number;
   readonly onCompletionIntent?: (taskId: number, completed: boolean) => void;
+  readonly focusTitleOnMount?: boolean;
+  readonly onTitleAvailable?: (taskId: number, target: HTMLElement) => void;
 }
 
-export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailViewProps) {
+export function TaskDetailView({
+  task,
+  userId,
+  onCompletionIntent,
+  focusTitleOnMount = false,
+  onTitleAvailable,
+}: TaskDetailViewProps) {
   const rawDescription = task.description as RichTextDocument | null;
   const unsupportedDescription =
     rawDescription !== null && !isSupportedRichTextDocument(rawDescription);
@@ -39,10 +48,15 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
   const detailRef = useRef<HTMLDivElement>(null);
   const userSavePendingRef = useRef(false);
   const completion = useTaskCompletion(userId, task);
+  const retrySavePendingRef = useRef(false);
+  const completionOriginRef = useRef<HTMLElement | null>(null);
   const [checklistEditing, setChecklistEditing] = useState(false);
-  const gate = useTaskCompletionGate(userId, task, completion.completed, () => {
+  const gate = useTaskCompletionGate(userId, task, completion.completed, (fromConfirmation) => {
+    const shouldFocus = fromConfirmation || document.activeElement === completionOriginRef.current;
     const completed = completion.toggle();
     onCompletionIntent?.(task.id, completed);
+    if (shouldFocus) focusHandoff.request(resolveCompletionTarget);
+    completionOriginRef.current = null;
   });
   const registerDraft = draftGuard?.register;
   const clearDraft = draftGuard?.clear;
@@ -68,6 +82,25 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
     saveRef.current = activeSave;
     cancelRef.current = activeCancel;
   });
+  useEffect(() => {
+    if (!completion.saving) retrySavePendingRef.current = false;
+  }, [completion.saving]);
+  useEffect(() => {
+    retrySavePendingRef.current = false;
+    completionOriginRef.current = null;
+  }, [task.id, userId]);
+  useLayoutEffect(() => {
+    const detail = detailRef.current;
+    const title = detail?.querySelector<HTMLElement>('[data-task-field-read="title"]');
+    if (!detail || !title) return;
+    if (focusTitleOnMount) {
+      onTitleAvailable?.(task.id, title);
+      return;
+    }
+    const dialog = detail?.closest<HTMLElement>('[role="dialog"][data-state="open"]');
+    if (!detail || !dialog || document.activeElement !== dialog) return;
+    focusTargetSafely(title, dialog);
+  }, [focusTitleOnMount, onTitleAvailable, task.id]);
   let fieldId: string | null = null;
   if (edit.activeField) fieldId = `field:${userId}:${task.id}:${edit.activeField}`;
   else if (descriptionEdit.editing) fieldId = `field:${userId}:${task.id}:description`;
@@ -100,6 +133,31 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
 
   function resolveTagsTarget(): HTMLElement | null {
     return detailRef.current?.querySelector<HTMLElement>('[data-task-tags-read]') ?? null;
+  }
+
+  function resolveCompletionTarget(): HTMLElement | null {
+    return detailRef.current?.querySelector<HTMLElement>('[data-task-completion-toggle]') ?? null;
+  }
+
+  function requestCompletion(trigger: HTMLElement) {
+    gate.requestToggle(
+      trigger,
+      () => {
+        completionOriginRef.current = trigger;
+      },
+      completion.completed
+    );
+  }
+
+  function retryChecklistCheck() {
+    gate.retry(undefined, completion.completed);
+  }
+
+  function retryCompletionSave() {
+    if (retrySavePendingRef.current || completion.saving) return;
+    retrySavePendingRef.current = true;
+    focusHandoff.request(resolveCompletionTarget);
+    completion.retry();
   }
 
   async function saveFromControl(
@@ -159,7 +217,8 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
           <TaskCompletionToggle
             taskKey={task.key}
             completed={completion.completed}
-            onToggle={gate.requestToggle}
+            pending={gate.checking}
+            onToggle={requestCompletion}
           />
           <div className="min-w-0 flex-1">
             <TaskFieldEditor field="title" value={task.title} {...editorProps} />
@@ -167,7 +226,7 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
               taskKey={task.key}
               saving={completion.saving}
               error={completion.error}
-              onRetry={completion.retry}
+              onRetry={retryCompletionSave}
             />
           </div>
         </div>
@@ -176,7 +235,8 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
           <TaskCompletionToggle
             taskKey={task.key}
             completed={completion.completed}
-            onToggle={gate.requestToggle}
+            pending={gate.checking}
+            onToggle={requestCompletion}
           />
           <div className="min-w-0 flex-1">
             <TaskFieldEditor field="title" value={task.title} {...editorProps} />
@@ -184,7 +244,7 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
               taskKey={task.key}
               saving={completion.saving}
               error={completion.error}
-              onRetry={completion.retry}
+              onRetry={retryCompletionSave}
             />
           </div>
         </h1>
@@ -225,7 +285,7 @@ export function TaskDetailView({ task, userId, onCompletionIntent }: TaskDetailV
         }
         onEditSessionChange={setChecklistEditing}
       />
-      <TaskCompletionGateControls taskKey={task.key} gate={gate} />
+      <TaskCompletionGateControls taskKey={task.key} gate={gate} onRetry={retryChecklistCheck} />
       <dl className="flex flex-wrap gap-x-6 gap-y-3 border-t border-border pt-5 text-sm">
         <div className="space-y-1">
           <dt className="text-xs text-muted-foreground">Priority</dt>
