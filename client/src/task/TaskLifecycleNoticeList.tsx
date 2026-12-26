@@ -174,7 +174,7 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
               type="button"
               size="sm"
               variant="outline"
-              className="scroll-m-2"
+              className="scroll-m-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
               aria-disabled={notice.retrying}
               data-task-notice-action="undo"
               onClick={(event) =>
@@ -191,7 +191,7 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
               type="button"
               size="sm"
               variant="outline"
-              className="scroll-m-2"
+              className="scroll-m-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
               aria-disabled={notice.retrying}
               data-task-notice-action={
                 notice.kind === 'delete-unconfirmed' ? 'retry-delete' : 'retry-undo'

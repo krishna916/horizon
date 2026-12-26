@@ -147,7 +147,7 @@ export function TaskLifecycleActions({
       aria-label={archived ? 'Restore task' : 'Archive task'}
       aria-disabled={state.pending}
       onClick={requestLifecycleAction}
-      className="shrink-0"
+      className="shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
     >
       {archived ? (
         <RotateCcw aria-hidden="true" className="size-4" />
@@ -166,7 +166,7 @@ export function TaskLifecycleActions({
       aria-label={placement === 'header' ? 'Move to Trash' : undefined}
       aria-disabled={state.pending}
       onClick={requestDelete}
-      className="shrink-0"
+      className="shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
     >
       {placement === 'header' ? (
         <Trash2 aria-hidden="true" className="size-4" />
@@ -195,7 +195,7 @@ export function TaskLifecycleActions({
               size="icon"
               aria-label={`More actions for ${task.key}`}
               aria-disabled={state.pending}
-              className="size-8 shrink-0 scroll-m-2"
+              className="size-8 shrink-0 scroll-m-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
             >
               <MoreHorizontal aria-hidden="true" className="size-4" />
             </Button>
@@ -301,6 +301,7 @@ export function TaskLifecycleActions({
                 type="button"
                 variant="destructive"
                 aria-disabled={state.pending}
+                className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                 onClick={() => void confirmDelete()}
               >
                 {state.pending ? 'Moving…' : 'Move to Trash'}

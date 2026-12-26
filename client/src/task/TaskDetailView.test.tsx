@@ -971,6 +971,42 @@ describe('TaskDetailView', () => {
     expect(document.activeElement).not.toBe(document.body);
   });
 
+  // @covers BUG-144.25
+  it('focuses Complete Anyway on the panel checkbox immediately and does not steal later focus', async () => {
+    vi.spyOn(taskApi, 'get').mockResolvedValue({
+      data: {
+        ...task,
+        checklist: [
+          { id: 11, title: 'Unfinished item', dueDate: null, completedAt: null, position: 0 },
+        ],
+      },
+    } as never);
+    let finishComplete!: (response: AxiosResponse<TaskDetail>) => void;
+    const completeSpy = vi.spyOn(taskApi, 'complete').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishComplete = resolve;
+        })
+    );
+    render(<TaskDetailView task={task} userId={1} />, { wrapper: createWrapper() });
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete TASK-7' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete Anyway' }));
+    await waitFor(() => expect(completeSpy).toHaveBeenCalledOnce());
+    expect(checkbox).toHaveFocus();
+
+    const title = screen.getByRole('button', { name: /^Task title:/ });
+    title.focus();
+    await act(async () =>
+      finishComplete({
+        data: { ...task, completedAt: '2026-10-22T10:00:00Z' },
+      } as AxiosResponse<TaskDetail>)
+    );
+    expect(title).toHaveFocus();
+  });
+
   it('closes the panel completion dialog on Escape and keeps focus on its checkbox', async () => {
     vi.spyOn(taskApi, 'get').mockResolvedValue({
       data: {

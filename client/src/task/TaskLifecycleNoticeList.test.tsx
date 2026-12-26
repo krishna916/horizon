@@ -185,6 +185,7 @@ describe('TaskLifecycleNoticeList', () => {
     expect(undo).toHaveAttribute('aria-disabled', 'true');
     expect(undo).toHaveProperty('disabled', false);
     expect(undo).toHaveFocus();
+    expect(undo).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50');
     fireEvent.click(undo);
     expect(taskApi.restoreArchive).toHaveBeenCalledOnce();
 
@@ -218,6 +219,7 @@ describe('TaskLifecycleNoticeList', () => {
     expect(retrying).toHaveAttribute('aria-disabled', 'true');
     expect(retrying).toHaveProperty('disabled', false);
     expect(retrying).toHaveFocus();
+    expect(retrying).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50');
     fireEvent.click(retrying);
     expect(taskApi.restoreArchive).toHaveBeenCalledTimes(2);
 
@@ -246,6 +248,7 @@ describe('TaskLifecycleNoticeList', () => {
     expect(retrying).toHaveAttribute('aria-disabled', 'true');
     expect(retrying).toHaveProperty('disabled', false);
     expect(retrying).toHaveFocus();
+    expect(retrying).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50');
     fireEvent.click(retrying);
     expect(taskApi.softDelete).toHaveBeenCalledTimes(2);
 

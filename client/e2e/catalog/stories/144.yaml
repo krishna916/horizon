@@ -74,3 +74,9 @@ criteria:
   - id: BUG-144.24
     text: 'An expired session hides the previous Tasks after one failed check.'
     level: e2e
+  - id: BUG-144.25
+    text: 'Complete Anyway focuses the checkbox immediately while completion saves, and does not steal focus after the user moves on.'
+    level: any
+  - id: BUG-144.26
+    text: 'Create form and checklist draft due dates stay focused and unchanged while saving and after a 409.'
+    level: any

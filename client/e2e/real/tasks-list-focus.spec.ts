@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import type { CreatedTask } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { pressAndExpectFocus } from '../support/keyboard';
+import { holdRequest } from '../support/network';
 import { taskOpenerName, waitForTaskDetailOverlay } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
@@ -218,6 +219,224 @@ for (const viewport of [
     }
   );
 }
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 1280, height: 900 },
+] as const) {
+  test(
+    `@BUG-144.25 Complete Anyway focuses the ${viewport.width < 845 ? 'panel' : 'row'} checkbox while saving`,
+    { tag: ['@BUG-144.25'] },
+    async ({ api, page }) => {
+      const task = await api.createTask({
+        title: uniqueTitle(`Complete Anyway focus ${viewport.width}`),
+        checklist: [{ title: uniqueTitle('Unfinished item') }],
+      });
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const row = taskOpenButton(page, task);
+      await expect(row).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading the Task for Complete Anyway at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+
+      const title = taskTitleReadButton(page, task.title);
+      const openTarget = viewport.width < 845 ? title : row;
+      await row.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing the Task row for Complete Anyway at ${viewport.width}x${viewport.height}`,
+      });
+      await press(
+        page,
+        'Enter',
+        openTarget,
+        row,
+        `after opening the Task for Complete Anyway at ${viewport.width}x${viewport.height}`
+      );
+      if (viewport.width < 845) await waitForTaskDetailOverlay(page);
+
+      const checkbox =
+        viewport.width < 845
+          ? page.getByRole('dialog').locator('[data-task-completion-toggle]')
+          : page.locator(`[data-task-row="${task.id}"] [data-task-completion-toggle]`);
+      const cancel = page.getByRole('button', { name: 'Cancel completion', exact: true });
+      const completeAnyway = page.getByRole('button', { name: 'Complete Anyway', exact: true });
+      await checkbox.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing the ${viewport.width < 845 ? 'panel' : 'row'} completion checkbox`,
+      });
+      await press(
+        page,
+        'Space',
+        cancel,
+        checkbox,
+        `after opening the ${viewport.width < 845 ? 'panel' : 'row'} completion dialog`
+      );
+      await press(page, 'Tab', completeAnyway, cancel, 'after moving to Complete Anyway');
+
+      const held = await holdRequest(page, new RegExp(`/api/v1/tasks/${task.id}/complete$`));
+      try {
+        await press(
+          page,
+          'Enter',
+          checkbox,
+          completeAnyway,
+          `after confirming completion at ${viewport.width}x${viewport.height}`
+        );
+        await held.seen;
+        await expect(checkbox).toBeFocused();
+        await expect(checkbox).toHaveAttribute('aria-checked', 'true');
+        await expectUiInvariants(page, {
+          step: `while Complete Anyway is saving at ${viewport.width}x${viewport.height}`,
+        });
+      } finally {
+        held.released();
+      }
+      await expect(checkbox).toHaveAttribute('aria-checked', 'true');
+      await expectUiInvariants(page, {
+        step: `after Complete Anyway finishes at ${viewport.width}x${viewport.height}`,
+      });
+    }
+  );
+}
+
+test(
+  '@BUG-144.26 keeps the create Due date focused and unchanged while the request is held',
+  { tag: ['@BUG-144.26'] },
+  async ({ api, page }) => {
+    void api;
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const addTask = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+    await expect(addTask).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the Create due date scenario',
+      allowBodyFocus: true,
+    });
+    const createTitle = uniqueTitle('Held create due date');
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    await press(page, 'Enter', title, addTask, 'after opening Create for the due date test');
+    await title.fill(createTitle);
+    await expectUiInvariants(page, { step: 'after entering the Task title for the due date test' });
+    const dueDate = page.locator('#task-create-due-date');
+    await dueDate.fill('2026-12-30');
+    await expectUiInvariants(page, { step: 'after entering the Task due date' });
+
+    const held = await holdRequest(page, '**/api/v1/tasks');
+    try {
+      await press(page, 'Enter', dueDate, dueDate, 'after submitting from the Task due date');
+      await held.seen;
+      await expect(dueDate).toHaveAttribute('readonly', '');
+      await expect(dueDate).toHaveJSProperty('disabled', false);
+      const value = await dueDate.inputValue();
+      const dateBox = await dueDate.boundingBox();
+      if (!dateBox) throw new Error('Expected the Task due date input to be visible');
+      await dueDate.click({ position: { x: dateBox.width - 8, y: dateBox.height / 2 } });
+      await expect(dueDate).toBeFocused();
+      await expectUiInvariants(page, { step: 'after trying the held Task date picker' });
+      await press(
+        page,
+        'Alt+ArrowDown',
+        dueDate,
+        dueDate,
+        'after trying to open the held Task date picker'
+      );
+      await press(
+        page,
+        'ArrowUp',
+        dueDate,
+        dueDate,
+        'after trying to change the held Task due date'
+      );
+      await expect(dueDate).toHaveValue(value);
+    } finally {
+      held.released();
+    }
+    const createdTitle = taskTitleReadButton(page, createTitle);
+    await expect(createdTitle).toBeVisible();
+    await expect(createdTitle).toBeFocused();
+    await expectUiInvariants(page, { step: 'after the held Create with a Task due date finishes' });
+  }
+);
+
+test(
+  '@BUG-144.26 keeps the checklist draft due date focused and unchanged while the request is held',
+  { tag: ['@BUG-144.26'] },
+  async ({ api, page }) => {
+    void api;
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const addTask = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+    await expect(addTask).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the checklist draft due date scenario',
+      allowBodyFocus: true,
+    });
+    const createTitle = uniqueTitle('Held checklist draft due date');
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    await press(page, 'Enter', title, addTask, 'after opening Create for the checklist date test');
+    await title.fill(createTitle);
+    await expectUiInvariants(page, { step: 'after entering the Task title for checklist date' });
+
+    const addChecklistItem = page.getByRole('button', {
+      name: 'Add checklist draft item',
+      exact: true,
+    });
+    const itemTitle = page.getByRole('textbox', { name: 'Checklist item 1 title', exact: true });
+    await addChecklistItem.focus();
+    await expectUiInvariants(page, { step: 'after focusing Add checklist draft item' });
+    await press(page, 'Enter', itemTitle, addChecklistItem, 'after adding a checklist draft item');
+    await itemTitle.fill(uniqueTitle('Held checklist draft item'));
+    await expectUiInvariants(page, { step: 'after entering the checklist draft title' });
+
+    const dueDate = page.getByLabel('Checklist item 1 due date');
+    await dueDate.fill('2026-12-31');
+    await expectUiInvariants(page, { step: 'after entering the checklist draft due date' });
+    const held = await holdRequest(page, '**/api/v1/tasks');
+    try {
+      await press(
+        page,
+        'Enter',
+        dueDate,
+        dueDate,
+        'after submitting from the checklist draft date'
+      );
+      await held.seen;
+      await expect(dueDate).toHaveAttribute('readonly', '');
+      await expect(dueDate).toHaveJSProperty('disabled', false);
+      const value = await dueDate.inputValue();
+      const dateBox = await dueDate.boundingBox();
+      if (!dateBox) throw new Error('Expected the checklist draft due date input to be visible');
+      await dueDate.click({ position: { x: dateBox.width - 8, y: dateBox.height / 2 } });
+      await expect(dueDate).toBeFocused();
+      await expectUiInvariants(page, { step: 'after trying the held checklist date picker' });
+      await press(
+        page,
+        'Alt+ArrowDown',
+        dueDate,
+        dueDate,
+        'after trying to open the held checklist date picker'
+      );
+      await press(
+        page,
+        'ArrowUp',
+        dueDate,
+        dueDate,
+        'after trying to change the held checklist draft due date'
+      );
+      await expect(dueDate).toHaveValue(value);
+    } finally {
+      held.released();
+    }
+    const createdTitle = taskTitleReadButton(page, createTitle);
+    await expect(createdTitle).toBeVisible();
+    await expect(createdTitle).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after the held Create with a checklist draft due date finishes',
+    });
+  }
+);
 
 for (const viewport of [
   { width: 390, height: 800 },

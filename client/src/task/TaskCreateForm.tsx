@@ -479,7 +479,8 @@ export function TaskCreateForm({
             type="date"
             aria-invalid={Boolean(fieldError('dueDate'))}
             aria-describedby={fieldError('dueDate') ? 'task-create-due-date-error' : undefined}
-            disabled={fieldsDisabled}
+            disabled={recovery !== null}
+            readOnly={isSubmitting}
             {...dueDateField}
             onChange={(event) => {
               void dueDateField.onChange(event);

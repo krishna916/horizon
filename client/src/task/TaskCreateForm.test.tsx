@@ -251,6 +251,111 @@ describe('TaskCreateForm', () => {
     await act(async () => createRequest.resolve(createdTask));
   });
 
+  // @covers BUG-144.26
+  it('keeps Create and checklist draft dates read-only while Task 1 holds Create', async () => {
+    const createRequest = deferred<TaskDetail>();
+    createTask.mockReturnValueOnce(createRequest.promise);
+    const view = renderForm();
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Create with held dates' } });
+    const dueDate = screen.getByLabelText('Due date (optional)');
+    fireEvent.change(dueDate, { target: { value: '2026-12-29' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add checklist draft item' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Checklist item 1 title' }), {
+      target: { value: 'Draft checklist date' },
+    });
+    const checklistDueDate = screen.getByLabelText('Checklist item 1 due date');
+    fireEvent.change(checklistDueDate, { target: { value: '2026-12-30' } });
+
+    const check = deferred<{ id: number; email: string }>();
+    let checkPromise!: Promise<{ id: number; email: string }>;
+    act(() => {
+      checkPromise = view.queryClient.fetchQuery({
+        queryKey: ['me'],
+        queryFn: () => check.promise,
+        staleTime: 0,
+      });
+    });
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+
+    const creating = await screen.findByRole('button', { name: 'Creating…' });
+    expect(dueDate).toHaveAttribute('readonly');
+    expect(dueDate).not.toBeDisabled();
+    expect(checklistDueDate).toHaveAttribute('readonly');
+    expect(checklistDueDate).not.toBeDisabled();
+    expect(createTask).not.toHaveBeenCalled();
+
+    expect(creating).toHaveAttribute('aria-disabled', 'true');
+
+    await act(async () => {
+      check.resolve({ id: 1, email: '1@example.com' });
+      await checkPromise;
+    });
+    await waitFor(() => expect(createTask).toHaveBeenCalledOnce());
+    await act(async () => createRequest.resolve(createdTask));
+  });
+
+  // @covers BUG-144.26
+  it.each([
+    { field: 'Create due date', checklist: false },
+    { field: 'checklist draft due date', checklist: true },
+  ])('keeps the $field focused after a 409', async ({ checklist }) => {
+    createTask.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 409, data: { detail: 'The create request was rejected.' } },
+    });
+    renderForm();
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Create with rejected date' } });
+    let date = screen.getByLabelText('Due date (optional)');
+    let expectedDate = '2026-12-29';
+    if (checklist) {
+      fireEvent.click(screen.getByRole('button', { name: 'Add checklist draft item' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Checklist item 1 title' }), {
+        target: { value: 'Draft with rejected date' },
+      });
+      date = screen.getByLabelText('Checklist item 1 due date');
+      expectedDate = '2026-12-30';
+    }
+    fireEvent.change(date, { target: { value: expectedDate } });
+    date.focus();
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+
+    fireEvent.submit(form);
+
+    await screen.findByRole('alert');
+    await waitFor(() => expect(date).toHaveFocus());
+    expect(date).toHaveValue(expectedDate);
+    expect(date).not.toBeDisabled();
+    expect(date).not.toHaveAttribute('readonly');
+  });
+
+  // @covers BUG-144.26
+  it('disables date fields during ambiguous creation recovery', async () => {
+    createTask.mockRejectedValueOnce(new Error('response lost'));
+    renderForm();
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Recover a create with dates' } });
+    const dueDate = screen.getByLabelText('Due date (optional)');
+    fireEvent.change(dueDate, { target: { value: '2026-12-29' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add checklist draft item' }));
+    const checklistDueDate = screen.getByLabelText('Checklist item 1 due date');
+    fireEvent.change(checklistDueDate, { target: { value: '2026-12-30' } });
+
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+
+    await screen.findByRole('button', { name: 'Retry creation' });
+    expect(dueDate).toBeDisabled();
+    expect(dueDate).not.toHaveAttribute('readonly');
+    expect(checklistDueDate).toBeDisabled();
+    expect(checklistDueDate).not.toHaveAttribute('readonly');
+  });
+
   it('holds Retry creation until the owner is confirmed', async () => {
     const retryRequest = deferred<TaskDetail>();
     createTask
