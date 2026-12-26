@@ -54,4 +54,39 @@ describe('authenticated route session guard', () => {
     await expect(routeCheck).rejects.toMatchObject({ options: { to: '/login' } });
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
   });
+
+  it.each([401, 403])('does not retry an authorization failure with status %s', async (status) => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
+    });
+    vi.mocked(userApi.getCurrentUser).mockRejectedValue(
+      Object.assign(new Error('Unauthorized'), {
+        isAxiosError: true,
+        response: { status },
+      })
+    );
+
+    await expect(
+      Route.options.beforeLoad?.({ context: { queryClient } } as never)
+    ).rejects.toMatchObject({ options: { to: '/login' } });
+    expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a service failure once', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
+    });
+    const unavailable = Object.assign(new Error('Unavailable'), {
+      isAxiosError: true,
+      response: { status: 503 },
+    });
+    vi.mocked(userApi.getCurrentUser)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable);
+
+    await expect(Route.options.beforeLoad?.({ context: { queryClient } } as never)).rejects.toBe(
+      unavailable
+    );
+    expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
+  });
 });

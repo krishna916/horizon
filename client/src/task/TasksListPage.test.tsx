@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useCallback, useEffect } from 'react';
 import type { AxiosResponse } from 'axios';
 import {
@@ -61,6 +61,14 @@ const detailResponse = (id: number, completedAt: string | null = null): AxiosRes
       checklist: [],
     },
   }) as unknown as AxiosResponse<TaskDetail>;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 let registerProbeDraft: ((pending?: boolean) => void) | undefined;
 let registerProbeChecklist: (() => void) | undefined;
@@ -126,6 +134,7 @@ let probeSaveResolver: ((saved: boolean) => void) | undefined;
 
 function renderTasks(initialEntry: string, probe = false) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(['me'], { id: 1, email: 'user@example.com' });
   const rootRoute = createRootRoute({
     component: () => (
       <TaskCompletionProvider>
@@ -180,7 +189,7 @@ function renderTasks(initialEntry: string, probe = false) {
     return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
   }
   render(<RouterProvider router={router} />, { wrapper: Wrapper });
-  return { router };
+  return { router, queryClient };
 }
 
 async function confirmRowDelete(taskId: number) {
@@ -711,6 +720,98 @@ describe('TasksListPage', () => {
     await act(async () => resolveRetry(detailResponse(41)));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 41 }));
     expect(await screen.findByRole('heading', { name: 'Task 41' })).toBeInTheDocument();
+  });
+
+  it('keeps the pending guard active while closing Create during session confirmation', async () => {
+    vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
+    const createRequest = deferred<AxiosResponse<TaskDetail>>();
+    const createSpy = vi.spyOn(taskApi, 'create').mockReturnValue(createRequest.promise);
+    vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));
+    const { router, queryClient } = renderTasks('/tasks');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a task to Active…' }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ create: true }));
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Pending confirmation task' } });
+    const check = deferred<{ id: number; email: string }>();
+    let checkPromise!: Promise<{ id: number; email: string }>;
+    act(() => {
+      checkPromise = queryClient.fetchQuery({
+        queryKey: ['me'],
+        queryFn: () => check.promise,
+        staleTime: 0,
+      });
+    });
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+    await screen.findByRole('button', { name: 'Creating…' });
+    expect(createSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close create task' }));
+    const guard = await screen.findByRole('alertdialog');
+    expect(guard).toHaveTextContent('Creating task…');
+    expect(within(guard).getByRole('button', { name: 'Stay here' })).toBeInTheDocument();
+    expect(within(guard).queryByRole('button', { name: 'Discard draft' })).not.toBeInTheDocument();
+    expect(router.state.location.search).toEqual({ create: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Stay here' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+
+    await act(async () => {
+      check.resolve({ id: 1, email: '1@example.com' });
+      await checkPromise;
+    });
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    await act(async () => createRequest.resolve(detailResponse(41)));
+    await waitFor(() => expect(router.state.location.search).toEqual({ task: 41 }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('keeps navigation blocked while Create waits for session confirmation', async () => {
+    vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
+    const createRequest = deferred<AxiosResponse<TaskDetail>>();
+    const createSpy = vi.spyOn(taskApi, 'create').mockReturnValue(createRequest.promise);
+    vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));
+    const { router, queryClient } = renderTasks('/notes');
+    await act(async () =>
+      router.navigate({ to: '/tasks', search: { task: undefined, create: undefined } })
+    );
+    await screen.findByRole('button', { name: 'Add a task to Active…' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a task to Active…' }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ create: true }));
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Back-blocked task' } });
+    const check = deferred<{ id: number; email: string }>();
+    let checkPromise!: Promise<{ id: number; email: string }>;
+    act(() => {
+      checkPromise = queryClient.fetchQuery({
+        queryKey: ['me'],
+        queryFn: () => check.promise,
+        staleTime: 0,
+      });
+    });
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+    await screen.findByRole('button', { name: 'Creating…' });
+
+    act(() => {
+      void router.navigate({ to: '/notes' });
+    });
+    const guard = await screen.findByRole('alertdialog');
+    expect(guard).toHaveTextContent('Creating task…');
+    expect(within(guard).getByRole('button', { name: 'Stay here' })).toBeInTheDocument();
+    expect(router.state.location.search).toEqual({ create: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Stay here' }));
+    expect(router.state.location).toMatchObject({ pathname: '/tasks', search: { create: true } });
+
+    await act(async () => {
+      check.resolve({ id: 1, email: '1@example.com' });
+      await checkPromise;
+    });
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    await act(async () => createRequest.resolve(detailResponse(42)));
+    await waitFor(() => expect(router.state.location.search).toEqual({ task: 42 }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
   it('explicit Cancel discards immediately without showing the guard', async () => {

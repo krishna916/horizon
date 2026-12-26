@@ -68,3 +68,9 @@ criteria:
   - id: BUG-144.22
     text: 'Rapid browser Back across the Task page and panel keeps focus on the Task row after the same-path list arrival.'
     level: e2e
+  - id: BUG-144.23
+    text: 'Create waits for the session check, saves once for the same user, and saves nothing and clears the form when the user changed.'
+    level: e2e
+  - id: BUG-144.24
+    text: 'An expired session hides the previous Tasks after one failed check.'
+    level: e2e

@@ -85,6 +85,8 @@ function createWrapper() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  const currentUser = mockUseCurrentUser().data as { id: number; email: string } | undefined;
+  if (currentUser) queryClient.setQueryData(['me'], currentUser);
   function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
@@ -443,6 +445,67 @@ describe('TaskWorkspace', () => {
     expect(within(panel).getByRole('button', { name: 'Retry session' })).toBeInTheDocument();
   });
 
+  it('clears the held Create registration when session verification fails', async () => {
+    listSpy.mockResolvedValue(response([]));
+    const { Wrapper, queryClient } = createWrapper();
+    const createRequest = deferred<AxiosResponse<TaskDetail>>();
+    const createSpy = vi.spyOn(taskApi, 'create').mockReturnValue(createRequest.promise);
+    queryClient.setQueryData(['me'], { id: 1, email: 'user-1@example.com' });
+    let rejectCheck!: (error: Error) => void;
+    const checkPromise = queryClient
+      .fetchQuery({
+        queryKey: ['me'],
+        queryFn: () =>
+          new Promise<{ id: number; email: string }>((_resolve, reject) => {
+            rejectCheck = reject;
+          }),
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    const onDirtyChange = vi.fn();
+    const onSubmittingChange = vi.fn();
+    const view = render(
+      <TaskWorkspace
+        selection={{ kind: 'create' }}
+        onCreationDirtyChange={onDirtyChange}
+        onCreationSubmittingChange={onSubmittingChange}
+      />,
+      { wrapper: Wrapper }
+    );
+    const title = await screen.findByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Held private draft' } });
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+    await screen.findByRole('button', { name: 'Creating…' });
+
+    mockUseCurrentUser.mockReturnValue({
+      data: undefined,
+      isPending: false,
+      isFetching: false,
+      isError: true,
+      refetch: vi.fn(),
+    });
+    view.rerender(
+      <TaskWorkspace
+        selection={{ kind: 'create' }}
+        onCreationDirtyChange={onDirtyChange}
+        onCreationSubmittingChange={onSubmittingChange}
+      />
+    );
+    const panel = screen.getByRole('region', { name: 'Create task' });
+    expect(within(panel).getByRole('button', { name: 'Retry session' })).toBeInTheDocument();
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+    expect(onSubmittingChange).toHaveBeenLastCalledWith(false);
+
+    await act(async () => rejectCheck(new Error('session check failed')));
+    await checkPromise;
+    expect(createSpy).not.toHaveBeenCalled();
+    await act(async () =>
+      createRequest.resolve({ data: detail(51, 'Unexpected create') } as never)
+    );
+  });
+
   it('resets drafts on account change and ignores an old account create response', async () => {
     listSpy.mockResolvedValue(response([]));
     const createSpy = vi.spyOn(taskApi, 'create');
@@ -475,6 +538,7 @@ describe('TaskWorkspace', () => {
     const accountOneRequestKey = createSpy.mock.calls[0]?.[1];
 
     authenticateAs(2);
+    act(() => queryClient.setQueryData(['me'], { id: 2, email: 'user-2@example.com' }));
     view.rerender(
       <TaskWorkspace
         selection={{ kind: 'create' }}
