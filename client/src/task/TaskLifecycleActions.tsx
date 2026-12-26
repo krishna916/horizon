@@ -20,6 +20,53 @@ interface TaskLifecycleActionsProps {
   readonly trailingActions?: ReactNode;
 }
 
+function startingListControl(
+  startingElement: Element | null,
+  rowTrigger: HTMLButtonElement | null
+): HTMLElement | null {
+  if (startingElement instanceof HTMLElement && startingElement.closest('[data-task-row]')) {
+    return startingElement;
+  }
+  return rowTrigger;
+}
+
+function canHandOffFromCurrentAction(
+  activeElement: Element | null,
+  lifecycleAction: HTMLElement | null,
+  body: HTMLElement,
+  startingElement: Element | null
+): boolean {
+  return (
+    activeElement === lifecycleAction || activeElement === body || activeElement === startingElement
+  );
+}
+
+function remainsInDeleteFlow(
+  activeElement: Element | null,
+  body: HTMLElement,
+  deleteOpener: HTMLElement | null,
+  deleteDialog: HTMLElement | null
+): boolean {
+  return (
+    activeElement === body ||
+    activeElement === deleteOpener ||
+    (activeElement instanceof HTMLElement && deleteDialog?.contains(activeElement) === true)
+  );
+}
+
+function runWithDraftGuard(
+  draftGuard: ReturnType<typeof useTaskDraftGuard>,
+  action: () => void | Promise<void>,
+  context: { ownerId: number; taskId: number },
+  options?: { afterDialogClose?: boolean }
+): void {
+  if (draftGuard) {
+    draftGuard.requestAction(action, context, options);
+  } else {
+    void action();
+  }
+}
+
 export function TaskLifecycleActions({
   task,
   userId,
@@ -60,15 +107,6 @@ export function TaskLifecycleActions({
     onDeleted?.();
   }
 
-  function canHandOffFromCurrentAction(startingElement: Element | null): boolean {
-    const activeElement = document.activeElement;
-    return (
-      activeElement === lifecycleActionRef.current ||
-      activeElement === document.body ||
-      activeElement === startingElement
-    );
-  }
-
   async function runLifecycleAction(
     run: () => Promise<boolean> = () => lifecycle.run(userId, task, operation)
   ): Promise<void> {
@@ -76,15 +114,21 @@ export function TaskLifecycleActions({
 
     actionPendingRef.current = true;
     const startingElement = document.activeElement;
-    const startingListControl =
-      startingElement instanceof HTMLElement && startingElement.closest('[data-task-row]')
-        ? startingElement
-        : rowTriggerRef.current;
+    const startingControl = startingListControl(startingElement, rowTriggerRef.current);
     const departure =
-      placement === 'row' ? listFocus?.captureDeparture(task.id, startingListControl) : undefined;
+      placement === 'row' ? listFocus?.captureDeparture(task.id, startingControl) : undefined;
     try {
       const succeeded = await run();
-      if (succeeded && departure && canHandOffFromCurrentAction(startingElement)) {
+      if (
+        succeeded &&
+        departure &&
+        canHandOffFromCurrentAction(
+          document.activeElement,
+          lifecycleActionRef.current,
+          document.body,
+          startingElement
+        )
+      ) {
         departure();
       } else if (!succeeded && placement === 'row' && document.activeElement === document.body) {
         requestFocus(() => rowTriggerRef.current);
@@ -115,7 +159,12 @@ export function TaskLifecycleActions({
         return;
       }
 
-      const shouldHandOff = canHandOffFromCurrentAction(startingElement);
+      const shouldHandOff = canHandOffFromCurrentAction(
+        document.activeElement,
+        lifecycleActionRef.current,
+        document.body,
+        startingElement
+      );
       notifyTaskDeleted({ preserveFocus: !shouldHandOff });
       if (shouldHandOff) {
         if (listFocus) {
@@ -138,20 +187,13 @@ export function TaskLifecycleActions({
 
   function requestLifecycleAction() {
     if (actionPendingRef.current || state.pending) return;
-    if (draftGuard) {
-      draftGuard.requestAction(runLifecycleAction, actionContext);
-    } else {
-      void runLifecycleAction();
-    }
+    runWithDraftGuard(draftGuard, runLifecycleAction, actionContext);
   }
 
   function retryLifecycleAction() {
     if (actionPendingRef.current || state.pending) return;
     if (state.retryOperation === 'delete') {
-      const retryDelete = () => retryDeleteAction();
-      if (draftGuard) {
-        draftGuard.requestAction(retryDelete, actionContext, { afterDialogClose: true });
-      } else void retryDelete();
+      runWithDraftGuard(draftGuard, retryDeleteAction, actionContext, { afterDialogClose: true });
     } else {
       requestFocus(() => lifecycleActionRef.current);
       void runLifecycleAction(state.retry);
@@ -168,12 +210,13 @@ export function TaskLifecycleActions({
 
   function completeDeleteFocus() {
     if (!listFocus) return;
-    const activeElement = document.activeElement;
-    const remainsInDeleteFlow =
-      activeElement === document.body ||
-      activeElement === deleteOpenerRef.current ||
-      (activeElement instanceof HTMLElement && deleteDialogRef.current?.contains(activeElement));
-    if (remainsInDeleteFlow) {
+    const focusRemainsInDeleteFlow = remainsInDeleteFlow(
+      document.activeElement,
+      document.body,
+      deleteOpenerRef.current,
+      deleteDialogRef.current
+    );
+    if (focusRemainsInDeleteFlow) {
       listFocus.markRemovalDialogClosed(task.id);
       listFocus.requestRemovalDeparture(task.id);
     } else {
@@ -183,8 +226,7 @@ export function TaskLifecycleActions({
 
   function requestDelete() {
     if (actionPendingRef.current || state.pending) return;
-    if (draftGuard) draftGuard.requestAction(openDeleteDialog, actionContext);
-    else openDeleteDialog();
+    runWithDraftGuard(draftGuard, openDeleteDialog, actionContext);
   }
 
   async function confirmDelete() {

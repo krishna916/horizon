@@ -59,6 +59,66 @@ interface LayoutTransitionSnapshot {
   readonly previousDetailSlot: HTMLElement | null;
 }
 
+interface MutableRefValue<T> {
+  current: T;
+}
+
+interface WorkspaceWidthContext {
+  readonly onOverlayWidthChange?: (isOverlay: boolean) => void;
+  readonly previousMeasuredWidthRef: MutableRefValue<number | null>;
+  readonly taskDraftGuardTokenRef: MutableRefValue<object | null>;
+  readonly setTaskGuardTransitionToken: (token: object | null) => void;
+  readonly isOpenRef: MutableRefValue<boolean>;
+  readonly detailHostRef: MutableRefValue<HTMLDivElement | null>;
+  readonly workspaceRef: MutableRefValue<HTMLDivElement | null>;
+  readonly lastDetailFocusRef: MutableRefValue<HTMLElement | null>;
+  readonly transitionIdRef: MutableRefValue<number>;
+  readonly layoutTransitionRef: MutableRefValue<LayoutTransitionSnapshot | null>;
+  readonly setLayoutTransition: (snapshot: LayoutTransitionSnapshot) => void;
+  readonly setWorkspaceWidth: (width: number) => void;
+}
+
+function isOverlayWidth(width: number): boolean {
+  return width > 0 && width < OVERLAY_BELOW_PX;
+}
+
+function handleWorkspaceWidthEntry(
+  width: number | undefined,
+  context: WorkspaceWidthContext
+): void {
+  if (width === undefined) return;
+
+  context.onOverlayWidthChange?.(isOverlayWidth(width));
+
+  const previousWidth = context.previousMeasuredWidthRef.current;
+  context.previousMeasuredWidthRef.current = width;
+  const crossedOverlayBoundary =
+    previousWidth !== null && isOverlayWidth(previousWidth) !== isOverlayWidth(width);
+  if (crossedOverlayBoundary) {
+    const guardToken = isOverlayWidth(width) ? context.taskDraftGuardTokenRef.current : null;
+    context.setTaskGuardTransitionToken(guardToken);
+  }
+
+  const detailHost = context.detailHostRef.current;
+  const workspace = context.workspaceRef.current;
+  if (crossedOverlayBoundary && context.isOpenRef.current && detailHost && workspace) {
+    const activeElement = document.activeElement;
+    const activeGuard =
+      activeElement instanceof HTMLElement &&
+      activeElement.closest('[role="alertdialog"][data-state="open"]') !== null;
+    const snapshot = captureLayoutTransition(
+      ++context.transitionIdRef.current,
+      detailHost,
+      workspace,
+      activeGuard ? context.lastDetailFocusRef.current : undefined
+    );
+    context.layoutTransitionRef.current = snapshot;
+    context.setLayoutTransition(snapshot);
+  }
+
+  context.setWorkspaceWidth(width);
+}
+
 function isScrollContainer(element: HTMLElement): boolean {
   const style = window.getComputedStyle(element);
   return (
@@ -320,37 +380,20 @@ export function TaskSplitView({
       }
 
       const workspaceWidthEntry = entries.find((entry) => entry.target === workspace);
-      const width = workspaceWidthEntry?.contentRect.width;
-      if (width !== undefined) {
-        onOverlayWidthChange?.(width > 0 && width < OVERLAY_BELOW_PX);
-
-        const previousWidth = previousMeasuredWidthRef.current;
-        previousMeasuredWidthRef.current = width;
-        const crossedOverlayBoundary =
-          previousWidth !== null &&
-          (previousWidth > 0 && previousWidth < OVERLAY_BELOW_PX) !==
-            (width > 0 && width < OVERLAY_BELOW_PX);
-        if (crossedOverlayBoundary) {
-          const guardToken =
-            width > 0 && width < OVERLAY_BELOW_PX ? taskDraftGuardTokenRef.current : null;
-          setTaskGuardTransitionToken(guardToken);
-        }
-        const detailHost = detailHostRef.current;
-        if (crossedOverlayBoundary && isOpenRef.current && detailHost && workspaceRef.current) {
-          const activeGuard =
-            document.activeElement instanceof HTMLElement &&
-            document.activeElement.closest('[role="alertdialog"][data-state="open"]') !== null;
-          const snapshot = captureLayoutTransition(
-            ++transitionIdRef.current,
-            detailHost,
-            workspaceRef.current,
-            activeGuard ? lastDetailFocusRef.current : undefined
-          );
-          layoutTransitionRef.current = snapshot;
-          setLayoutTransition(snapshot);
-        }
-        setWorkspaceWidth(width);
-      }
+      handleWorkspaceWidthEntry(workspaceWidthEntry?.contentRect.width, {
+        onOverlayWidthChange,
+        previousMeasuredWidthRef,
+        taskDraftGuardTokenRef,
+        setTaskGuardTransitionToken,
+        isOpenRef,
+        detailHostRef,
+        workspaceRef,
+        lastDetailFocusRef,
+        transitionIdRef,
+        layoutTransitionRef,
+        setLayoutTransition,
+        setWorkspaceWidth,
+      });
 
       refreshFocusedListControl(activeElement);
     });
@@ -375,7 +418,7 @@ export function TaskSplitView({
     ? clamp((innerWidth * listRatio) / 100, LIST_MIN_PX, innerWidth - DETAIL_MIN_PX)
     : 0;
   const actualListRatio = innerWidth ? toPercent(listPixels, innerWidth) : listRatio;
-  const atOverlayWidth = workspaceWidth > 0 && workspaceWidth < OVERLAY_BELOW_PX;
+  const atOverlayWidth = isOverlayWidth(workspaceWidth);
   useLayoutEffect(() => {
     const wasOpen = previousIsOpenRef.current;
     previousIsOpenRef.current = isOpen;
