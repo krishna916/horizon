@@ -208,6 +208,43 @@ export function TaskDetailSurface({
     );
   }
 
+  const panelTrailingActions = (
+    <>
+      {onOpenFullPage && (
+        <button
+          type="button"
+          aria-label="Open full page"
+          onClick={onOpenFullPage}
+          className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ExternalLink aria-hidden="true" className="size-4" />
+        </button>
+      )}
+      {onClose && (
+        <button
+          type="button"
+          aria-label="Close task details"
+          onClick={onClose}
+          className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <X aria-hidden="true" className="size-4" />
+        </button>
+      )}
+    </>
+  );
+  const panelActions =
+    taskForActions && userId !== undefined ? (
+      <TaskLifecycleActions
+        task={taskForActions}
+        userId={userId}
+        placement="header"
+        onDeleted={onDeleted ?? onClose}
+        trailingActions={panelTrailingActions}
+      />
+    ) : (
+      <div className="flex shrink-0 items-center gap-1">{panelTrailingActions}</div>
+    );
+
   return (
     <TaskPanelShell
       onFocusCapture={(event) => {
@@ -220,40 +257,11 @@ export function TaskDetailSurface({
         }
       }}
     >
-      <header className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
+      <header className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border px-4 has-[role=alert]:py-2">
         <p className="min-w-0 truncate text-sm font-medium text-muted-foreground">
           {taskKey ?? 'Task details'}
         </p>
-        <div className="flex shrink-0 items-center gap-1">
-          {taskForActions && userId !== undefined && (
-            <TaskLifecycleActions
-              task={taskForActions}
-              userId={userId}
-              placement="header"
-              onDeleted={onDeleted ?? onClose}
-            />
-          )}
-          {onOpenFullPage && (
-            <button
-              type="button"
-              aria-label="Open full page"
-              onClick={onOpenFullPage}
-              className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <ExternalLink aria-hidden="true" className="size-4" />
-            </button>
-          )}
-          {onClose && (
-            <button
-              type="button"
-              aria-label="Close task details"
-              onClick={onClose}
-              className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <X aria-hidden="true" className="size-4" />
-            </button>
-          )}
-        </div>
+        {panelActions}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto scroll-py-3">{content}</div>
     </TaskPanelShell>

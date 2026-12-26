@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AxiosResponse } from 'axios';
+import { useLayoutEffect } from 'react';
+import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { taskApi } from './api';
 import { TaskLifecycleNoticeList } from './TaskLifecycleNoticeList';
 import { TaskLifecycleProvider, useTaskLifecycle } from './TaskLifecycleProvider';
-import { TaskNoticeFocusProvider } from './TaskNoticeFocusContext';
+import { TaskNoticeFocusProvider, useTaskNoticeFocus } from './TaskNoticeFocusContext';
 import type { TaskDetail, TaskSummary } from './types';
 
 vi.mock('./api', async (importOriginal) => {
@@ -48,7 +50,7 @@ const taskDetail = (id: number, fields: Partial<TaskDetail> = {}): TaskDetail =>
 
 const response = <T,>(data: T) => ({ data }) as AxiosResponse<T>;
 
-function renderNotices() {
+function renderNotices(extra?: ReactNode) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function Controls() {
     const lifecycle = useTaskLifecycle();
@@ -64,6 +66,7 @@ function renderNotices() {
   return render(
     <QueryClientProvider client={queryClient}>
       <TaskNoticeFocusProvider>
+        {extra}
         <TaskLifecycleProvider userId={1}>
           <Controls />
           <TaskLifecycleNoticeList />
@@ -274,6 +277,246 @@ describe('TaskLifecycleNoticeList', () => {
     await waitFor(() => expect(undo).toHaveFocus());
   });
 
+  // @covers BUG-144.31
+  it('keeps the failed Undo Retry focused and the error notice inside its scroll region', async () => {
+    vi.mocked(taskApi.archive).mockResolvedValue(
+      response(taskDetail(1, { archivedAt: '2026-10-24T09:00:00Z' }))
+    );
+    vi.mocked(taskApi.restoreArchive).mockRejectedValue(new Error('offline'));
+    renderNotices();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive first' }));
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-1 archive' });
+    const region = screen.getByRole('region', { name: 'Task updates' });
+    const notice = undo.closest<HTMLElement>('[data-task-notice-id]');
+    if (!notice) throw new Error('The notice containing Undo is missing.');
+    Object.defineProperty(region, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(region, 'clientTop', { configurable: true, value: 0 });
+    Object.defineProperty(region, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => new DOMRect(0, 0, 240, 100),
+    });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === notice) return new DOMRect(0, 40 - region.scrollTop, 240, 90);
+        if (this.matches('[role="alert"]')) {
+          return new DOMRect(0, 55 - region.scrollTop, 240, 16);
+        }
+        if (
+          this.closest('[data-task-notice-id]') === notice &&
+          this.hasAttribute('data-task-notice-action')
+        ) {
+          return new DOMRect(0, 75 - region.scrollTop, 120, 24);
+        }
+        return originalRect.call(this);
+      });
+    try {
+      undo.focus();
+      fireEvent.click(undo);
+
+      const retry = await screen.findByRole('button', { name: 'Retry undo for TASK-1' });
+      await waitFor(() => expect(undo).toHaveFocus());
+      expectNoticeAndActionInsideRegion(region, notice, undo);
+      const error = screen.getByRole('alert');
+      expect(error).toHaveTextContent("Couldn't restore this task. Try again.");
+      expectElementInsideRegion(region, error);
+
+      region.scrollTop = 0;
+      retry.focus();
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+      await waitFor(() => expect(taskApi.restoreArchive).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(retry).toHaveFocus());
+      expectNoticeAndActionInsideRegion(region, notice, retry);
+      expectElementInsideRegion(region, screen.getByRole('alert'));
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  // @covers BUG-144.31
+  it('keeps failed delete Retry focused and scrolls its fitting error notice into view', async () => {
+    const retryRequest = deferred<AxiosResponse<void>>();
+    vi.mocked(taskApi.softDelete)
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+    renderNotices();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete second' }));
+    const retry = await screen.findByRole('button', { name: 'Retry delete for TASK-2' });
+    const region = screen.getByRole('region', { name: 'Task updates' });
+    const notice = retry.closest<HTMLElement>('[data-task-notice-id]');
+    if (!notice) throw new Error('The notice containing Retry is missing.');
+    Object.defineProperty(region, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(region, 'clientTop', { configurable: true, value: 0 });
+    Object.defineProperty(region, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => new DOMRect(0, 0, 240, 100),
+    });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === notice) return new DOMRect(0, 40 - region.scrollTop, 240, 90);
+        if (this.matches('[role="alert"]')) return new DOMRect(0, 55 - region.scrollTop, 240, 16);
+        if (
+          this.closest('[data-task-notice-id]') === notice &&
+          this.hasAttribute('data-task-notice-action')
+        ) {
+          return new DOMRect(0, 75 - region.scrollTop, 120, 24);
+        }
+        return originalRect.call(this);
+      });
+    try {
+      retry.focus();
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+      await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+
+      await act(async () => retryRequest.reject(new Error('still offline')));
+
+      await waitFor(() => expect(retry).toHaveFocus());
+      expectNoticeAndActionInsideRegion(region, notice, retry);
+      const error = screen.getByRole('alert');
+      expect(error).toHaveTextContent('Retry failed. Deletion is still unconfirmed.');
+      expectElementInsideRegion(region, error);
+      expect(taskApi.softDelete).toHaveBeenCalledTimes(2);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  // @covers BUG-144.31
+  it('does not scroll after delete Retry fails when focus moved elsewhere', async () => {
+    const retryRequest = deferred<AxiosResponse<void>>();
+    vi.mocked(taskApi.softDelete)
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+    renderNotices();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete second' }));
+    const retry = await screen.findByRole('button', { name: 'Retry delete for TASK-2' });
+    const region = screen.getByRole('region', { name: 'Task updates' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+    const elsewhere = screen.getByRole('button', { name: 'Archive third' });
+    elsewhere.focus();
+
+    await act(async () => retryRequest.reject(new Error('still offline')));
+
+    expect(elsewhere).toHaveFocus();
+    expect(region.scrollTop).toBe(0);
+  });
+
+  // @covers BUG-144.31
+  it('does not scroll the notice region when Undo fails after focus moved elsewhere', async () => {
+    const undoRequest = deferred<AxiosResponse<TaskDetail>>();
+    vi.mocked(taskApi.archive).mockResolvedValue(
+      response(taskDetail(1, { archivedAt: '2026-10-24T09:00:00Z' }))
+    );
+    vi.mocked(taskApi.restoreArchive).mockReturnValue(undoRequest.promise);
+    renderNotices();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive first' }));
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-1 archive' });
+    const region = screen.getByRole('region', { name: 'Task updates' });
+    undo.focus();
+    fireEvent.click(undo);
+    await waitFor(() => expect(taskApi.restoreArchive).toHaveBeenCalledOnce());
+    const elsewhere = screen.getByRole('button', { name: 'Archive third' });
+    elsewhere.focus();
+
+    await act(async () => undoRequest.reject(new Error('still offline')));
+
+    expect(elsewhere).toHaveFocus();
+    expect(region.scrollTop).toBe(0);
+  });
+
+  // @covers BUG-144.32
+  it('closes the registered full-page Task after notice Retry succeeds and focuses its new Undo', async () => {
+    const retryRequest = deferred<AxiosResponse<void>>();
+    const onDeleted = vi.fn();
+    let resolveFullPageFocus: (() => HTMLElement | null) | undefined;
+    vi.mocked(taskApi.softDelete)
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+
+    function FullPageRouteRegistration() {
+      const focus = useTaskNoticeFocus();
+      useLayoutEffect(
+        () =>
+          focus?.registerTaskDeletedHandler(2, (options) => {
+            onDeleted(options);
+            resolveFullPageFocus = options.resolveFocusTarget;
+            return true;
+          }),
+        [focus]
+      );
+      return (
+        <button type="button" data-task-field-read="title">
+          Full-page task title
+        </button>
+      );
+    }
+
+    renderNotices(<FullPageRouteRegistration />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete second' }));
+    const retry = await screen.findByRole('button', { name: 'Retry delete for TASK-2' });
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+
+    await act(async () => retryRequest.resolve(response(undefined)));
+
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-2 delete' });
+    expect(onDeleted).toHaveBeenCalledTimes(1);
+    expect(onDeleted).toHaveBeenCalledWith(
+      expect.objectContaining({ preserveFocus: true, resolveFocusTarget: expect.any(Function) })
+    );
+    expect(undo).toHaveFocus();
+    expect(resolveFullPageFocus?.()).toBe(undo);
+    expect(taskApi.softDelete).toHaveBeenCalledTimes(2);
+  });
+
+  // @covers BUG-144.32
+  it('keeps a different registered Task open after notice Retry deletes another Task', async () => {
+    const retryRequest = deferred<AxiosResponse<void>>();
+    const onOtherTaskDeleted = vi.fn();
+    vi.mocked(taskApi.softDelete)
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+
+    function OtherTaskRouteRegistration() {
+      const focus = useTaskNoticeFocus();
+      useLayoutEffect(
+        () =>
+          focus?.registerTaskDeletedHandler(1, () => {
+            onOtherTaskDeleted();
+            return true;
+          }),
+        [focus]
+      );
+      return <button type="button">Other Task remains open</button>;
+    }
+
+    renderNotices(<OtherTaskRouteRegistration />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete second' }));
+    const retry = await screen.findByRole('button', { name: 'Retry delete for TASK-2' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+
+    await act(async () => retryRequest.resolve(response(undefined)));
+
+    expect(await screen.findByRole('button', { name: 'Undo TASK-2 delete' })).toBeInTheDocument();
+    expect(onOtherTaskDeleted).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Other Task remains open' })).toBeInTheDocument();
+  });
+
   it('does not steal focus after a slow Undo when the user moves elsewhere', async () => {
     const undoRequest = deferred<AxiosResponse<TaskDetail>>();
     vi.mocked(taskApi.archive).mockResolvedValue(
@@ -402,3 +645,24 @@ describe('TaskLifecycleNoticeList', () => {
     expect(screen.getByRole('button', { name: 'Task title: Notice focus target' })).toHaveFocus();
   });
 });
+
+function expectNoticeAndActionInsideRegion(
+  region: HTMLElement,
+  notice: HTMLElement,
+  action: HTMLElement
+): void {
+  const regionRect = region.getBoundingClientRect();
+  const noticeRect = notice.getBoundingClientRect();
+  const actionRect = action.getBoundingClientRect();
+  expect(noticeRect.top).toBeGreaterThanOrEqual(regionRect.top + 2);
+  expect(noticeRect.bottom).toBeLessThanOrEqual(regionRect.bottom - 2);
+  expect(actionRect.top).toBeGreaterThanOrEqual(regionRect.top + 2);
+  expect(actionRect.bottom).toBeLessThanOrEqual(regionRect.bottom - 2);
+}
+
+function expectElementInsideRegion(region: HTMLElement, element: HTMLElement): void {
+  const regionRect = region.getBoundingClientRect();
+  const elementRect = element.getBoundingClientRect();
+  expect(elementRect.top).toBeGreaterThanOrEqual(regionRect.top + 2);
+  expect(elementRect.bottom).toBeLessThanOrEqual(regionRect.bottom - 2);
+}

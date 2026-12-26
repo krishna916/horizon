@@ -34,7 +34,8 @@ interface DraftGuardApi {
   clear: (id: string) => void;
   requestAction: (
     action: () => void | Promise<void>,
-    context?: { ownerId: number; taskId: number }
+    context?: { ownerId: number; taskId: number },
+    options?: { afterDialogClose?: boolean }
   ) => void;
   bypass: (action: () => void | Promise<unknown>) => Promise<void>;
   handleEscape: (event: Event) => void;
@@ -57,6 +58,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     action: () => void | Promise<void>;
     registrationId: string;
     generation: number;
+    afterDialogClose: boolean;
   };
   const registrationRef = useRef<TaskDraftRegistration | null>(null);
   const ownerRevision = useOptionalAuthSession()?.ownerRevision;
@@ -65,6 +67,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
   const registrationGenerationRef = useRef(0);
   const handledEscapeEventsRef = useRef(new WeakSet<Event>());
   const queuedActionRef = useRef<QueuedAction | null>(null);
+  const actionAfterDialogCloseRef = useRef<(() => void | Promise<void>) | null>(null);
   const saveInProgressRef = useRef(false);
   const skipBlocker = useRef(false);
   const [registrationState, setRegistrationState] = useState<TaskDraftRegistration | null>(null);
@@ -95,6 +98,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
       registrationRef.current = null;
       registrationGenerationRef.current += 1;
       queuedActionRef.current = null;
+      actionAfterDialogCloseRef.current = null;
       setQueuedAction(null);
       setRegistrationState(null);
       setSaveFailed(false);
@@ -113,6 +117,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     registrationRef.current = null;
     registrationGenerationRef.current += 1;
     queuedActionRef.current = null;
+    actionAfterDialogCloseRef.current = null;
     setQueuedAction(null);
     setRegistrationState(null);
     setSaveFailed(false);
@@ -164,7 +169,11 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
   }, []);
 
   const requestAction = useCallback(
-    (action: () => void | Promise<void>, context?: { ownerId: number; taskId: number }) => {
+    (
+      action: () => void | Promise<void>,
+      context?: { ownerId: number; taskId: number },
+      options?: { afterDialogClose?: boolean }
+    ) => {
       const active = registrationRef.current;
       const registrationMatchesContext =
         !context ||
@@ -179,6 +188,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
         action,
         registrationId: active.id,
         generation: registrationGenerationRef.current,
+        afterDialogClose: options?.afterDialogClose ?? false,
       };
       queuedActionRef.current = queued;
       setQueuedAction(queued);
@@ -199,7 +209,8 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
           registrationRef.current === null &&
           registrationGenerationRef.current === queued.generation + 1))
     ) {
-      void queued.action();
+      if (queued.afterDialogClose) actionAfterDialogCloseRef.current = queued.action;
+      else void queued.action();
     }
   }, []);
 
@@ -217,6 +228,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     cancelPendingLogoutNavigations();
     setSaveFailed(false);
     queuedActionRef.current = null;
+    actionAfterDialogCloseRef.current = null;
     setQueuedAction(null);
     if (blocker.status === 'blocked') blocker.reset();
   }, [blocker]);
@@ -272,7 +284,10 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     registrationRef.current = null;
     setRegistrationState(null);
     if (blocker.status === 'blocked') blocker.proceed();
-    if (queuedAction && queuedActionIsCurrent) void queuedAction.action();
+    if (queuedAction && queuedActionIsCurrent) {
+      if (queuedAction.afterDialogClose) actionAfterDialogCloseRef.current = queuedAction.action;
+      else void queuedAction.action();
+    }
   }
 
   async function saveAndProceed() {
@@ -332,10 +347,16 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
             }}
             onCloseAutoFocus={(event) => {
               const dialogContent = event.currentTarget as HTMLElement;
+              const pendingAction = actionAfterDialogCloseRef.current;
+              actionAfterDialogCloseRef.current = null;
+              const runPendingAction = () => {
+                if (pendingAction) queueMicrotask(() => void pendingAction());
+              };
               const activeModal = findOpenModal(dialogContent);
               if (activeModal) {
                 event.preventDefault();
                 if (!activeModal.contains(document.activeElement)) focusFirstInScope(activeModal);
+                runPendingAction();
                 return;
               }
 
@@ -346,6 +367,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
                 !dialogContent.contains(activeElement) &&
                 isValidFocusTarget(activeElement)
               ) {
+                runPendingAction();
                 return;
               }
 
@@ -356,6 +378,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
                 event.preventDefault();
                 focusTargetSafely(fallback);
               }
+              runPendingAction();
             }}
             onEscapeKeyDown={(event) => {
               keepEditingFromEscape(event);

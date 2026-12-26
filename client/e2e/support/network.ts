@@ -18,11 +18,13 @@ async function continueUnlessGone(route: Route): Promise<void> {
  * Holds matching requests until released, then lets each reach the real server. Holding all later
  * matches matters when the app cancels and re-issues a request.
  * `passThroughCount` lets the first matching requests reach the server before later ones are held.
+ * `method` limits holding to one HTTP method; other methods are left to earlier routes.
  */
 export async function holdRequest(
   page: Page,
   urlPattern: string | RegExp,
-  passThroughCount = 0
+  passThroughCount = 0,
+  method?: string
 ): Promise<{ released: () => void; seen: Promise<void> }> {
   let resolveRelease!: () => void;
   let resolveSeen!: () => void;
@@ -35,6 +37,10 @@ export async function holdRequest(
   let passedThroughCount = 0;
 
   const handler = async (route: Route) => {
+    if (method !== undefined && route.request().method() !== method) {
+      await route.fallback();
+      return;
+    }
     if (passedThroughCount < passThroughCount) {
       passedThroughCount += 1;
       await continueUnlessGone(route);
@@ -63,4 +69,54 @@ export async function settleRequests(page: Page): Promise<void> {
   await page.evaluate(async () => {
     await fetch('/', { cache: 'no-store' });
   });
+}
+
+/**
+ * Answers the first `times` matching requests of `method` with an HTTP 500, then lets the rest
+ * reach the real server. With `hold`, each failure waits for `released()` before it is sent, so a
+ * test can act while the request is outstanding.
+ */
+export async function failRequests(
+  page: Page,
+  urlPattern: string | RegExp,
+  method: string,
+  options: { readonly times?: number; readonly hold?: boolean } = {}
+): Promise<{ released: () => void; failures: () => number; seen: Promise<void> }> {
+  const times = options.times ?? 1;
+  let failed = 0;
+  let resolveRelease!: () => void;
+  let resolveSeen!: () => void;
+  const releaseGate = options.hold
+    ? new Promise<void>((resolve) => {
+        resolveRelease = resolve;
+      })
+    : Promise.resolve();
+  if (!options.hold) resolveRelease = () => undefined;
+  const seen = new Promise<void>((resolve) => {
+    resolveSeen = resolve;
+  });
+
+  await page.route(urlPattern, async (route) => {
+    if (route.request().method() !== method) {
+      await route.fallback();
+      return;
+    }
+    if (failed >= times) {
+      await continueUnlessGone(route);
+      return;
+    }
+    failed += 1;
+    resolveSeen();
+    await releaseGate;
+    try {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ message: 'Injected failure' }),
+      });
+    } catch (error) {
+      if (!isGoneRoute(error)) throw error;
+    }
+  });
+  return { released: resolveRelease, failures: () => failed, seen };
 }

@@ -102,7 +102,7 @@ export function TaskRow({
   return (
     <li
       data-task-row={task.id}
-      className="flex items-start gap-3 border-b border-border px-4 py-4 last:border-b-0 sm:px-6"
+      className="flex flex-wrap items-start gap-3 border-b border-border px-4 py-4 last:border-b-0 sm:px-6"
     >
       <TaskCompletionToggle
         taskKey={task.key}

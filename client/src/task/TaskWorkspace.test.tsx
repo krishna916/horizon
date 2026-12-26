@@ -2813,4 +2813,260 @@ describe('TaskWorkspace', () => {
     expect(await screen.findByRole('button', { name: 'Close task details' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Task 1' })).toBeInTheDocument();
   });
+
+  // @covers BUG-144.32
+  it.each([
+    ['row', 0],
+    ['header', 1],
+  ] as const)(
+    'closes the selected Task after a successful delete %s Retry',
+    async (placement, index) => {
+      listSpy.mockResolvedValue(
+        response([task(1, 'Retry delete target'), task(2, 'Retry delete neighbour')]) as never
+      );
+      const deleteSpy = vi
+        .spyOn(taskApi, 'softDelete')
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockResolvedValueOnce({ data: undefined } as never);
+      const { Wrapper } = createWrapper();
+      let closeCalls = 0;
+
+      function Harness() {
+        const lifecycle = useTaskLifecycle();
+        const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+        return (
+          <TaskNoticeFocusProvider>
+            <button
+              type="button"
+              onClick={() => void lifecycle.run(1, task(1, 'Retry delete target'), 'delete')}
+            >
+              Start failed delete
+            </button>
+            <TaskWorkspace
+              selection={selection}
+              onClosePanel={() => {
+                closeCalls += 1;
+                setSelection({ kind: 'none' });
+              }}
+            />
+            <TaskLifecycleNoticeList />
+          </TaskNoticeFocusProvider>
+        );
+      }
+
+      render(<Harness />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Task 1' });
+      fireEvent.click(screen.getByRole('button', { name: 'Start failed delete' }));
+      await screen.findByRole('button', { name: 'Retry delete for TASK-1' });
+      const retries = await screen.findAllByRole('button', { name: /^Retry$/ });
+      const retry = retries[index];
+      if (!retry) throw new Error(`The ${placement} Retry button is missing.`);
+      retry.focus();
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+
+      await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+      const neighbour = screen.getByRole('button', {
+        name: /^Open Retry delete neighbour TASK-2\b/,
+      });
+      await waitFor(() => expect(neighbour).toHaveFocus());
+      expect(closeCalls).toBe(1);
+      expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument();
+    }
+  );
+
+  // @covers BUG-144.32
+  it('keeps another selected Task open after a different row delete Retry succeeds', async () => {
+    listSpy
+      .mockResolvedValueOnce(
+        response([task(1, 'Other selected Task'), task(2, 'Retry delete target')]) as never
+      )
+      .mockResolvedValue(response([task(1, 'Other selected Task')]) as never);
+    const deleteSpy = vi
+      .spyOn(taskApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce({ data: undefined } as never);
+    const { Wrapper } = createWrapper();
+    const onClosePanel = vi.fn();
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      return (
+        <TaskNoticeFocusProvider>
+          <button
+            type="button"
+            onClick={() => void lifecycle.run(1, task(2, 'Retry delete target'), 'delete')}
+          >
+            Start other failed delete
+          </button>
+          <TaskWorkspace selection={{ kind: 'valid', id: 1 }} onClosePanel={onClosePanel} />
+          <TaskLifecycleNoticeList />
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start other failed delete' }));
+    const row = document.querySelector<HTMLElement>('[data-task-row="2"]');
+    if (!row) throw new Error('The Task being deleted is missing from the list.');
+    const retry = await within(row).findByRole('button', { name: /^Retry$/ });
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(row).not.toBeInTheDocument());
+    expect(onClosePanel).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Task 1' })).toBeInTheDocument();
+  });
+
+  // @covers BUG-144.32
+  it('keeps another selected Task open after notice Retry deletes a different Task', async () => {
+    listSpy
+      .mockResolvedValueOnce(
+        response([task(1, 'Selected Task stays open'), task(2, 'Notice delete target')]) as never
+      )
+      .mockResolvedValue(response([task(1, 'Selected Task stays open')]) as never);
+    const deleteSpy = vi
+      .spyOn(taskApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce({ data: undefined } as never);
+    const { Wrapper } = createWrapper();
+    const onClosePanel = vi.fn();
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      return (
+        <TaskNoticeFocusProvider>
+          <button
+            type="button"
+            onClick={() => void lifecycle.run(1, task(2, 'Notice delete target'), 'delete')}
+          >
+            Start notice delete for another Task
+          </button>
+          <TaskWorkspace selection={{ kind: 'valid', id: 1 }} onClosePanel={onClosePanel} />
+          <TaskLifecycleNoticeList />
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start notice delete for another Task' }));
+    const failedNoticeRetry = await screen.findByRole('button', {
+      name: 'Retry delete for TASK-2',
+    });
+    failedNoticeRetry.focus();
+    fireEvent.click(failedNoticeRetry);
+    fireEvent.click(failedNoticeRetry);
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+    await screen.findByRole('button', { name: 'Undo TASK-2 delete' });
+
+    expect(onClosePanel).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Task 1' })).toBeInTheDocument();
+  });
+
+  // @covers BUG-144.32
+  it("keeps the user's focus when notice Retry closes the selected Task after they move on", async () => {
+    listSpy.mockResolvedValue(response([task(1, 'Notice retry selected Task')]) as never);
+    const retryRequest = deferred<AxiosResponse<void>>();
+    const deleteSpy = vi
+      .spyOn(taskApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+    const { Wrapper } = createWrapper();
+    const onClosePanel = vi.fn();
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+      return (
+        <TaskNoticeFocusProvider>
+          <button
+            type="button"
+            onClick={() => void lifecycle.run(1, task(1, 'Notice retry selected Task'), 'delete')}
+          >
+            Start selected notice delete
+          </button>
+          <TaskWorkspace
+            selection={selection}
+            onClosePanel={() => {
+              onClosePanel();
+              setSelection({ kind: 'none' });
+            }}
+          />
+          <TaskLifecycleNoticeList />
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start selected notice delete' }));
+    const retry = await screen.findByRole('button', { name: 'Retry delete for TASK-1' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+
+    const sort = screen.getByRole('combobox', { name: 'Sort' });
+    sort.focus();
+    await act(async () => retryRequest.resolve({ data: undefined } as never));
+
+    await waitFor(() => expect(onClosePanel).toHaveBeenCalledOnce());
+    expect(sort).toHaveFocus();
+    expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument();
+    expect(deleteSpy).toHaveBeenCalledTimes(2);
+  });
+
+  // @covers BUG-144.32
+  it('closes the selected Task and focuses the new Undo after notice Retry succeeds', async () => {
+    listSpy.mockResolvedValue(
+      response([task(1, 'Notice Retry target'), task(2, 'Notice Retry neighbour')]) as never
+    );
+    const deleteSpy = vi
+      .spyOn(taskApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce({ data: undefined } as never);
+    const { Wrapper } = createWrapper();
+    let closeCalls = 0;
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+      return (
+        <TaskNoticeFocusProvider>
+          <button
+            type="button"
+            onClick={() => void lifecycle.run(1, task(1, 'Notice Retry target'), 'delete')}
+          >
+            Start notice delete
+          </button>
+          <TaskWorkspace
+            selection={selection}
+            onClosePanel={() => {
+              closeCalls += 1;
+              setSelection({ kind: 'none' });
+            }}
+          />
+          <TaskLifecycleNoticeList />
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start notice delete' }));
+    const retry = await screen.findByRole('button', { name: 'Retry delete for TASK-1' });
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-1 delete' });
+    await waitFor(() => expect(undo).toHaveFocus());
+    expect(closeCalls).toBe(1);
+    expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument();
+  });
 });

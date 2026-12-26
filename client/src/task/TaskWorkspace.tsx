@@ -27,6 +27,7 @@ import {
 } from './TaskCompletionProvider';
 import { TaskListFocusContext } from './TaskListFocusContext';
 import { useTaskNoticeFocus } from './TaskNoticeFocusContext';
+import type { TaskDeletedFocusOptions } from './TaskNoticeFocusContext';
 import { findFirstFullyVisibleTaskOpener, isTaskElementPartlyVisible } from './taskListFocusTarget';
 
 interface TaskWorkspaceProps {
@@ -631,6 +632,7 @@ export function TaskWorkspace({
   const previousTaskIdRef = useRef<number | null>(null);
   const lastSelectedTaskIdRef = useRef<number | null>(null);
   const deletedTaskClosingRef = useRef<number | null>(null);
+  const suppressDeletedPanelFocusRef = useRef<number | null>(null);
   const removalFocusTargetsRef = useRef(new Map<number, PendingRemovalFocus>());
   const removalFocusAfterCloseRef = useRef(new Map<number, PendingRemovalFocus>());
 
@@ -812,6 +814,11 @@ export function TaskWorkspace({
 
   const restoreTaskFocus = useCallback(() => {
     const taskId = lastSelectedTaskIdRef.current;
+    if (taskId !== null && suppressDeletedPanelFocusRef.current === taskId) {
+      suppressDeletedPanelFocusRef.current = null;
+      deletedTaskClosingRef.current = null;
+      return false;
+    }
     const panelKind = lastOpenPanelKindRef.current;
     const panelFocus = panelFocusRef.current;
     const activeElement = document.activeElement;
@@ -859,7 +866,10 @@ export function TaskWorkspace({
   useLayoutEffect(() => {
     if (selection.kind === 'valid') {
       lastOpenPanelKindRef.current = 'valid';
-      if (previousTaskIdRef.current !== selection.id) deletedTaskClosingRef.current = null;
+      if (previousTaskIdRef.current !== selection.id) {
+        deletedTaskClosingRef.current = null;
+        suppressDeletedPanelFocusRef.current = null;
+      }
       previousTaskIdRef.current = selection.id;
       lastSelectedTaskIdRef.current = selection.id;
     } else if (selection.kind === 'create') {
@@ -965,16 +975,35 @@ export function TaskWorkspace({
     [reopenRevisionSnapshot, sections, setRetention, userId]
   );
   const handleRowDeleted = useCallback(
-    (taskId: number) => {
+    (taskId: number, preserveFocus = false) => {
       if (selection.kind === 'valid' && selection.id === taskId) {
         const close = onDeleted ?? onClosePanel;
-        if (!close) return;
-        deletedTaskClosingRef.current = taskId;
+        if (!close) return false;
+        if (preserveFocus) {
+          suppressDeletedPanelFocusRef.current = taskId;
+          deletedTaskClosingRef.current = null;
+        } else {
+          suppressDeletedPanelFocusRef.current = null;
+          deletedTaskClosingRef.current = taskId;
+        }
         close();
+        return true;
       }
+      return false;
     },
     [onClosePanel, onDeleted, selection]
   );
+  const handleRegisteredTaskDeleted = useCallback(
+    (options: TaskDeletedFocusOptions, taskId: number) =>
+      handleRowDeleted(taskId, options.preserveFocus),
+    [handleRowDeleted]
+  );
+  useLayoutEffect(() => {
+    if (selection.kind !== 'valid') return;
+    return taskNoticeFocus?.registerTaskDeletedHandler(selection.id, (options) =>
+      handleRegisteredTaskDeleted(options, selection.id)
+    );
+  }, [handleRegisteredTaskDeleted, selection, taskNoticeFocus]);
   const listFocusContext = useMemo(
     () => ({
       captureDeparture,

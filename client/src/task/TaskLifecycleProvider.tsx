@@ -43,6 +43,7 @@ interface TaskLifecycleApi {
   ) => {
     pending: boolean;
     error: string | null;
+    retryOperation: LifecycleOperation | undefined;
     retry: () => Promise<boolean>;
   };
 }
@@ -399,6 +400,7 @@ export function TaskLifecycleProvider({
       return {
         pending: state?.pending ?? false,
         error: state?.error ?? null,
+        retryOperation: retryIntentsRef.current.get(key)?.operation,
         retry: () => {
           const intent = retryIntentsRef.current.get(key);
           return intent ? run(ownerId, intent.task, intent.operation) : Promise.resolve(false);

@@ -1,11 +1,14 @@
 import { Archive, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react';
 import { Dialog, DropdownMenu } from 'radix-ui';
 import { useContext, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { focusTargetSafely } from '@/lib/focus';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { Button } from '@/components/ui/button';
 import { useTaskDraftGuard } from './TaskDraftNavigationGuard';
 import { useTaskLifecycle } from './TaskLifecycleProvider';
+import { useTaskNoticeFocus } from './TaskNoticeFocusContext';
+import type { TaskDeletedFocusOptions } from './TaskNoticeFocusContext';
 import { TaskListFocusContext } from './TaskListFocusContext';
 import type { TaskSummary } from './types';
 
@@ -14,6 +17,7 @@ interface TaskLifecycleActionsProps {
   readonly userId: number;
   readonly placement: 'row' | 'header';
   readonly onDeleted?: () => void;
+  readonly trailingActions?: ReactNode;
 }
 
 export function TaskLifecycleActions({
@@ -21,8 +25,10 @@ export function TaskLifecycleActions({
   userId,
   placement,
   onDeleted,
+  trailingActions,
 }: TaskLifecycleActionsProps) {
   const lifecycle = useTaskLifecycle();
+  const taskNoticeFocus = useTaskNoticeFocus();
   const draftGuard = useTaskDraftGuard();
   const listFocus = useContext(TaskListFocusContext);
   const { request: requestFocus } = useFocusHandoff();
@@ -36,6 +42,7 @@ export function TaskLifecycleActions({
   const archiveButtonRef = useRef<HTMLButtonElement>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
+  const retryButtonRef = useRef<HTMLButtonElement>(null);
   const deleteDialogRef = useRef<HTMLDivElement>(null);
   const actionPendingRef = useRef(false);
   const confirmPendingRef = useRef(false);
@@ -44,6 +51,14 @@ export function TaskLifecycleActions({
   const deleteSucceededRef = useRef(false);
   const deleteOpenerRef = useRef<HTMLButtonElement | null>(null);
   const lifecycleActionRef = placement === 'row' ? rowTriggerRef : archiveButtonRef;
+
+  function notifyTaskDeleted(options?: TaskDeletedFocusOptions): void {
+    if (taskNoticeFocus) {
+      taskNoticeFocus.notifyTaskDeleted(task.id, options, onDeleted);
+      return;
+    }
+    onDeleted?.();
+  }
 
   function canHandOffFromCurrentAction(startingElement: Element | null): boolean {
     const activeElement = document.activeElement;
@@ -79,6 +94,48 @@ export function TaskLifecycleActions({
     }
   }
 
+  async function retryDeleteAction(): Promise<void> {
+    if (actionPendingRef.current || state.pending) return;
+
+    actionPendingRef.current = true;
+    const startingElement = document.activeElement;
+    const activatedControl = startingElement instanceof HTMLElement ? startingElement : null;
+    listFocus?.captureRemovalDeparture(task.id, activatedControl);
+    requestFocus(() => lifecycleActionRef.current);
+    try {
+      const succeeded = await state.retry();
+      if (!succeeded) {
+        listFocus?.cancelRemovalDeparture(task.id);
+        if (
+          document.activeElement === lifecycleActionRef.current ||
+          document.activeElement === document.body
+        ) {
+          requestFocus(() => retryButtonRef.current);
+        }
+        return;
+      }
+
+      const shouldHandOff = canHandOffFromCurrentAction(startingElement);
+      notifyTaskDeleted({ preserveFocus: !shouldHandOff });
+      if (shouldHandOff) {
+        if (listFocus) {
+          listFocus.markRemovalDialogClosed(task.id);
+          listFocus.requestRemovalDeparture(task.id);
+        } else {
+          requestFocus(() => {
+            const rowTrigger = rowTriggerRef.current;
+            if (rowTrigger?.isConnected) return rowTrigger;
+            return document.querySelector<HTMLElement>('[data-task-list-heading]');
+          });
+        }
+      } else {
+        listFocus?.cancelRemovalDeparture(task.id);
+      }
+    } finally {
+      actionPendingRef.current = false;
+    }
+  }
+
   function requestLifecycleAction() {
     if (actionPendingRef.current || state.pending) return;
     if (draftGuard) {
@@ -90,8 +147,15 @@ export function TaskLifecycleActions({
 
   function retryLifecycleAction() {
     if (actionPendingRef.current || state.pending) return;
-    requestFocus(() => lifecycleActionRef.current);
-    void runLifecycleAction(state.retry);
+    if (state.retryOperation === 'delete') {
+      const retryDelete = () => retryDeleteAction();
+      if (draftGuard) {
+        draftGuard.requestAction(retryDelete, actionContext, { afterDialogClose: true });
+      } else void retryDelete();
+    } else {
+      requestFocus(() => lifecycleActionRef.current);
+      void runLifecycleAction(state.retry);
+    }
   }
 
   function openDeleteDialog() {
@@ -131,7 +195,7 @@ export function TaskLifecycleActions({
       if (deleted) {
         deleteSucceededRef.current = true;
         setDeleteOpen(false);
-        onDeleted?.();
+        notifyTaskDeleted();
         if (!deleteDialogRef.current?.isConnected) completeDeleteFocus();
       } else if (!deleteDialogRef.current?.isConnected) {
         listFocus?.cancelRemovalDeparture(task.id);
@@ -181,75 +245,99 @@ export function TaskLifecycleActions({
     </Button>
   );
 
+  const pendingMessage = (state.pending || state.error) && (
+    <div className="sr-only" aria-live="polite">
+      {state.pending ? (operation === 'archive' ? 'Archiving task…' : 'Restoring task…') : null}
+    </div>
+  );
+  const errorMessage = state.error && (
+    <div
+      role="alert"
+      className={`flex min-w-0 max-w-full flex-wrap items-center gap-2 text-sm text-destructive ${placement === 'header' ? 'mt-1 w-full' : 'basis-full'}`}
+    >
+      <p className="min-w-0 flex-1 break-words">{state.error}</p>
+      <Button
+        ref={retryButtonRef}
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={retryLifecycleAction}
+      >
+        Retry
+      </Button>
+    </div>
+  );
+
   return (
     <>
       {placement === 'row' ? (
-        <DropdownMenu.Root
-          open={menuOpen}
-          onOpenChange={(nextOpen) => {
-            menuOpenRef.current = nextOpen;
-            if (!nextOpen) setMenuOpen(false);
-            else if (!state.pending && !actionPendingRef.current) setMenuOpen(true);
-          }}
-        >
-          <DropdownMenu.Trigger asChild>
-            <Button
-              ref={rowTriggerRef}
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={`More actions for ${task.key}`}
-              aria-disabled={state.pending}
-              className="size-8 shrink-0 scroll-m-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-            >
-              <MoreHorizontal aria-hidden="true" className="size-4" />
-            </Button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              align="end"
-              sideOffset={4}
-              onCloseAutoFocus={(event) => {
-                if (menuOpeningDeleteRef.current) {
-                  event.preventDefault();
-                  menuOpeningDeleteRef.current = false;
-                }
-              }}
-              className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
-            >
-              <DropdownMenu.Item
-                onSelect={requestLifecycleAction}
-                className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-muted"
+        <>
+          <DropdownMenu.Root
+            open={menuOpen}
+            onOpenChange={(nextOpen) => {
+              menuOpenRef.current = nextOpen;
+              if (!nextOpen) setMenuOpen(false);
+              else if (!state.pending && !actionPendingRef.current) setMenuOpen(true);
+            }}
+          >
+            <DropdownMenu.Trigger asChild>
+              <Button
+                ref={rowTriggerRef}
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`More actions for ${task.key}`}
+                aria-disabled={state.pending}
+                className="size-8 shrink-0 scroll-m-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
               >
-                {archived ? 'Restore' : 'Archive'}
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onSelect={requestDelete}
-                className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
+                <MoreHorizontal aria-hidden="true" className="size-4" />
+              </Button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={4}
+                onCloseAutoFocus={(event) => {
+                  if (menuOpeningDeleteRef.current) {
+                    event.preventDefault();
+                    menuOpeningDeleteRef.current = false;
+                  }
+                }}
+                className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
               >
-                Move to Trash
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
+                <DropdownMenu.Item
+                  onSelect={requestLifecycleAction}
+                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-muted"
+                >
+                  {archived ? 'Restore' : 'Archive'}
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={requestDelete}
+                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
+                >
+                  Move to Trash
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+          {pendingMessage}
+          {errorMessage}
+        </>
       ) : (
-        <div className="flex shrink-0 items-center gap-1">
-          {archiveButton}
-          {deleteButton}
-        </div>
-      )}
-
-      {(state.pending || state.error) && (
-        <div className="sr-only" aria-live="polite">
-          {state.pending ? (operation === 'archive' ? 'Archiving task…' : 'Restoring task…') : null}
-        </div>
-      )}
-      {state.error && (
-        <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
-          <p>{state.error}</p>
-          <Button type="button" variant="outline" size="sm" onClick={retryLifecycleAction}>
-            Retry
-          </Button>
+        <div
+          className={
+            state.error
+              ? 'flex min-w-0 max-w-full flex-1 flex-col items-stretch'
+              : 'min-w-0 max-w-full shrink-0'
+          }
+        >
+          <div className="flex shrink-0 items-center justify-end gap-1">
+            {archiveButton}
+            {deleteButton}
+            {trailingActions}
+          </div>
+          {pendingMessage}
+          {errorMessage}
         </div>
       )}
 

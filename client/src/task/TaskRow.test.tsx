@@ -328,12 +328,44 @@ describe('TaskRow', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     const retry = await screen.findByRole('button', { name: 'Retry' });
+    const row = screen.getByRole('listitem');
+    const error = within(row).getByRole('alert');
+    expect(row).toHaveClass('flex-wrap');
+    expect(error).toHaveClass('basis-full');
     retry.focus();
     fireEvent.click(retry);
 
     await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
     expect(taskApi.archive).not.toHaveBeenCalled();
     expect(trigger).toHaveFocus();
+  });
+
+  it('returns focus to row Retry after the second delete attempt fails', async () => {
+    let rejectRetry!: (reason: Error) => void;
+    const retryRequest = new Promise<AxiosResponse<void>>((_, reject) => {
+      rejectRetry = reject;
+    });
+    vi.mocked(taskApi.softDelete).mockRejectedValueOnce(new Error('first delete failed'));
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+    await within(dialog).findByRole('alert');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    vi.mocked(taskApi.softDelete).mockReturnValueOnce(retryRequest);
+    retry.focus();
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+    expect(trigger).toHaveFocus();
+
+    await act(async () => rejectRetry(new Error('retry failed')));
+    const currentRetry = screen.getByRole('button', { name: 'Retry' });
+    await waitFor(() => expect(currentRetry).toHaveFocus());
   });
 
   // @covers AC-17.3, AC-17.5
