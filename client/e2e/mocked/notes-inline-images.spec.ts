@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 
 const noteId = 79;
 const fileId = 'b7f95247-ae43-4826-961e-25b6a35b8c73';
@@ -1286,6 +1286,33 @@ async function openMobileNewImageNote(page: Page): Promise<void> {
   expect(viewport).toEqual({ width: 390, height: 844 });
 }
 
+async function clickEditorAndMoveCaretToEnd(
+  page: Page,
+  editor: Locator,
+  selectedImage?: Locator
+): Promise<void> {
+  await editor.click();
+  if (selectedImage) {
+    await expect(
+      editor.locator('.node-image.ProseMirror-selectednode').filter({ has: selectedImage })
+    ).toHaveCount(1);
+  }
+
+  await page.keyboard.press('Control+End');
+  await expect(editor.locator('.ProseMirror-selectednode')).toHaveCount(0);
+  await expect
+    .poll(() =>
+      editor.evaluate((element) => {
+        const lastParagraph = element.querySelector(':scope > p:last-of-type');
+        const selection = window.getSelection();
+        return Boolean(
+          lastParagraph && selection?.isCollapsed && selection.anchorNode === lastParagraph
+        );
+      })
+    )
+    .toBe(true);
+}
+
 async function chooseMobileInlineImage(
   page: Page,
   filename: string,
@@ -1534,8 +1561,7 @@ test(
     const api = await createNoteWithImage(page, imageBytes);
     api.failTransferForFilename('image-A.webp');
     const editor = page.getByLabel('Note content editor');
-    await editor.click();
-    await page.keyboard.press('Control+End');
+    await clickEditorAndMoveCaretToEnd(page, editor, page.locator('[data-note-image]'));
     await page.getByRole('button', { name: 'Insert image' }).click();
     await page.getByLabel('Choose inline images').setInputFiles(
       ['image-A.webp', 'image-B.webp', 'image-C.webp', 'image-D.webp'].map((name) => ({
@@ -1596,8 +1622,7 @@ test('mapped image upload progress exposes a working Cancel action', async ({ pa
   );
   const api = await createSavedTextNote(page, imageBytes);
   api.holdNextImageTransfer();
-  await page.getByLabel('Note content editor').click();
-  await page.keyboard.press('End');
+  await clickEditorAndMoveCaretToEnd(page, page.getByLabel('Note content editor'));
   await page.getByRole('button', { name: 'Insert image' }).click();
   await page.getByLabel('Choose inline images').setInputFiles({
     name: 'cancel-upload.webp',
