@@ -1,5 +1,6 @@
 import { Component } from 'react';
 import type { ReactNode } from 'react';
+import { findFirstFullyVisibleTaskRow } from './taskListFocusTarget';
 
 const TASK_LIST_FOCUS_CLEARANCE_PX = 4;
 
@@ -27,23 +28,7 @@ function findVisibleTaskRow(listPane: HTMLElement, taskId: number): HTMLElement 
     return selectedRow;
   }
 
-  return findFirstFullyVisibleTaskRow(listPane, visibleTop, visibleBottom);
-}
-
-function findFirstFullyVisibleTaskRow(
-  listPane: HTMLElement,
-  visibleTop?: number,
-  visibleBottom?: number
-): HTMLElement | null {
-  const paneRect = listPane.getBoundingClientRect();
-  const top = visibleTop ?? paneRect.top + listPane.clientTop;
-  const bottom = visibleBottom ?? top + listPane.clientHeight;
-  return (
-    Array.from(listPane.querySelectorAll<HTMLElement>('[data-task-row]')).find((row) => {
-      const rect = row.getBoundingClientRect();
-      return rect.top >= top && rect.bottom <= bottom;
-    }) ?? null
-  );
+  return findFirstFullyVisibleTaskRow(listPane);
 }
 
 function getScrollPadding(listPane: HTMLElement, side: 'Top' | 'Bottom'): number {

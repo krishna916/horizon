@@ -1,10 +1,14 @@
 import { useLocation, useNavigate, useRouter } from '@tanstack/react-router';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { TaskWorkspace } from './TaskWorkspace';
 import { parseTaskSelection } from './taskNavigation';
 import { useTasksLayout } from './TasksRouteLayout';
 import type { TaskDetail } from './types';
 import { useTaskDraftGuard } from './TaskDraftNavigationGuard';
+
+function isTasksListPath(pathname: string): boolean {
+  return pathname === '/tasks' || pathname === '/tasks/';
+}
 
 export function TasksListPage() {
   const location = useLocation();
@@ -18,12 +22,31 @@ export function TasksListPage() {
 
   const search = new URLSearchParams(location.searchStr.replace(/^\?/, ''));
   const rawTaskId = search.get('task');
-  const locationSelection = parseTaskSelection(
-    rawTaskId ?? undefined,
-    search.get('create') === 'true'
-  );
+  const createRequested = search.get('create') === 'true';
+  const locationSelection = parseTaskSelection(rawTaskId ?? undefined, createRequested);
+  const onTasksListPath = isTasksListPath(location.pathname);
+  const [lastListSnapshot, setLastListSnapshot] = useState(() => ({
+    pathname: location.pathname,
+    rawTaskId,
+    createRequested,
+    selection: locationSelection,
+  }));
+  if (
+    onTasksListPath &&
+    (lastListSnapshot.pathname !== location.pathname ||
+      lastListSnapshot.rawTaskId !== rawTaskId ||
+      lastListSnapshot.createRequested !== createRequested)
+  ) {
+    setLastListSnapshot({
+      pathname: location.pathname,
+      rawTaskId,
+      createRequested,
+      selection: locationSelection,
+    });
+  }
   const blockedCreateTraversal = draftGuard?.blockedCreateTraversal ?? false;
-  const selection = blockedCreateTraversal ? ({ kind: 'create' } as const) : locationSelection;
+  const currentSelection = onTasksListPath ? locationSelection : lastListSnapshot.selection;
+  const selection = blockedCreateTraversal ? ({ kind: 'create' } as const) : currentSelection;
   const currentMarker = router.state.location.state.horizonTaskNavigation;
   const hasTrustedListOrigin =
     selection.kind === 'valid' &&

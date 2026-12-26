@@ -591,7 +591,6 @@ export function TaskSplitView({
       <div
         ref={listPaneRef}
         data-testid="task-list-pane"
-        onFocusCapture={(event) => refreshFocusedListControl(event.target)}
         onScroll={(event) => {
           refreshFocusedListControl(document.activeElement);
           onListScrollChange?.(event.currentTarget.scrollTop);

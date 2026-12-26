@@ -147,8 +147,19 @@ function renderTasks(initialEntry: string, probe = false) {
     path: '/tasks',
     component: TasksRouteLayout,
   });
-  const tasksIndexRoute = createRoute({
+  const tasksWorkspaceRoute = createRoute({
     getParentRoute: () => tasksRoute,
+    id: 'test-task-workspace',
+    component: () => (
+      <>
+        <TasksListPage />
+        {probe && <DraftGuardProbe />}
+        <Outlet />
+      </>
+    ),
+  });
+  const tasksIndexRoute = createRoute({
+    getParentRoute: () => tasksWorkspaceRoute,
     path: '/',
     validateSearch: (search: Record<string, unknown>) => ({
       task:
@@ -157,12 +168,12 @@ function renderTasks(initialEntry: string, probe = false) {
           : undefined,
       create: search.create === true || search.create === 'true' ? true : undefined,
     }),
-    component: () => (
-      <>
-        <TasksListPage />
-        {probe && <DraftGuardProbe />}
-      </>
-    ),
+    component: () => null,
+  });
+  const fullTaskRoute = createRoute({
+    getParentRoute: () => tasksWorkspaceRoute,
+    path: '$id',
+    component: () => <p>Full task page</p>,
   });
   const notesRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -175,7 +186,7 @@ function renderTasks(initialEntry: string, probe = false) {
     component: () => <p>Signed out</p>,
   });
   const routeTree = rootRoute.addChildren([
-    tasksRoute.addChildren([tasksIndexRoute]),
+    tasksRoute.addChildren([tasksWorkspaceRoute.addChildren([tasksIndexRoute, fullTaskRoute])]),
     notesRoute,
     loginRoute,
   ]);
@@ -256,6 +267,57 @@ describe('TasksListPage', () => {
     expect(router.state.location.state.horizonTaskNavigation).toBeUndefined();
     expect(listSpy).toHaveBeenCalledTimes(1);
     expect(detailSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps its selected workspace while the mounted list location changes to a full Task page', async () => {
+    vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
+    vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));
+    const { router } = renderTasks('/tasks?task=1');
+
+    expect(await screen.findByRole('button', { name: 'Task title: Task 1' })).toBeInTheDocument();
+    await act(async () => router.navigate({ to: '/tasks/$id', params: { id: '1' } }));
+
+    expect(router.state.location.pathname).toBe('/tasks/1');
+    expect(screen.getByRole('button', { name: 'Open First task TASK-1' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+
+  it('clears its workspace selection when a Task panel is closed on the list route', async () => {
+    vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
+    vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));
+    const { router } = renderTasks('/tasks?task=1');
+
+    const row = await screen.findByRole('button', { name: 'Open First task TASK-1' });
+    expect(row).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(await screen.findByRole('button', { name: 'Close task details' }));
+
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(row).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('keeps a panel selected when the Tasks list URL has a trailing slash', async () => {
+    vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
+    vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));
+    const { router } = renderTasks('/tasks/?task=1');
+
+    expect(await screen.findByRole('button', { name: 'Open First task TASK-1' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(router.state.location.pathname).toMatch(/^\/tasks\/?$/);
+  });
+
+  it('can leave the Tasks list for Notes without preserving the selection there', async () => {
+    vi.spyOn(taskApi, 'list').mockResolvedValue(response([task(1, 'First task')]) as never);
+    vi.spyOn(taskApi, 'get').mockImplementation(async (id) => detailResponse(id));
+    const { router } = renderTasks('/tasks?task=1');
+
+    await screen.findByRole('button', { name: 'Task title: Task 1' });
+    await act(async () => router.navigate({ to: '/notes' }));
+
+    expect(await screen.findByText('Notes workspace')).toBeInTheDocument();
   });
 
   it('keeps same-task completion writes serialized across logout and reauthentication', async () => {

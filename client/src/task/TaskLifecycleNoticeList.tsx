@@ -3,6 +3,7 @@ import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { Button } from '@/components/ui/button';
 import { useTaskLifecycle } from './TaskLifecycleProvider';
 import { useTaskNoticeFocus } from './TaskNoticeFocusContext';
+import { findFirstFullyVisibleTaskOpener } from './taskListFocusTarget';
 
 type NoticeAction = 'undo' | 'retry-undo' | 'retry-delete' | 'dismiss';
 
@@ -125,24 +126,34 @@ export function TaskLifecycleNoticeList(): React.JSX.Element | null {
     const nextTaskId = notices[index + 1]?.taskId;
     const previousTaskId = notices[index - 1]?.taskId;
     const wasFocused = document.activeElement === source;
+    const visibleTask = findFirstFullyVisibleTaskOpener(
+      document.querySelector<HTMLElement>('[data-testid="task-list-pane"]')
+    );
+    const hasAdjacentNotice =
+      (nextTaskId !== undefined && resolveAction(nextTaskId, 'dismiss') !== null) ||
+      (previousTaskId !== undefined && resolveAction(previousTaskId, 'dismiss') !== null);
 
     lifecycle.dismiss(noticeId);
     if (!wasFocused) return;
 
-    requestFocus(() => {
-      if (nextTaskId !== undefined) {
-        const nextDismiss = resolveAction(nextTaskId, 'dismiss');
-        if (nextDismiss) return nextDismiss;
-      }
-      if (previousTaskId !== undefined) {
-        const previousDismiss = resolveAction(previousTaskId, 'dismiss');
-        if (previousDismiss) return previousDismiss;
-      }
-      return (
-        document.querySelector<HTMLElement>('[data-task-list-heading]') ??
-        document.querySelector<HTMLElement>('[data-task-field-read="title"]')
-      );
-    });
+    requestFocus(
+      () => {
+        if (nextTaskId !== undefined) {
+          const nextDismiss = resolveAction(nextTaskId, 'dismiss');
+          if (nextDismiss) return nextDismiss;
+        }
+        if (previousTaskId !== undefined) {
+          const previousDismiss = resolveAction(previousTaskId, 'dismiss');
+          if (previousDismiss) return previousDismiss;
+        }
+        return (
+          (visibleTask?.isConnected ? visibleTask : null) ??
+          document.querySelector<HTMLElement>('[data-task-list-heading]') ??
+          document.querySelector<HTMLElement>('[data-task-field-read="title"]')
+        );
+      },
+      { scroll: hasAdjacentNotice || visibleTask === null }
+    );
   }
 
   return (

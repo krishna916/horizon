@@ -71,7 +71,7 @@ export function TaskRow({
       trigger,
       () => {
         completionOriginRef.current = trigger;
-        departureRef.current = listFocus?.captureDeparture(task.id) ?? null;
+        departureRef.current = listFocus?.captureDeparture(task.id, trigger) ?? null;
       },
       completion.completed
     );

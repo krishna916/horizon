@@ -50,6 +50,21 @@ const detail = (id: number, title: string, completedAt: string | null = null): T
   checklist: [],
 });
 
+function makeTaskRowsFullyVisible() {
+  const listPane = document.querySelector<HTMLElement>('[data-testid="task-list-pane"]');
+  if (!listPane) throw new Error('Task list pane is not mounted.');
+  Object.defineProperty(listPane, 'clientHeight', { configurable: true, value: 600 });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    if (this === listPane) return new DOMRect(0, 0, 640, 600);
+    if (this.matches('[data-task-row]')) {
+      return new DOMRect(0, 24 - listPane.scrollTop, 600, 48);
+    }
+    return new DOMRect();
+  });
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((res) => {
@@ -2100,7 +2115,7 @@ describe('TaskWorkspace', () => {
     expect(document.activeElement).not.toBe(document.body);
   });
 
-  it('falls back to the All Tasks heading when reopening removes the last Completed row', async () => {
+  it('focuses the first visible row when reopening removes the last Completed row', async () => {
     const completedAt = todayString() + 'T10:00:00Z';
     listSpy.mockResolvedValue(response([task(1, 'Only completed row', { completedAt })]) as never);
     vi.spyOn(taskApi, 'reopen').mockResolvedValue({
@@ -2110,12 +2125,42 @@ describe('TaskWorkspace', () => {
 
     render(<TaskWorkspace />, { wrapper: Wrapper });
     const checkbox = await screen.findByRole('checkbox', { name: 'Reopen TASK-1' });
+    makeTaskRowsFullyVisible();
     checkbox.focus();
     fireEvent.click(checkbox);
 
     await waitFor(() => expect(taskApi.reopen).toHaveBeenCalledWith(1));
     expect(screen.queryByRole('heading', { name: 'Completed' })).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus();
+    await waitFor(() => {
+      expect(document.querySelector('[data-task-row="1"] [data-task-open]')).toHaveFocus();
+    });
+  });
+
+  it('does not restore the row when browser navigation closes the panel after focus moved to Sort', async () => {
+    listSpy.mockResolvedValue(response([task(1, 'Panel close focus target')]) as never);
+    const { Wrapper } = createWrapper();
+    let changeSelection: ((next: TaskSelection) => void) | null = null;
+
+    function Harness() {
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+      changeSelection = setSelection;
+      return (
+        <TaskWorkspace
+          selection={selection}
+          onSelectTask={() => {}}
+          onClosePanel={() => setSelection({ kind: 'none' })}
+        />
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Checklist' });
+    const sort = screen.getByRole('combobox', { name: 'Sort' });
+    sort.focus();
+
+    act(() => changeSelection?.({ kind: 'none' }));
+
+    expect(sort).toHaveFocus();
   });
 
   it('serializes a rapid reopen and complete while keeping focus on the Active checkbox', async () => {
@@ -2481,7 +2526,7 @@ describe('TaskWorkspace', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus());
   });
 
-  it('focuses the All Tasks heading when the restored Task is hidden by a visibility filter', async () => {
+  it('focuses the first visible row when the restored Task is hidden by a visibility filter', async () => {
     listSpy.mockResolvedValue(
       response([task(1, 'Hidden restored Task'), task(2, 'Visible Task')]) as never
     );
@@ -2518,12 +2563,15 @@ describe('TaskWorkspace', () => {
       </StrictMode>,
       { wrapper: Wrapper }
     );
+    makeTaskRowsFullyVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Trash notice Task' }));
     const undo = await screen.findByRole('button', { name: 'Undo TASK-1 delete' });
     undo.focus();
     fireEvent.click(undo);
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus());
+    await waitFor(() => {
+      expect(document.querySelector('[data-task-row="2"] [data-task-open]')).toHaveFocus();
+    });
     expect(
       screen.queryByRole('button', { name: /^Open Hidden restored Task\b/ })
     ).not.toBeInTheDocument();

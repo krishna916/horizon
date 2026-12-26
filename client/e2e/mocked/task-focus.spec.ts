@@ -1203,7 +1203,9 @@ test(
       release?.();
     }
 
-    await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeFocused();
+    const restoredRow = page.locator('[data-task-row="1"] [data-task-open]');
+    await expect(restoredRow).toBeVisible();
+    await expect(restoredRow).toBeFocused();
     await expectUiInvariants(page, { step: 'after mocked row Restore succeeds' });
   }
 );

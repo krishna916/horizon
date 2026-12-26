@@ -61,7 +61,12 @@ export function TaskLifecycleActions({
 
     actionPendingRef.current = true;
     const startingElement = document.activeElement;
-    const departure = placement === 'row' ? listFocus?.captureDeparture(task.id) : undefined;
+    const startingListControl =
+      startingElement instanceof HTMLElement && startingElement.closest('[data-task-row]')
+        ? startingElement
+        : rowTriggerRef.current;
+    const departure =
+      placement === 'row' ? listFocus?.captureDeparture(task.id, startingListControl) : undefined;
     try {
       const succeeded = await run();
       if (succeeded && departure && canHandOffFromCurrentAction(startingElement)) {
@@ -93,7 +98,7 @@ export function TaskLifecycleActions({
     if (actionPendingRef.current || state.pending) return;
     menuOpeningDeleteRef.current = placement === 'row' && menuOpenRef.current;
     deleteOpenerRef.current = placement === 'row' ? rowTriggerRef.current : deleteButtonRef.current;
-    listFocus?.captureRemovalDeparture(task.id);
+    listFocus?.captureRemovalDeparture(task.id, lifecycleActionRef.current);
     setDeleteOpen(true);
   }
 
