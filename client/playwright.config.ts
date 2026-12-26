@@ -6,6 +6,8 @@ const localWorkers = Number(process.env.PLAYWRIGHT_WORKERS) || 2;
 
 export default defineConfig({
   testDir: './e2e/mocked',
+  // Warms the dev server's first page load so the first test does not race a cold compile.
+  globalSetup: './e2e/support/mocked-global-setup.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
