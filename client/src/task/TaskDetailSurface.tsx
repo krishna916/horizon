@@ -1,6 +1,8 @@
 import { ExternalLink, X } from 'lucide-react';
 import { isAxiosError } from 'axios';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import type { JSX } from 'react';
+import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 import { useCurrentUser } from '@/user/hooks/useCurrentUser';
 import { TaskDetailView } from './TaskDetailView';
 import { TaskLifecycleActions } from './TaskLifecycleActions';
@@ -11,28 +13,113 @@ import { useTaskDetail } from './useTaskDetail';
 interface TaskDetailSurfaceProps {
   readonly taskId: number | null;
   readonly surface: 'panel' | 'page';
+  readonly routePathname?: string;
   readonly onClose?: () => void;
   readonly onOpenFullPage?: () => void;
   readonly onCompletionIntent?: (taskId: number, completed: boolean) => void;
   readonly onDeleted?: () => void;
   readonly focusTitleOnMount?: boolean;
   readonly onTitleAvailable?: (taskId: number, target: HTMLElement) => void;
+  readonly onFocusSettled?: (taskId: number, unavailable: boolean, retrySucceeded: boolean) => void;
+  readonly onPanelFocusChange?: (taskId: number, target: HTMLElement, panel: HTMLElement) => void;
+}
+
+type PanelDetailFocusStatus = 'loading' | 'error' | 'available' | 'unavailable';
+type SettledPanelDetailFocusStatus = Exclude<PanelDetailFocusStatus, 'loading'>;
+
+interface PanelDetailFocusStatusSnapshot {
+  readonly taskId: number;
+  readonly status: PanelDetailFocusStatus;
+  readonly lastSettledStatus: SettledPanelDetailFocusStatus | null;
 }
 
 export function TaskDetailSurface({
   taskId,
   surface,
+  routePathname,
   onClose,
   onOpenFullPage,
   onCompletionIntent,
   onDeleted,
   focusTitleOnMount = false,
   onTitleAvailable,
+  onFocusSettled,
+  onPanelFocusChange,
 }: TaskDetailSurfaceProps): JSX.Element {
   const currentUser = useCurrentUser();
   const userId = currentUser.isPending || currentUser.isError ? undefined : currentUser.data?.id;
   const taskQuery = useTaskDetail(userId, taskId);
   const validTaskId = taskId !== null && Number.isSafeInteger(taskId) && taskId > 0;
+  let panelDetailFocusStatus: PanelDetailFocusStatus = 'available';
+  if (currentUser.isPending || (validTaskId && taskQuery.isPending)) {
+    panelDetailFocusStatus = 'loading';
+  } else if (currentUser.isError || !validTaskId) {
+    panelDetailFocusStatus = 'unavailable';
+  } else if (taskQuery.isError) {
+    panelDetailFocusStatus =
+      isAxiosError(taskQuery.error) && taskQuery.error.response?.status === 404
+        ? 'unavailable'
+        : 'error';
+  } else if (taskQuery.data?.deletedAt !== null) {
+    panelDetailFocusStatus = 'unavailable';
+  }
+  const panelDetailFocusStatusRef = useRef<PanelDetailFocusStatusSnapshot | null>(null);
+  const resolvePageFocusTarget = useCallback(
+    () =>
+      document.querySelector<HTMLElement>('[data-task-field-read="title"]') ??
+      document.querySelector<HTMLElement>('[data-task-back]'),
+    []
+  );
+  const pageFocusReady =
+    surface === 'page' &&
+    !currentUser.isPending &&
+    (currentUser.isError || !validTaskId || !taskQuery.isPending);
+  usePageFocusTarget(
+    surface === 'page' ? (routePathname ?? `/tasks/${taskId ?? ''}`) : null,
+    resolvePageFocusTarget,
+    pageFocusReady
+  );
+
+  useLayoutEffect(() => {
+    if (surface !== 'panel' || !validTaskId || taskId === null) {
+      panelDetailFocusStatusRef.current = null;
+      return;
+    }
+
+    const previous = panelDetailFocusStatusRef.current;
+    if (previous?.taskId !== taskId) {
+      panelDetailFocusStatusRef.current = {
+        taskId,
+        status: panelDetailFocusStatus,
+        lastSettledStatus: panelDetailFocusStatus === 'loading' ? null : panelDetailFocusStatus,
+      };
+      return;
+    }
+
+    if (previous.status === panelDetailFocusStatus) return;
+
+    const previousSettledStatus =
+      previous.status === 'loading' ? previous.lastSettledStatus : previous.status;
+    panelDetailFocusStatusRef.current = {
+      taskId,
+      status: panelDetailFocusStatus,
+      lastSettledStatus:
+        panelDetailFocusStatus === 'loading' ? previousSettledStatus : panelDetailFocusStatus,
+    };
+    if (panelDetailFocusStatus === 'loading') return;
+
+    const settledFromLoading = previous.status === 'loading';
+    const settledFromError = previousSettledStatus === 'error';
+    const becameUnavailable =
+      previousSettledStatus === 'available' && panelDetailFocusStatus === 'unavailable';
+    if (!settledFromLoading && !settledFromError && !becameUnavailable) return;
+
+    onFocusSettled?.(
+      taskId,
+      panelDetailFocusStatus === 'error' || panelDetailFocusStatus === 'unavailable',
+      settledFromError && panelDetailFocusStatus === 'available'
+    );
+  }, [onFocusSettled, panelDetailFocusStatus, surface, taskId, validTaskId]);
   const cachedDetailView =
     validTaskId && currentUser.data && taskQuery.data && taskQuery.data.deletedAt === null ? (
       <TaskDetailView
@@ -122,7 +209,17 @@ export function TaskDetailSurface({
   }
 
   return (
-    <TaskPanelShell>
+    <TaskPanelShell
+      onFocusCapture={(event) => {
+        if (
+          taskId !== null &&
+          event.target instanceof HTMLElement &&
+          event.currentTarget instanceof HTMLElement
+        ) {
+          onPanelFocusChange?.(taskId, event.target, event.currentTarget);
+        }
+      }}
+    >
       <header className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
         <p className="min-w-0 truncate text-sm font-medium text-muted-foreground">
           {taskKey ?? 'Task details'}

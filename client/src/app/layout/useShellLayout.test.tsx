@@ -14,6 +14,7 @@ const authState = vi.hoisted(() => ({
 
 vi.mock('@/user/session/AuthSessionProvider', () => ({
   useAuthSession: () => authState,
+  useOptionalAuthSession: () => authState,
 }));
 
 function setVerifiedOwner(userId: number, ownerRevision = 0, epoch = 0) {

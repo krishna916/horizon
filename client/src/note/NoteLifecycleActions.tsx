@@ -41,6 +41,7 @@ export function NoteLifecycleActions({
   const disabled = state.pending || state.recoveryRequired || localPending || disabledByCaller;
   const canRetryUnconfirmedEditorDelete =
     placement === 'editor' && state.outcomeUnknown && state.retryOperation === 'delete';
+  const editorRouteOwnsDeleteFocus = placement === 'editor' && onExecute !== undefined;
 
   function captureFocusDestination() {
     const nearestRow = triggerRef.current?.closest<HTMLElement>('[data-note-row]');
@@ -89,7 +90,9 @@ export function NoteLifecycleActions({
         await onExecute('delete', target);
         deleteSucceededRef.current = placement === 'editor' && !triggerRef.current?.isConnected;
         setDeleteOpen(false);
-        if (deleteSucceededRef.current) focusAfterRemoval(focusDestinationRef.current);
+        if (deleteSucceededRef.current && !editorRouteOwnsDeleteFocus) {
+          focusAfterRemoval(focusDestinationRef.current);
+        }
       } else if (await lifecycle.run(ownerId, target, 'delete')) {
         deleteSucceededRef.current = true;
         setDeleteOpen(false);
@@ -121,6 +124,7 @@ export function NoteLifecycleActions({
               <Button
                 ref={triggerRef}
                 type="button"
+                data-session-focus-key="notes-more-actions"
                 variant="outline"
                 size="icon"
                 disabled={disabled}
@@ -156,6 +160,7 @@ export function NoteLifecycleActions({
             <Button
               ref={triggerRef}
               type="button"
+              data-session-focus-key="notes-more-actions"
               variant="ghost"
               size="icon"
               aria-label={`More actions for ${label}`}
@@ -251,7 +256,7 @@ export function NoteLifecycleActions({
               event.preventDefault();
               if (deleteSucceededRef.current) {
                 deleteSucceededRef.current = false;
-                focusAfterRemoval(focusDestinationRef.current);
+                if (!editorRouteOwnsDeleteFocus) focusAfterRemoval(focusDestinationRef.current);
               } else if (triggerRef.current?.isConnected) {
                 triggerRef.current.focus();
               }

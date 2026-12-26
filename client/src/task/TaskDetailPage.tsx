@@ -20,13 +20,19 @@ export function TaskDetailPage({
     <div className="mx-auto w-full max-w-[740px] px-6 py-9 sm:px-8">
       <button
         type="button"
+        data-task-back
         onClick={onBack}
         className="mb-6 inline-flex items-center gap-2 rounded-md text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <ArrowLeft aria-hidden="true" className="size-4" />
         Back to Tasks
       </button>
-      <TaskDetailSurface taskId={taskId} surface="page" onDeleted={onDeleted} />
+      <TaskDetailSurface
+        taskId={taskId}
+        routePathname={`/tasks/${rawId}`}
+        surface="page"
+        onDeleted={onDeleted}
+      />
     </div>
   );
 }

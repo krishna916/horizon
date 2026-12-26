@@ -4,8 +4,11 @@ import { NoteEditorPage } from './NoteEditorPage';
 import type { NoteDraft } from './noteDraft';
 import type { Attachment, NoteDetail } from './types';
 import { setCurrentOwnerRevision, setCurrentSessionEpoch } from '@/user/session/sessionRuntime';
+import { PageFocusContext } from '@/lib/PageFocusContext';
+import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 
 const state = vi.hoisted(() => ({
+  noteQueryError: false,
   session: {
     phase: 'verified',
     verifiedUserId: 12 as number | null,
@@ -33,7 +36,11 @@ const state = vi.hoisted(() => ({
   completeLifecycleMutation: vi.fn(),
   cancelLifecycleMutation: vi.fn(),
   lifecycleRun: vi.fn(
-    async () => null as { kind: 'note'; note: NoteDetail } | { kind: 'deleted' } | null
+    async () =>
+      null as
+        | { kind: 'note'; note: NoteDetail }
+        | { kind: 'deleted'; receipt: { id: number; version: number } }
+        | null
   ),
   lifecycleState: {
     pending: false,
@@ -66,11 +73,14 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@/user/session/AuthSessionProvider', () => ({
   useAuthSession: () => state.session,
+  useOptionalAuthSession: () => state.session,
 }));
 vi.mock('./queries', () => ({
   useNoteDetail: () => ({
     isPending: false,
-    isError: false,
+    isSuccess: state.note !== null,
+    isError: state.noteQueryError,
+    error: state.noteQueryError ? new Error('Note request failed') : null,
     data: state.note ? { data: state.note } : undefined,
     refetch: vi.fn(),
   }),
@@ -214,10 +224,20 @@ const archivedAttachment: Attachment = {
   attachedAt: '2026-11-29T10:00:00Z',
 };
 
-function renderEditor(routeNoteId: string | null = null) {
+function renderEditor(routeNoteId: string | null = null, arrivalFrom?: string) {
   setCurrentSessionEpoch(state.session.epoch);
   setCurrentOwnerRevision(state.session.ownerRevision);
-  return render(
+  const pathname = routeNoteId === null ? '/notes/new' : `/notes/${routeNoteId}`;
+  const focusContext: PageFocusContextValue = {
+    pathname,
+    pendingArrival: arrivalFrom
+      ? { id: 1, from: arrivalFrom, to: pathname, resolveOverride: null }
+      : null,
+    getNavigationRevision: () => 0,
+    override: () => () => {},
+    consumeArrival: vi.fn(),
+  };
+  const editor = (
     <NoteEditorPage
       routeNoteId={routeNoteId}
       ownerId={12}
@@ -225,6 +245,9 @@ function renderEditor(routeNoteId: string | null = null) {
       onCreated={vi.fn()}
     />
   );
+  return arrivalFrom
+    ? render(<PageFocusContext.Provider value={focusContext}>{editor}</PageFocusContext.Provider>)
+    : render(editor);
 }
 
 describe('NoteEditorPage', () => {
@@ -237,6 +260,7 @@ describe('NoteEditorPage', () => {
       verifySession: vi.fn(),
     };
     state.note = null;
+    state.noteQueryError = false;
     state.attachments = [];
     state.snapshot = {
       draft: { title: '', content: null as NoteDraft['content'] } as NoteDraft,
@@ -265,6 +289,7 @@ describe('NoteEditorPage', () => {
       retry: vi.fn(),
     };
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('starts with an empty accessible title and rich text editor without adding a fallback title', () => {
@@ -276,6 +301,26 @@ describe('NoteEditorPage', () => {
     expect(screen.getByRole('heading', { name: 'Files 0' })).toBeInTheDocument();
     expect(screen.getByLabelText('Note content')).toBeInTheDocument();
     expect(screen.getByText('Not saved yet')).toBeInTheDocument();
+  });
+
+  it('focuses the title field for a New note page arrival', async () => {
+    renderEditor(null, '/notes');
+
+    expect(await screen.findByRole('textbox', { name: 'Note title' })).toHaveFocus();
+  });
+
+  it('focuses Back to Notes for an existing Note page arrival', async () => {
+    state.note = { ...archivedNote, title: 'Existing Note' };
+    renderEditor(String(archivedNote.id), '/notes');
+
+    expect(await screen.findByRole('button', { name: 'Back to Notes' })).toHaveFocus();
+  });
+
+  it('focuses Back to Notes when loading an existing Note fails', async () => {
+    state.noteQueryError = true;
+    renderEditor(String(archivedNote.id), '/notes');
+
+    expect(await screen.findByRole('button', { name: 'Back to Notes' })).toHaveFocus();
   });
 
   it('explains when secure random generation blocks creation of an idempotency key', () => {
@@ -368,6 +413,29 @@ describe('NoteEditorPage', () => {
     expect(state.prepareLifecycleMutation).not.toHaveBeenCalled();
     expect(state.lifecycleRun).not.toHaveBeenCalled();
     expect(state.onBack).not.toHaveBeenCalled();
+  });
+
+  it('lets the page focus override own focus after deleting the editor Note', async () => {
+    state.note = { ...archivedNote, title: 'Delete from editor' };
+    state.snapshot = { ...state.snapshot, persisted: { id: archivedNote.id, version: 2 } };
+    state.prepareLifecycleMutation.mockResolvedValueOnce({ id: archivedNote.id, version: 2 });
+    state.lifecycleRun.mockResolvedValueOnce({
+      kind: 'deleted',
+      receipt: { id: archivedNote.id, version: 3 },
+    });
+    const requestAnimationFrame = vi.fn(() => 0);
+    vi.stubGlobal('requestAnimationFrame', requestAnimationFrame);
+    const view = renderEditor(String(archivedNote.id));
+    state.onBack.mockImplementation(async () => view.unmount());
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions for Delete from editor' }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to Trash' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Move to Trash' }));
+
+    await waitFor(() => expect(state.onBack).toHaveBeenCalledWith({ focusCollection: true }));
+    expect(requestAnimationFrame).not.toHaveBeenCalled();
   });
 
   // @covers AC-71.3
@@ -582,7 +650,10 @@ describe('NoteEditorPage', () => {
     expect(screen.getByRole('alertdialog')).toHaveTextContent('contents remain recoverable');
     expect(state.onBack).not.toHaveBeenCalled();
     state.prepareLifecycleMutation.mockResolvedValueOnce({ id: 6, version: 2 });
-    state.lifecycleRun.mockResolvedValueOnce({ kind: 'deleted' });
+    state.lifecycleRun.mockResolvedValueOnce({
+      kind: 'deleted',
+      receipt: { id: 6, version: 3 },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }));
     await waitFor(() => expect(state.onBack).toHaveBeenCalledOnce());
     expect(state.completeLifecycleMutation).toHaveBeenCalledWith(null);

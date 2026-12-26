@@ -1,8 +1,10 @@
 import { useForm } from 'react-hook-form';
+import { useRef } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { loginSchema } from '../schemas';
 import type { LoginRequest } from '../types';
 import { useLoginUser } from '../hooks/useLoginUser';
+import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 import { useNavigate, Link } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,6 +21,8 @@ import {
 type LoginFormFields = LoginRequest & { rememberMe?: boolean };
 
 export function LoginForm() {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  usePageFocusTarget('/login', () => headingRef.current);
   const navigate = useNavigate();
   const { mutateAsync, isPending, error } = useLoginUser();
 
@@ -47,7 +51,13 @@ export function LoginForm() {
       </div>
 
       <div className="text-center lg:text-left mb-6">
-        <h1 className="text-3xl font-medium tracking-tight text-foreground m-0">Welcome back</h1>
+        <h1
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-3xl font-medium tracking-tight text-foreground m-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          Welcome back
+        </h1>
         <p className="text-sm text-muted-foreground mt-2">Sign in to continue.</p>
       </div>
 

@@ -189,6 +189,13 @@ code {
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+[data-session-focus-settling],
+[data-session-focus-settling] *,
+[data-session-focus-settling] *::before,
+[data-session-focus-settling] *::after {
+  transition: none !important;
+}
+
 .dark {
   color-scheme: dark;
   --text: #9ca3af;

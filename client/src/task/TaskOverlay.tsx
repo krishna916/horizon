@@ -1,7 +1,8 @@
 import { Dialog } from 'radix-ui';
 import type { ReactNode } from 'react';
-import { useCallback, useLayoutEffect, useRef } from 'react';
+import { useCallback, useContext, useLayoutEffect, useRef } from 'react';
 import { focusFirstInScope, focusTargetSafely, isValidFocusTarget } from '@/lib/focus';
+import { PageFocusContext } from '@/lib/PageFocusContext';
 
 interface TaskOverlayProps {
   readonly open: boolean;
@@ -43,10 +44,12 @@ export function TaskOverlay({
   onContentChange,
   onDetailSlotChange,
 }: TaskOverlayProps): React.JSX.Element {
+  const pageFocusContext = useContext(PageFocusContext);
   const openerRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const hasOpenedRef = useRef(false);
   const previousModalRef = useRef(modal);
+  const pageNavigationRevisionRef = useRef(pageFocusContext?.getNavigationRevision() ?? 0);
   const setContentRef = useCallback(
     (element: HTMLDivElement | null) => {
       contentRef.current = element;
@@ -111,6 +114,7 @@ export function TaskOverlay({
             }
           }}
           onOpenAutoFocus={(event) => {
+            pageNavigationRevisionRef.current = pageFocusContext?.getNavigationRevision() ?? 0;
             const contentAlreadyOpened = hasOpenedRef.current;
             hasOpenedRef.current = true;
             const modalityChangedWhileOpen = previousModalRef.current !== modal;
@@ -139,6 +143,12 @@ export function TaskOverlay({
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            if (
+              pageFocusContext &&
+              pageFocusContext.getNavigationRevision() !== pageNavigationRevisionRef.current
+            ) {
+              return;
+            }
             if (open && previousModalRef.current !== modal) return;
             if (layoutTransition) {
               onLayoutTransitionFocus?.();

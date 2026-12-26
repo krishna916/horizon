@@ -93,8 +93,8 @@ export function TaskDetailView({
     const detail = detailRef.current;
     const title = detail?.querySelector<HTMLElement>('[data-task-field-read="title"]');
     if (!detail || !title) return;
+    onTitleAvailable?.(task.id, title);
     if (focusTitleOnMount) {
-      onTitleAvailable?.(task.id, title);
       return;
     }
     const dialog = detail?.closest<HTMLElement>('[role="dialog"][data-state="open"]');

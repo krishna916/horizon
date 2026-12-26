@@ -65,6 +65,51 @@ describe('focus helpers', () => {
     scope.remove();
   });
 
+  it('allows an opacity-zero target only when explicitly requested for that target', () => {
+    const scope = document.createElement('section');
+    const target = document.createElement('button');
+    const other = document.createElement('button');
+    target.style.opacity = '0';
+    other.style.opacity = '0';
+    scope.append(target, other);
+    document.body.append(scope);
+
+    expect(isValidFocusTarget(target)).toBe(false);
+    expect(isValidFocusTarget(target, scope, { allowOpacityZero: true })).toBe(true);
+    expect(focusTargetSafely(target, scope, { allowOpacityZero: true })).toBe(true);
+    expect(target).toHaveFocus();
+    expect(isValidFocusTarget(other)).toBe(false);
+
+    scope.style.opacity = '0';
+    expect(isValidFocusTarget(target, scope, { allowOpacityZero: true })).toBe(false);
+
+    scope.remove();
+  });
+
+  it('passes the opacity exception to checkVisibility only for the captured target', () => {
+    const target = document.createElement('button');
+    const other = document.createElement('button');
+    target.style.opacity = '0';
+    other.style.opacity = '0.5';
+    const targetCheck = vi.fn(
+      (options?: { checkOpacity?: boolean }) => options?.checkOpacity === false
+    );
+    const otherCheck = vi.fn(
+      (options?: { checkOpacity?: boolean }) => options?.checkOpacity === false
+    );
+    Object.defineProperty(target, 'checkVisibility', { configurable: true, value: targetCheck });
+    Object.defineProperty(other, 'checkVisibility', { configurable: true, value: otherCheck });
+    document.body.append(target, other);
+
+    expect(isValidFocusTarget(target, undefined, { allowOpacityZero: true })).toBe(true);
+    expect(targetCheck).toHaveBeenCalledWith({ checkOpacity: false, checkVisibilityCSS: true });
+    expect(isValidFocusTarget(other)).toBe(false);
+    expect(otherCheck).toHaveBeenCalledWith({ checkOpacity: true, checkVisibilityCSS: true });
+
+    target.remove();
+    other.remove();
+  });
+
   it('finds the modal containing focus and excludes a closing modal', () => {
     const olderModal = document.createElement('div');
     const activeModal = document.createElement('div');

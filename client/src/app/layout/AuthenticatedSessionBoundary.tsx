@@ -2,10 +2,12 @@ import { useNavigate } from '@tanstack/react-router';
 import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
+import { useSessionReturnFocus } from '@/user/session/useSessionReturnFocus';
 import { discardActiveTaskDrafts } from '@/task/TaskDraftNavigationGuard';
 
 export function AuthenticatedSessionBoundary({ children }: { readonly children: ReactNode }) {
   const { phase, verifySession } = useAuthSession();
+  const { privateContentRef, retryButtonRef } = useSessionReturnFocus();
   const navigate = useNavigate();
   const privateContentHidden = phase !== 'verified';
 
@@ -19,6 +21,7 @@ export function AuthenticatedSessionBoundary({ children }: { readonly children: 
   return (
     <>
       <div
+        ref={privateContentRef}
         data-testid="private-content"
         aria-hidden={privateContentHidden}
         inert={privateContentHidden ? true : undefined}
@@ -34,7 +37,7 @@ export function AuthenticatedSessionBoundary({ children }: { readonly children: 
       {phase === 'retryable-error' && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-background">
           <p role="alert">We couldn't verify your session. Your private content is hidden.</p>
-          <button type="button" onClick={() => void verifySession()}>
+          <button ref={retryButtonRef} type="button" onClick={() => void verifySession()}>
             Retry session verification
           </button>
         </div>

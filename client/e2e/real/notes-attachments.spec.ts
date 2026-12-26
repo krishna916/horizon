@@ -1332,10 +1332,9 @@ test(
 
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
-    // known defect #144: Back to Notes can leave focus on body.
+    await expect(page.getByRole('link', { name: title })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after returning to Notes from the attachment detail',
-      allowBodyFocus: true,
     });
     await page.reload();
     await expect(page).toHaveURL(/\/notes\/?$/);
@@ -1362,10 +1361,9 @@ test(
 
     await listLink.click();
     await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
-    // known defect #144: the activated Note link unmounts after route change.
+    await expect(page.getByRole('button', { name: 'Back to Notes', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after reopening the Note from the attachment list',
-      allowBodyFocus: true,
     });
     const downloadEvent = page.waitForEvent('download');
     await page.getByRole('button', { name: `Download ${TEXT_FILE.name}`, exact: true }).click();
@@ -1400,10 +1398,9 @@ test(
 
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
-    // known defect #144: Back to Notes can leave focus on body.
+    await expect(page.getByRole('link', { name: title })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after returning to Notes after attachment removal',
-      allowBodyFocus: true,
     });
     await page.reload();
     const afterRemovalList = page.getByRole('list', { name: 'Notes list' });
@@ -1853,10 +1850,9 @@ test(
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
     await expect(page.getByRole('link', { name: title })).toBeVisible();
-    // known defect #144: Back to Notes can leave focus on body.
+    await expect(page.getByRole('link', { name: title })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after returning to Notes from the mobile Note',
-      allowBodyFocus: true,
     });
   }
 );

@@ -29,7 +29,9 @@ describe('TaskDetailPage', () => {
     const onBack = vi.fn();
     render(<TaskDetailPage rawId="7" onBack={onBack} onDeleted={vi.fn()} />);
     expect(screen.getByText('Task 7 on page')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Tasks' }));
+    const back = screen.getByRole('button', { name: 'Back to Tasks' });
+    expect(back).toHaveAttribute('data-task-back');
+    fireEvent.click(back);
     expect(onBack).toHaveBeenCalledOnce();
   });
 

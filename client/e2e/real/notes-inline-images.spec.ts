@@ -136,10 +136,9 @@ test(
 
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
-    // known defect #144: Back to Notes can leave focus on body.
+    await expect(page.getByRole('link', { name: title })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after returning to Notes from inline image',
-      allowBodyFocus: true,
     });
     await page.getByRole('button', { name: 'Cards', exact: true }).click();
     const card = page
@@ -420,10 +419,9 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
 
       await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
       await expect(page).toHaveURL(/\/notes\/?$/);
-      // known defect #144: Back to Notes can leave focus on body.
+      await expect(page.getByRole('link', { name: title })).toBeFocused();
       await expectUiInvariants(page, {
         step: 'after returning from first inline image Note',
-        allowBodyFocus: true,
       });
       await page.getByRole('button', { name: 'Cards', exact: true }).click();
       const card = page
@@ -442,10 +440,9 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
       await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
       const imageNode = page.locator('[data-note-image]');
       await expect(imageNode).toBeVisible();
-      // known defect #144: the activated Note link unmounts after route change.
+      await expect(page.getByRole('button', { name: 'Back to Notes', exact: true })).toBeFocused();
       await expectUiInvariants(page, {
         step: 'after opening first inline image Note from its Card',
-        allowBodyFocus: true,
       });
       await imageNode.click();
       await pressAndExpectFocus(
@@ -537,10 +534,9 @@ test.describe('Issue 100 390x844 touch-emulated inline images', () => {
 
       await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
       await expect(page).toHaveURL(/\/notes\/?$/);
-      // known defect #144: Back to Notes can leave focus on body.
+      await expect(page.getByRole('link', { name: title })).toBeFocused();
       await expectUiInvariants(page, {
         step: 'after returning from first inline image Note',
-        allowBodyFocus: true,
       });
       await page.reload();
       await page.getByRole('button', { name: 'Cards', exact: true }).click();
@@ -583,6 +579,9 @@ test(
     await trashDialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/?$/);
     await expect(page.getByRole('heading', { name: title, exact: true })).toHaveCount(0);
+    const activeCollectionButton = page.getByRole('button', { name: 'Active 0', exact: true });
+    await expect(activeCollectionButton).toBeVisible();
+    await expect(activeCollectionButton).toBeFocused();
     await expectUiInvariants(page, { step: 'after moving inline image Note to Trash' });
     expect((await api.getNote(noteId)).status).toBe(404);
     expect((await api.getImageContentRaw(noteId, fileId)).status()).toBe(404);
@@ -597,10 +596,9 @@ test(
     });
     await restoredHeading.click();
     await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
-    // known defect #144: the activated Note link unmounts after route change.
+    await expect(page.getByRole('button', { name: 'Back to Notes', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after reopening restored inline image Note',
-      allowBodyFocus: true,
     });
     const readsBeforeReload = requests.filter(
       (request) => request.method === 'GET' && request.pathname === contentPath

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import { isNewNotePromotion, readHistoryLocationKey } from '@/lib/pageFocusNavigation';
 
 export function useNoteModal(
   open: boolean,
@@ -20,6 +21,8 @@ export function useNoteModal(
     if (!open || !dialog) return;
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const openedPathname = window.location.pathname;
+    const openedLocationKey = readHistoryLocationKey(window.history.state);
 
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.setAttribute('open', '');
@@ -74,6 +77,18 @@ export function useNoteModal(
       dialog.removeEventListener('keydown', containFocus);
       if (dialog.open && typeof dialog.close === 'function') dialog.close();
       else dialog.removeAttribute('open');
+      const currentPathname = window.location.pathname;
+      if (
+        currentPathname !== openedPathname &&
+        !isNewNotePromotion(
+          openedPathname,
+          currentPathname,
+          window.history.state,
+          openedLocationKey
+        )
+      ) {
+        return;
+      }
       const previousFocusIsSafe =
         previousFocus?.isConnected &&
         (!restoreFallbackWhenPreviousFocusIsUnsafe ||

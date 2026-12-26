@@ -165,6 +165,7 @@ test(
 
     await confirmMoveToTrash(page, title);
     await expectNoteDeletedEventually(api, created.id);
+    await expect(page.getByRole('button', { name: 'Active 0', exact: true })).toBeFocused();
     await expectUiInvariants(page, { step: 'after confirming Note trash removal' });
     await expectNoNoteInCardAndListCollections(page, title);
 
@@ -246,10 +247,9 @@ test(
     await cardLink.click();
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
     await expect(page.getByLabel('Note details')).toContainText('Archived');
-    // known defect #144: the activated Note link unmounts after route change.
+    await expect(page.getByRole('button', { name: 'Back to Notes', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after opening archived Note editor',
-      allowBodyFocus: true,
     });
 
     const titleInput = page.getByRole('textbox', { name: 'Note title' });

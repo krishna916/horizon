@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AxiosResponse } from 'axios';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
+import { PageFocusContext } from '@/lib/PageFocusContext';
+import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 import { taskApi } from './api';
 import { TaskCompletionProvider } from './TaskCompletionProvider';
 import { TaskLifecycleProvider } from './TaskLifecycleProvider';
@@ -286,6 +288,95 @@ describe('TaskDetailSurface', () => {
     expect(
       screen.getByRole('button', { name: 'Task title: Review the release notes' })
     ).toBeVisible();
+  });
+
+  it('waits for a slow full-page Task and then focuses its title read control', async () => {
+    let resolveDetail!: (value: AxiosResponse<TaskDetail>) => void;
+    getSpy.mockImplementation(
+      () =>
+        new Promise((resolve) => (resolveDetail = resolve)) as Promise<AxiosResponse<TaskDetail>>
+    );
+    const consumeArrival = vi.fn();
+    const focusContext = {
+      pathname: '/tasks/7',
+      pendingArrival: {
+        id: 144,
+        from: '/tasks',
+        to: '/tasks/7',
+        resolveOverride: null,
+      },
+      getNavigationRevision: () => 0,
+      override: () => () => {},
+      consumeArrival,
+    } satisfies PageFocusContextValue;
+    const { Wrapper } = createWrapper();
+
+    render(
+      <PageFocusContext.Provider value={focusContext}>
+        <button type="button" data-task-back>
+          Back to Tasks
+        </button>
+        <TaskDetailSurface taskId={7} surface="page" />
+      </PageFocusContext.Provider>,
+      { wrapper: Wrapper }
+    );
+
+    expect(screen.getByText('Loading task details…')).toBeInTheDocument();
+    await waitFor(() => expect(getSpy).toHaveBeenCalledWith(7));
+    expect(consumeArrival).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveDetail(response(detail(7, 'Slow page task')));
+    });
+
+    const title = await screen.findByRole('button', { name: 'Task title: Slow page task' });
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(consumeArrival).toHaveBeenCalledWith(144);
+  });
+
+  it.each([
+    { status: 404, label: 'unavailable Task' },
+    { status: 503, label: 'failed Task load' },
+  ])('focuses Back to Tasks after an $label', async ({ status }) => {
+    getSpy.mockRejectedValue(
+      Object.assign(new Error('Task request failed'), {
+        isAxiosError: true,
+        response: { status },
+      })
+    );
+    const consumeArrival = vi.fn();
+    const focusContext = {
+      pathname: '/tasks/7',
+      pendingArrival: {
+        id: 145,
+        from: '/tasks',
+        to: '/tasks/7',
+        resolveOverride: null,
+      },
+      getNavigationRevision: () => 0,
+      override: () => () => {},
+      consumeArrival,
+    } satisfies PageFocusContextValue;
+    const { Wrapper } = createWrapper();
+
+    render(
+      <PageFocusContext.Provider value={focusContext}>
+        <button type="button" data-task-back>
+          Back to Tasks
+        </button>
+        <TaskDetailSurface taskId={7} surface="page" />
+      </PageFocusContext.Provider>,
+      { wrapper: Wrapper }
+    );
+
+    const back = screen.getByRole('button', { name: 'Back to Tasks' });
+    if (status === 404) {
+      expect(await screen.findByRole('alert')).toHaveTextContent(/task is unavailable/i);
+    } else {
+      expect(await screen.findByRole('button', { name: 'Retry task details' })).toBeVisible();
+    }
+    await waitFor(() => expect(back).toHaveFocus());
+    expect(consumeArrival).toHaveBeenCalledWith(145);
   });
 
   it.each(['panel', 'page'] as const)(

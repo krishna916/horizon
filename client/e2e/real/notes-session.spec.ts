@@ -2,7 +2,7 @@ import { request as playwrightRequest } from '@playwright/test';
 import { createApi } from '../support/api';
 import { expect, test, type Owner } from '../support/fixtures';
 import { settleRequests } from '../support/network';
-import { expireSession } from '../support/session';
+import { expireSession, waitForSignOut } from '../support/session';
 import { loginUser, registerUser } from '../support/users';
 import { expectUiInvariants } from '../support/ui-invariants';
 
@@ -38,9 +38,9 @@ async function signInThroughUi(
   await expect(page).not.toHaveURL(/\/login$/);
   // A changed URL can precede the rendered shell; wait for in-app navigation to be usable.
   await expect(page.getByRole('link', { name: 'Notes', exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('heading', { level: 1 })).toBeFocused();
   await expectUiInvariants(page, {
     step: 'after signing in through the UI',
-    allowBodyFocus: true,
     clockControlled: options.clockControlled,
   });
 }
@@ -155,13 +155,15 @@ test(
     await title.fill('Discard this unsent title');
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect(page.getByRole('dialog')).toContainText('Sign out with an unsaved note');
-    await page.getByRole('button', { name: 'Discard unsent changes and sign out' }).click();
+    await waitForSignOut(page, () =>
+      page.getByRole('button', { name: 'Discard unsent changes and sign out' }).click()
+    );
 
     await expect(page).toHaveURL(/\/login$/);
     await expect.poll(() => counts.logouts).toBe(1);
+    await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after signing out with unsaved Note changes',
-      allowBodyFocus: true,
       clockControlled: true,
     });
     expect(counts.patches).toBe(0);
@@ -255,7 +257,9 @@ test(
         clockControlled: true,
       });
       const saveResponse = page.waitForResponse((response) => isNotePatch(response, seeded.id));
-      await dialog.getByRole('button', { name: 'Wait for save and sign out' }).click();
+      const signOutCompletion = waitForSignOut(page, () =>
+        dialog.getByRole('button', { name: 'Wait for save and sign out' }).click()
+      );
       await patchSeen;
       expect(counts.patches).toBe(1);
       expect(counts.logouts).toBe(0);
@@ -263,11 +267,10 @@ test(
 
       releasePatch();
       expect((await saveResponse).status()).toBe(200);
-      await page.waitForURL(/\/login$/);
+      await signOutCompletion;
       await expect.poll(() => counts.logouts).toBe(1);
       await expectUiInvariants(page, {
         step: 'after saved Note sign out completed',
-        allowBodyFocus: true,
         clockControlled: true,
       });
     } finally {
@@ -321,12 +324,13 @@ test(
     await settleRequests(page);
     expect(counts.patches).toBe(0);
     expect(counts.logouts).toBe(0);
-    await page.getByRole('button', { name: 'Discard unsent changes and sign out' }).click();
+    await waitForSignOut(page, () =>
+      page.getByRole('button', { name: 'Discard unsent changes and sign out' }).click()
+    );
     await expect(page).toHaveURL(/\/login$/);
     await expect.poll(() => counts.logouts).toBe(1);
     await expectUiInvariants(page, {
       step: 'after discarding Note body changes on sign out',
-      allowBodyFocus: true,
       clockControlled: true,
     });
 
@@ -390,9 +394,9 @@ test(
     await page.clock.fastForward(1_100);
     expect((await rejectedPatch).status()).toBe(401);
     await expect(page).toHaveURL(/\/login$/);
+    await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after same-owner session expired',
-      allowBodyFocus: true,
       clockControlled: true,
     });
     await page.clock.resume();
@@ -401,10 +405,9 @@ test(
     const savedPatch = page.waitForResponse((response) => isNotePatch(response, seeded.id));
     await resumeRecoveredDraft(page, { clockControlled: true });
     await expect(title).toHaveValue('Recovered title');
-    // known defect #144: the Resume unsaved note link unmounts after route change.
+    await expect(page.getByRole('button', { name: 'Back to Notes', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after resuming saved Note draft',
-      allowBodyFocus: true,
       clockControlled: true,
     });
     expect((await savedPatch).status()).toBe(200);
@@ -438,9 +441,9 @@ test(
     await page.clock.fastForward(1_100);
     expect((await rejectedPatch).status()).toBe(401);
     await expect(page).toHaveURL(/\/login$/);
+    await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after other-owner session expired',
-      allowBodyFocus: true,
       clockControlled: true,
     });
     await page.clock.resume();
@@ -495,11 +498,12 @@ test(
       step: 'after opening explicit logout guard',
       clockControlled: true,
     });
-    await dialog.getByRole('button', { name: 'Discard unsent changes and sign out' }).click();
+    await waitForSignOut(page, () =>
+      dialog.getByRole('button', { name: 'Discard unsent changes and sign out' }).click()
+    );
     await expect(page).toHaveURL(/\/login$/);
     await expectUiInvariants(page, {
       step: 'after explicit logout discarded the draft',
-      allowBodyFocus: true,
       clockControlled: true,
     });
     await page.clock.resume();
@@ -511,10 +515,9 @@ test(
     await originalNoteLink.click();
     const restoredTitle = page.getByRole('textbox', { name: 'Note title' });
     await expect(restoredTitle).toHaveValue('Original title');
-    // known defect #144: the activated Note link unmounts after route change.
+    await expect(page.getByRole('button', { name: 'Back to Notes', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after reopening original Note after explicit logout',
-      allowBodyFocus: true,
       clockControlled: true,
     });
   }
@@ -541,9 +544,9 @@ test(
     await page.clock.fastForward(1_100);
     expect((await rejectedCreate).status()).toBe(401);
     await expect(page).toHaveURL(/\/login$/);
+    await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after session expired while creating new Note',
-      allowBodyFocus: true,
       clockControlled: true,
     });
     await page.clock.resume();
@@ -562,10 +565,9 @@ test(
     await page.getByRole('link', { name: 'Resume unsaved note' }).click();
     await expect(page).toHaveURL(/\/notes\/new$/);
     await expect(title).toHaveValue('Recovered new Note');
-    // known defect #144: the Resume unsaved note link unmounts after route change.
+    await expect(title).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after resuming expired new Note draft',
-      allowBodyFocus: true,
       clockControlled: true,
     });
 

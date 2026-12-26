@@ -37,6 +37,7 @@ export function AppNavigationDrawer({
           />
           <Dialog.Content
             aria-describedby={undefined}
+            data-navigation-drawer
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               const activeModal = findOpenModal(event.currentTarget as HTMLElement);

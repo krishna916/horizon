@@ -43,6 +43,7 @@ vi.mock('@/user/hooks/useLogoutUser', () => ({
 
 vi.mock('@/user/session/AuthSessionProvider', () => ({
   useAuthSession: () => mocks.auth,
+  useOptionalAuthSession: () => mocks.auth,
 }));
 
 // Mock `@tanstack/react-router` Link, useLocation, useNavigate

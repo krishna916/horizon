@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import type { AuthSessionPhase } from '@/user/session/AuthSessionProvider';
 import { useNoteList } from './queries';
@@ -9,6 +9,9 @@ import { NoteListRow } from './NoteListRow';
 import type { NoteCollection, NoteSort, NoteSummary, NoteViewMode } from './types';
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import { parseNoteId } from './noteNavigation';
+import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
+import { resolveNotesFocusTarget } from './notesFocusTarget';
+import type { PageArrival } from '@/lib/PageFocusContext';
 
 const skeletonIds = Array.from({ length: 8 }, (_, index) => `note-skeleton-${index + 1}`);
 type NotesListQuery = ReturnType<typeof useNoteList>;
@@ -144,17 +147,19 @@ function CollectionControls({
       <legend className="sr-only">Note collection</legend>
       <button
         type="button"
+        data-session-focus-key="notes-collection-active"
         aria-pressed={collection === 'active'}
         onClick={() => setCollection('active')}
-        className="inline-flex min-h-9 items-center gap-2 rounded-md px-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted"
+        className="inline-flex min-h-9 scroll-m-2 items-center gap-2 rounded-md px-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted"
       >
         Active <span className="text-xs text-muted-foreground">{counts?.active ?? 0}</span>
       </button>
       <button
         type="button"
+        data-session-focus-key="notes-collection-archived"
         aria-pressed={collection === 'archived'}
         onClick={() => setCollection('archived')}
-        className="inline-flex min-h-9 items-center gap-2 rounded-md px-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted"
+        className="inline-flex min-h-9 scroll-m-2 items-center gap-2 rounded-md px-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted"
       >
         Archived <span className="text-xs text-muted-foreground">{counts?.archived ?? 0}</span>
       </button>
@@ -176,6 +181,7 @@ function SortControl({
       </label>
       <select
         id="notes-sort"
+        data-session-focus-key="notes-sort"
         aria-label="Sort notes"
         value={sort}
         onChange={(event) => setSort(event.currentTarget.value as NoteSort)}
@@ -201,6 +207,7 @@ function ViewControls({
       <legend className="sr-only">Note view</legend>
       <button
         type="button"
+        data-session-focus-key="notes-view-cards"
         aria-pressed={view === 'cards'}
         onClick={() => setView('cards')}
         className="min-h-8 rounded px-3 text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted"
@@ -209,6 +216,7 @@ function ViewControls({
       </button>
       <button
         type="button"
+        data-session-focus-key="notes-view-list"
         aria-pressed={view === 'list'}
         onClick={() => setView('list')}
         className="min-h-8 rounded px-3 text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted"
@@ -312,6 +320,7 @@ function NoteResults({
         <div className="mt-8 flex justify-center">
           <button
             type="button"
+            data-session-focus-key="notes-load-more"
             disabled={query.isFetchingNextPage}
             onClick={() => void query.fetchNextPage()}
             className="min-h-10 rounded-md border border-border px-4 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-60"
@@ -327,7 +336,7 @@ function NoteResults({
 export function NotesWorkspacePage() {
   const { phase, verifiedUserId, verifySession } = useAuthSession();
   const recoveryContext = useNoteDraftRecovery();
-  const { state, setCollection, setSort, setView, rememberScroll } = useNotesBrowse();
+  const { state, setCollection, setSort, setView, getScrollTop, rememberScroll } = useNotesBrowse();
   const userId = phase === 'verified' ? (verifiedUserId ?? undefined) : undefined;
   const query = useNoteList(userId, state.collection, state.sort);
   const rootRef = useRef<HTMLElement>(null);
@@ -354,13 +363,13 @@ export function NotesWorkspacePage() {
   }, [rememberScroll]);
 
   useLayoutEffect(() => {
-    if (!query.isSuccess || restoredRef.current) return;
+    if (!(query.isSuccess || query.isError) || restoredRef.current) return;
     const main = getMain(rootRef.current);
     if (!main) return;
     mainRef.current = main;
-    if (main.scrollTop !== state.scrollTop) main.scrollTop = state.scrollTop;
+    if (main.scrollTop !== getScrollTop()) main.scrollTop = getScrollTop();
     restoredRef.current = true;
-  }, [query.isSuccess, state.scrollTop]);
+  }, [getScrollTop, query.isError, query.isSuccess]);
 
   useLayoutEffect(() => {
     const browseKey = `${state.collection}:${state.sort}`;
@@ -382,8 +391,22 @@ export function NotesWorkspacePage() {
       return;
     }
 
-    if (main !== null) main.scrollTop = state.scrollTop;
-  }, [phase, rememberScroll, state.scrollTop]);
+    if (main !== null) main.scrollTop = getScrollTop();
+  }, [getScrollTop, phase, rememberScroll]);
+
+  const resolvePageFocusTarget = useCallback((arrival: PageArrival): HTMLElement | null => {
+    const noteId =
+      arrival.preferredNoteId ?? /^\/notes\/([1-9]\d*)\/?$/.exec(arrival.from)?.[1] ?? null;
+    return resolveNotesFocusTarget(noteId);
+  }, []);
+  usePageFocusTarget(
+    '/notes',
+    resolvePageFocusTarget,
+    phase === 'verified' &&
+      userId !== undefined &&
+      (query.isSuccess || query.isError) &&
+      !query.isFetching
+  );
 
   return (
     <>
@@ -393,7 +416,8 @@ export function NotesWorkspacePage() {
             <div>
               <h1
                 id="notes-heading"
-                className="text-4xl font-medium leading-tight tracking-tight text-foreground"
+                tabIndex={-1}
+                className="scroll-m-2 text-4xl font-medium leading-tight tracking-tight text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 Notes
               </h1>
@@ -401,6 +425,7 @@ export function NotesWorkspacePage() {
             </div>
             <Link
               to="/notes/new"
+              data-session-focus-key="notes-new"
               state={{ horizonNoteNavigation: { kind: 'from-workspace' } }}
               className="inline-flex min-h-10 items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >

@@ -18,6 +18,9 @@ interface TaskSplitViewProps {
   readonly isOpen: boolean;
   readonly listRatio: number;
   readonly onListRatioChange: (ratio: number) => void;
+  readonly getListScrollTop?: () => number;
+  readonly onListScrollChange?: (scrollTop: number) => void;
+  readonly onOverlayWidthChange?: (isOverlay: boolean) => void;
   readonly onCloseOverlay?: () => void;
   readonly focusTaskTitle?: boolean;
   readonly focusCreateTitle?: boolean;
@@ -160,12 +163,28 @@ function restoreScrollPositions(snapshot: LayoutTransitionSnapshot, host: HTMLEl
   }
 }
 
+function keepFocusedListControlVisible(
+  listPane: HTMLElement | null,
+  activeElement: Element | null
+): void {
+  if (
+    activeElement instanceof HTMLElement &&
+    listPane?.contains(activeElement) &&
+    typeof activeElement.scrollIntoView === 'function'
+  ) {
+    activeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
 export function TaskSplitView({
   list,
   detail,
   isOpen,
   listRatio,
   onListRatioChange,
+  getListScrollTop,
+  onListScrollChange,
+  onOverlayWidthChange,
   onCloseOverlay = () => {},
   focusTaskTitle = false,
   focusCreateTitle = false,
@@ -204,6 +223,14 @@ export function TaskSplitView({
   const detailHostRef = useRef(detailHost);
   const isOpenRef = useRef(isOpen);
   const previousIsOpenRef = useRef(isOpen);
+
+  useLayoutEffect(() => {
+    const listPane = listPaneRef.current;
+    const listScrollTop = getListScrollTop?.();
+    if (listPane && listScrollTop !== undefined && listPane.scrollTop !== listScrollTop) {
+      listPane.scrollTop = listScrollTop;
+    }
+  }, [getListScrollTop]);
 
   useLayoutEffect(() => {
     taskDraftGuardTokenRef.current = taskDraftGuardToken;
@@ -254,16 +281,13 @@ export function TaskSplitView({
     const observer = new ResizeObserver((entries) => {
       const activeElement = document.activeElement;
       const listPane = listPaneRef.current;
-      if (
-        activeElement instanceof HTMLElement &&
-        listPane?.contains(activeElement) &&
-        typeof activeElement.scrollIntoView === 'function'
-      ) {
-        activeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      }
+      const listPaneResized = entries.some((entry) => entry.target === listPane);
+      if (listPaneResized) keepFocusedListControlVisible(listPane, activeElement);
 
-      const width = entries[0]?.contentRect.width;
+      const workspaceWidthEntry = entries.find((entry) => entry.target === workspace);
+      const width = workspaceWidthEntry?.contentRect.width;
       if (width === undefined) return;
+      onOverlayWidthChange?.(width > 0 && width < OVERLAY_BELOW_PX);
 
       const previousWidth = previousMeasuredWidthRef.current;
       previousMeasuredWidthRef.current = width;
@@ -293,8 +317,9 @@ export function TaskSplitView({
       setWorkspaceWidth(width);
     });
     observer.observe(workspace);
+    if (listPaneRef.current) observer.observe(listPaneRef.current);
     return () => observer.disconnect();
-  }, []);
+  }, [onOverlayWidthChange]);
 
   useEffect(() => {
     if (!layoutTransition) return;
@@ -528,6 +553,7 @@ export function TaskSplitView({
       <div
         ref={listPaneRef}
         data-testid="task-list-pane"
+        onScroll={(event) => onListScrollChange?.(event.currentTarget.scrollTop)}
         className={`min-h-0 min-w-0 overflow-y-auto ${atOverlayWidth || !isOpen ? 'flex-1' : 'shrink-0'}`}
         style={{ width: atOverlayWidth || !isOpen ? undefined : `${listPixels}px` }}
       >

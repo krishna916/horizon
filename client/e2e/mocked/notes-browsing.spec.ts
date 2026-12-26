@@ -375,19 +375,76 @@ test('keeps paginated pages and browse scroll after a long detail visit', async 
   await main.evaluate((element) => {
     element.scrollTop = 320;
   });
-  await page.getByRole('link', { name: /Note 040/ }).evaluate((element) => {
-    (element as HTMLAnchorElement).click();
-  });
-  await expect(page).toHaveURL(/\/notes\/40$/);
-  await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue('Owner 1 note 40');
+  const visibleHref = await main.evaluate((element, selector) => {
+    const bounds = element.getBoundingClientRect();
+    const top = bounds.top + element.clientTop + 10;
+    const bottom = bounds.top + element.clientTop + element.clientHeight - 10;
+    return (
+      Array.from(element.querySelectorAll<HTMLAnchorElement>(selector))
+        .find((link) => {
+          const rect = link.getBoundingClientRect();
+          return rect.top >= top && rect.bottom <= bottom;
+        })
+        ?.getAttribute('href') ?? null
+    );
+  }, cardLinkSelector);
+  if (visibleHref === null) throw new Error('A Note card should be fully visible at scrollTop 320');
+  const noteId = Number(visibleHref.split('/').at(-1));
+  const noteLink = page.locator(`a[href="${visibleHref}"]`);
+  await expect(noteLink).toBeInViewport({ ratio: 1 });
+  await noteLink.click();
+  await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
+  await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(
+    `Owner 1 note ${noteId}`
+  );
   await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(0);
 
   await page.clock.fastForward(5 * 60 * 1000 + 1);
   await page.goBack();
   await expect(page).toHaveURL(/\/notes\/?$/);
-  await expect(page.getByRole('heading', { name: 'Note 040' })).toBeVisible();
+  await expect(noteLink).toBeFocused();
+  await expect(noteLink).toBeInViewport({ ratio: 1 });
   await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(320);
   expect(api.listRequests).toHaveLength(2);
+  expect(api.detailRequests).toEqual([noteId]);
+});
+
+test('scrolls a returned off-screen Note card into view after a long detail visit', async ({
+  page,
+}) => {
+  await installNotesApi(page);
+  await page.setViewportSize({ width: 1440, height: 420 });
+  await page.goto('/notes');
+  await page.getByRole('button', { name: 'Load more notes' }).click();
+  await expect(page.getByRole('heading', { name: 'Note 040' })).toBeVisible();
+
+  const main = page.locator('main');
+  await main.evaluate((element) => {
+    element.scrollTop = 320;
+  });
+  await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(320);
+  const noteLink = page.locator('a[href="/notes/40"]');
+  await expect(noteLink).not.toBeInViewport({ ratio: 1 });
+  await noteLink.evaluate((element) => {
+    (element as HTMLAnchorElement).click();
+  });
+  await expect(page).toHaveURL(/\/notes\/40$/);
+  await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue('Owner 1 note 40');
+  await page.goBack();
+  await expect(page).toHaveURL(/\/notes\/?$/);
+  await expect(noteLink).toBeFocused();
+  await expect(noteLink).toBeInViewport({ ratio: 1 });
+  const visibleInMain = await noteLink.evaluate((element) => {
+    const main = element.closest('main');
+    if (!(main instanceof HTMLElement)) return false;
+    const mainBounds = main.getBoundingClientRect();
+    const bounds = element.getBoundingClientRect();
+    return (
+      bounds.top >= mainBounds.top + main.clientTop + 4 &&
+      bounds.bottom <= mainBounds.top + main.clientTop + main.clientHeight - 4
+    );
+  });
+  expect(visibleInMain).toBe(true);
 });
 
 test('persists only the view for one owner and handles blocked storage', async ({ page }) => {

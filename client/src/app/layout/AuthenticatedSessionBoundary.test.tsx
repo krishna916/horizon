@@ -1,11 +1,15 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
 import type { ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { userApi } from '@/user/api';
+import { PageFocusContext } from '@/lib/PageFocusContext';
+import type { PageFocusContextValue } from '@/lib/PageFocusContext';
+import { isValidFocusTarget } from '@/lib/focus';
+import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 import { SESSION_MARKER_KEY } from '@/user/session/sessionMarker';
-import { AuthSessionProvider } from '@/user/session/AuthSessionProvider';
+import { AuthSessionProvider, useAuthSession } from '@/user/session/AuthSessionProvider';
 import { AuthenticatedSessionBoundary } from './AuthenticatedSessionBoundary';
 
 const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
@@ -28,16 +32,31 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function renderBoundary(children: ReactNode) {
+function setDocumentVisibility(visibilityState: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: visibilityState,
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+function renderBoundary(children: ReactNode, strictMode = false) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const tree = (
     <QueryClientProvider client={queryClient}>
       <AuthSessionProvider>
         <AuthenticatedSessionBoundary>{children}</AuthenticatedSessionBoundary>
       </AuthSessionProvider>
     </QueryClientProvider>
   );
+  return render(strictMode ? <StrictMode>{tree}</StrictMode> : tree);
 }
+
+beforeEach(() => {
+  vi.mocked(userApi.getCurrentUser).mockReset();
+  navigate.mockReset();
+  localStorage.clear();
+});
 
 describe('AuthenticatedSessionBoundary', () => {
   it('hides private content from visual and accessibility navigation while verifying', async () => {
@@ -103,6 +122,920 @@ describe('AuthenticatedSessionBoundary', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'changed draft' })).toBeVisible()
     );
+  });
+
+  it('restores a focused text selection after same-owner verification', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    renderBoundary(<input aria-label="Task title" defaultValue="First " />);
+    const title = (await screen.findByRole('textbox', { name: 'Task title' })) as HTMLInputElement;
+    title.focus();
+    title.setSelectionRange(6, 6);
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    title.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(title.value).toBe('First ');
+    expect(title.selectionStart).toBe(6);
+    expect(title.selectionEnd).toBe(6);
+  });
+
+  it('does not restore a previously focused control when a check starts from body', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    renderBoundary(<input aria-label="Task title" defaultValue="First" />);
+    const title = (await screen.findByRole('textbox', { name: 'Task title' })) as HTMLInputElement;
+    title.focus();
+    title.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => setDocumentVisibility('hidden'));
+    act(() => setDocumentVisibility('visible'));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    expect(document.activeElement).toBe(document.body);
+    expect(title).not.toHaveFocus();
+  });
+
+  it('captures the current control when a prior visibility event started no check', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    renderBoundary(
+      <>
+        <input aria-label="Earlier title" defaultValue="Earlier" />
+        <input aria-label="Current title" defaultValue="Current" />
+      </>
+    );
+    const earlier = (await screen.findByRole('textbox', {
+      name: 'Earlier title',
+    })) as HTMLInputElement;
+    const current = screen.getByRole('textbox', { name: 'Current title' }) as HTMLInputElement;
+    earlier.focus();
+    act(() => setDocumentVisibility('hidden'));
+    current.focus();
+    act(() => setDocumentVisibility('visible'));
+
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    current.blur();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(current).toHaveFocus());
+    expect(earlier).not.toHaveFocus();
+  });
+
+  it('focuses Retry when a check from body fails and leaves body after retry succeeds', async () => {
+    const retry = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockRejectedValueOnce(new Error('network'))
+      .mockReturnValueOnce(retry.promise);
+    renderBoundary(<button>Private control</button>);
+    await screen.findByRole('button', { name: 'Private control' });
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    const retryButton = await screen.findByRole('button', {
+      name: 'Retry session verification',
+    });
+    await waitFor(() => expect(retryButton).toHaveFocus());
+
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    await act(async () =>
+      retry.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(screen.getByTestId('private-content')).not.toHaveAttribute('inert'));
+    expect(document.activeElement).toBe(document.body);
+    expect(screen.getByRole('button', { name: 'Private control' })).not.toHaveFocus();
+  });
+
+  it('keeps the first focus capture when focus and visibility events overlap', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const superseding = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(superseding.promise);
+    renderBoundary(<input aria-label="Note title" defaultValue="First " />);
+    const title = (await screen.findByRole('textbox', { name: 'Note title' })) as HTMLInputElement;
+    title.focus();
+    title.setSelectionRange(6, 6);
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    title.blur();
+    act(() => {
+      localStorage.setItem(SESSION_MARKER_KEY, 'same-owner-return');
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: SESSION_MARKER_KEY,
+          newValue: 'same-owner-return',
+        })
+      );
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(vi.mocked(userApi.getCurrentUser)).toHaveBeenCalledTimes(3));
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+    await act(async () =>
+      superseding.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(title.selectionStart).toBe(6);
+    expect(vi.mocked(userApi.getCurrentUser)).toHaveBeenCalledTimes(3);
+  });
+
+  it('focuses Retry session verification on failure and restores the original input after retry', async () => {
+    const retry = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockRejectedValueOnce(new Error('network'))
+      .mockReturnValueOnce(retry.promise);
+    renderBoundary(<input aria-label="Note title" defaultValue="First" />);
+    const title = (await screen.findByRole('textbox', { name: 'Note title' })) as HTMLInputElement;
+    title.focus();
+    title.setSelectionRange(5, 5);
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    title.blur();
+    const retryButton = await screen.findByRole('button', {
+      name: 'Retry session verification',
+    });
+    await waitFor(() => expect(retryButton).toHaveFocus());
+
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    await act(async () =>
+      retry.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(title.selectionStart).toBe(5);
+  });
+
+  it('restores the TipTap selection after the verified app is exposed again', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    renderBoundary(
+      <div
+        role="textbox"
+        aria-label="Note content editor"
+        contentEditable
+        suppressContentEditableWarning
+      >
+        <p>before after</p>
+      </div>
+    );
+    const editor = await screen.findByRole('textbox', { name: 'Note content editor' });
+    const text = editor.querySelector('p')?.firstChild;
+    expect(text).not.toBeNull();
+    editor.focus();
+    const selection = document.getSelection();
+    const range = document.createRange();
+    range.setStart(text!, 6);
+    range.collapse(true);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(document.getSelection()?.anchorNode).toBe(text);
+    expect(document.getSelection()?.anchorOffset).toBe(6);
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    editor.blur();
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(editor).toHaveFocus());
+    expect(document.getSelection()?.anchorNode).toBe(text);
+    expect(document.getSelection()?.anchorOffset).toBe(6);
+  });
+
+  it('remains StrictMode-safe when a tab return restores the focused field', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue({
+      data: { id: 1, email: 'one@example.com' },
+    } as Awaited<ReturnType<typeof userApi.getCurrentUser>>);
+    renderBoundary(<input aria-label="StrictMode title" defaultValue="Draft" />, true);
+    const title = (await screen.findByRole('textbox', {
+      name: 'StrictMode title',
+    })) as HTMLInputElement;
+    await waitFor(() => expect(screen.getByTestId('private-content')).not.toHaveAttribute('inert'));
+    vi.mocked(userApi.getCurrentUser).mockReturnValueOnce(pending.promise);
+    title.focus();
+    title.setSelectionRange(5, 5);
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    title.blur();
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(title.selectionStart).toBe(5);
+  });
+
+  it('does not steal focus after the user moves to a control outside private content', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <AuthenticatedSessionBoundary>
+            <input aria-label="Task title" defaultValue="Draft" />
+          </AuthenticatedSessionBoundary>
+          <button type="button">Outside private content</button>
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    const title = (await screen.findByRole('textbox', { name: 'Task title' })) as HTMLInputElement;
+    const outside = screen.getByRole('button', { name: 'Outside private content' });
+    title.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    title.blur();
+    outside.focus();
+    expect(outside).toHaveFocus();
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    expect(outside).toHaveFocus();
+  });
+
+  it('finds a replaced Note card by id after restoring the Notes list', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    let replaceCard: () => void = () => undefined;
+    function NoteCard() {
+      const [version, setVersion] = useState(0);
+      replaceCard = () => setVersion((current) => current + 1);
+      return (
+        <article data-note-id="41" key={version}>
+          <a href="/notes/41">Note card</a>
+        </article>
+      );
+    }
+    const pageFocus: PageFocusContextValue = {
+      pathname: '/notes',
+      pendingArrival: null,
+      getNavigationRevision: () => 0,
+      override: () => () => undefined,
+      consumeArrival: () => undefined,
+      resolveCurrentTarget: (_from, noteId) =>
+        document.querySelector<HTMLElement>(`[data-note-id="${noteId}"] a[href]`),
+    };
+    render(
+      <PageFocusContext.Provider value={pageFocus}>
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <AuthSessionProvider>
+            <AuthenticatedSessionBoundary>
+              <NoteCard />
+            </AuthenticatedSessionBoundary>
+          </AuthSessionProvider>
+        </QueryClientProvider>
+      </PageFocusContext.Provider>
+    );
+    const originalCard = await screen.findByRole('link', { name: 'Note card' });
+    originalCard.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    originalCard.blur();
+    act(() => replaceCard());
+    const returnedCard = document.querySelector('[data-note-id="41"] a[href]');
+    expect(returnedCard).not.toBeNull();
+    expect(returnedCard).not.toBe(originalCard);
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(returnedCard).toHaveFocus());
+  });
+
+  it('falls back to the Notes heading when the captured Note card is gone', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    let removeCard: () => void = () => undefined;
+    function NotesSurface() {
+      const [cardIsPresent, setCardIsPresent] = useState(true);
+      removeCard = () => setCardIsPresent(false);
+      return (
+        <>
+          {cardIsPresent && (
+            <article data-note-id="41">
+              <a href="/notes/41">Note card</a>
+            </article>
+          )}
+          <h1 id="notes-heading" tabIndex={-1}>
+            Notes
+          </h1>
+        </>
+      );
+    }
+    const pageFocus: PageFocusContextValue = {
+      pathname: '/notes',
+      pendingArrival: null,
+      getNavigationRevision: () => 0,
+      override: () => () => undefined,
+      consumeArrival: () => undefined,
+      resolveCurrentTarget: () => document.querySelector<HTMLElement>('#notes-heading'),
+    };
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <PageFocusContext.Provider value={pageFocus}>
+        <QueryClientProvider client={queryClient}>
+          <AuthSessionProvider>
+            <AuthenticatedSessionBoundary>
+              <NotesSurface />
+            </AuthenticatedSessionBoundary>
+          </AuthSessionProvider>
+        </QueryClientProvider>
+      </PageFocusContext.Provider>
+    );
+    const card = await screen.findByRole('link', { name: 'Note card' });
+    card.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    card.blur();
+    act(() => removeCard());
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Notes' })).toHaveFocus());
+  });
+
+  it('returns focus from a closed navigation drawer to its trigger', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    function DrawerSurface() {
+      const { phase } = useAuthSession();
+      return (
+        <>
+          <button type="button" aria-label="Open navigation">
+            Open navigation
+          </button>
+          <h1 tabIndex={-1}>Tasks</h1>
+          {phase === 'verified' && (
+            <div role="dialog" aria-label="Navigation" data-navigation-drawer>
+              <button type="button">Close navigation</button>
+            </div>
+          )}
+        </>
+      );
+    }
+    renderBoundary(<DrawerSurface />);
+    const close = await screen.findByRole('button', { name: 'Close navigation' });
+    close.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    await waitFor(() => expect(close).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Open navigation' })).toHaveFocus()
+    );
+  });
+
+  it('uses the page target when the closed navigation drawer trigger is unavailable', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    function DrawerSurface() {
+      const { phase } = useAuthSession();
+      return (
+        <>
+          <button type="button" aria-label="Open navigation" hidden>
+            Open navigation
+          </button>
+          <h1 id="tasks-heading" tabIndex={-1}>
+            Tasks
+          </h1>
+          {phase === 'verified' && (
+            <div role="dialog" aria-label="Navigation" data-navigation-drawer>
+              <button type="button">Close navigation</button>
+            </div>
+          )}
+        </>
+      );
+    }
+    const pageFocus: PageFocusContextValue = {
+      pathname: '/tasks',
+      pendingArrival: null,
+      getNavigationRevision: () => 0,
+      override: () => () => undefined,
+      consumeArrival: () => undefined,
+      resolveCurrentTarget: () => document.querySelector<HTMLElement>('#tasks-heading'),
+    };
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <PageFocusContext.Provider value={pageFocus}>
+        <QueryClientProvider client={queryClient}>
+          <AuthSessionProvider>
+            <AuthenticatedSessionBoundary>
+              <DrawerSurface />
+            </AuthenticatedSessionBoundary>
+          </AuthSessionProvider>
+        </QueryClientProvider>
+      </PageFocusContext.Provider>
+    );
+    const close = await screen.findByRole('button', { name: 'Close navigation' });
+    close.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    await waitFor(() => expect(close).not.toBeInTheDocument());
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Tasks' })).toHaveFocus());
+  });
+
+  it('uses the current page target when the captured element is gone', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    let pageTarget: HTMLHeadingElement | null = null;
+    let removeOriginal: () => void = () => undefined;
+    const pageFocus: PageFocusContextValue = {
+      pathname: '/tasks/41',
+      pendingArrival: null,
+      getNavigationRevision: () => 0,
+      override: () => () => undefined,
+      consumeArrival: () => undefined,
+      resolveCurrentTarget: () => pageTarget,
+    };
+    function Surface() {
+      const [originalIsPresent, setOriginalIsPresent] = useState(true);
+      removeOriginal = () => setOriginalIsPresent(false);
+      return (
+        <>
+          {originalIsPresent && <input aria-label="Task title" defaultValue="Draft" />}
+          <h1
+            ref={(element) => {
+              pageTarget = element;
+            }}
+            tabIndex={-1}
+          >
+            Current page target
+          </h1>
+        </>
+      );
+    }
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <PageFocusContext.Provider value={pageFocus}>
+        <QueryClientProvider client={queryClient}>
+          <AuthSessionProvider>
+            <AuthenticatedSessionBoundary>
+              <Surface />
+            </AuthenticatedSessionBoundary>
+          </AuthSessionProvider>
+        </QueryClientProvider>
+      </PageFocusContext.Provider>
+    );
+    const title = (await screen.findByRole('textbox', { name: 'Task title' })) as HTMLInputElement;
+    title.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    title.blur();
+    act(() => removeOriginal());
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(pageTarget).toHaveFocus());
+  });
+
+  it('does not restore the previous owner element after the verified owner changes', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    renderBoundary(<input aria-label="Account A title" defaultValue="Private draft A" />);
+    const title = (await screen.findByRole('textbox', {
+      name: 'Account A title',
+    })) as HTMLInputElement;
+    title.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    title.blur();
+    await act(async () =>
+      pending.resolve({ data: { id: 2, email: 'two@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(screen.getByTestId('private-content')).not.toHaveAttribute('inert'));
+    expect(title).not.toHaveFocus();
+  });
+
+  it('leaves focus alone when the app had no focused control before a tab return', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    renderBoundary(<button>Task row</button>);
+    await screen.findByRole('button', { name: 'Task row' });
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('keeps return focus inside an open modal when the captured page control is outside it', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    let openDialog: () => void = () => undefined;
+    function DialogPortal() {
+      const [open, setOpen] = useState(false);
+      openDialog = () => setOpen(true);
+      return open ? (
+        <div role="dialog" aria-label="Confirmation" data-state="open">
+          <button type="button">Dialog first control</button>
+        </div>
+      ) : null;
+    }
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <AuthenticatedSessionBoundary>
+            <input aria-label="Task title" defaultValue="Draft" />
+          </AuthenticatedSessionBoundary>
+          <DialogPortal />
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    const title = (await screen.findByRole('textbox', { name: 'Task title' })) as HTMLInputElement;
+    title.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    title.blur();
+    act(() => openDialog());
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Dialog first control' })).toHaveFocus()
+    );
+  });
+
+  it('drops tab-return focus when a page change starts during the session check', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    let navigationRevision = 0;
+    const valueFor = (pathname: string): PageFocusContextValue => ({
+      pathname,
+      pendingArrival:
+        pathname === '/today'
+          ? { id: 1, from: '/tasks/41', to: '/today', resolveOverride: null }
+          : null,
+      getNavigationRevision: () => navigationRevision,
+      override: () => () => undefined,
+      consumeArrival: () => undefined,
+      resolveCurrentTarget: () => null,
+    });
+    function TodayPage() {
+      const [heading, setHeading] = useState<HTMLHeadingElement | null>(null);
+      usePageFocusTarget('/today', () => heading);
+      return (
+        <h1 ref={setHeading} tabIndex={-1}>
+          Today destination
+        </h1>
+      );
+    }
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const boundary = (pathname: string) => (
+      <PageFocusContext.Provider value={valueFor(pathname)}>
+        <QueryClientProvider client={queryClient}>
+          <AuthSessionProvider>
+            <AuthenticatedSessionBoundary>
+              {pathname === '/today' ? (
+                <TodayPage />
+              ) : (
+                <input aria-label="Old page field" defaultValue="Old draft" />
+              )}
+            </AuthenticatedSessionBoundary>
+          </AuthSessionProvider>
+        </QueryClientProvider>
+      </PageFocusContext.Provider>
+    );
+    const rendered = render(boundary('/tasks/41'));
+    const oldField = (await screen.findByRole('textbox', {
+      name: 'Old page field',
+    })) as HTMLInputElement;
+    oldField.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    oldField.blur();
+    navigationRevision = 1;
+    rendered.rerender(boundary('/today'));
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(screen.getByTestId('private-content')).not.toHaveAttribute('inert'));
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'Today destination' })).toHaveFocus()
+    );
+  });
+
+  it('settles private transitions before restoring a rebuilt control by its stable key', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    let replaceTarget = () => {};
+    let focusSawTransitionSuppression = false;
+    function RebuiltTarget() {
+      const [generation, setGeneration] = useState(0);
+      replaceTarget = () => setGeneration((current) => current + 1);
+      return (
+        <button
+          key={generation}
+          data-session-focus-key="notes-new"
+          style={{ transition: 'all 250ms' }}
+          onFocus={() => {
+            focusSawTransitionSuppression = Boolean(
+              document
+                .querySelector('[data-testid="private-content"]')
+                ?.hasAttribute('data-session-focus-settling')
+            );
+          }}
+        >
+          New note
+        </button>
+      );
+    }
+    renderBoundary(<RebuiltTarget />);
+    const original = await screen.findByRole('button', { name: 'New note' });
+    original.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    original.blur();
+    act(() => replaceTarget());
+    const replacement = screen
+      .getByTestId('private-content')
+      .querySelector<HTMLButtonElement>('[data-session-focus-key="notes-new"]');
+    expect(replacement).not.toBeNull();
+    expect(replacement).not.toBe(original);
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(replacement).toHaveFocus());
+    expect(focusSawTransitionSuppression).toBe(true);
+    expect(screen.getByTestId('private-content')).not.toHaveAttribute(
+      'data-session-focus-settling'
+    );
+  });
+
+  it('restores focus to the captured opacity-zero switch but not to other hidden candidates', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    renderBoundary(
+      <>
+        <input type="checkbox" role="switch" aria-label="Archived tasks" style={{ opacity: 0 }} />
+        <button aria-label="Other hidden candidate" style={{ opacity: 0 }} />
+      </>
+    );
+    const privateContent = screen.getByTestId('private-content');
+    await waitFor(() => expect(privateContent).not.toHaveAttribute('inert'));
+    const archivedSwitch = screen
+      .getByTestId('private-content')
+      .querySelector<HTMLInputElement>('[role="switch"][aria-label="Archived tasks"]');
+    if (!archivedSwitch) throw new Error('The Archived tasks switch must be rendered.');
+    expect(isValidFocusTarget(archivedSwitch, undefined, { allowOpacityZero: true })).toBe(true);
+    archivedSwitch.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    archivedSwitch.blur();
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    expect(isValidFocusTarget(archivedSwitch, undefined, { allowOpacityZero: true })).toBe(true);
+    await waitFor(() => expect(archivedSwitch).toHaveFocus());
+    expect(isValidFocusTarget(screen.getByRole('button', { name: 'Other hidden candidate' }))).toBe(
+      false
+    );
+  });
+
+  it("restores a rebuilt Note action only for the same Note's stable key", async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    let replaceTarget = () => {};
+    function RebuiltNoteActions() {
+      const [generation, setGeneration] = useState(0);
+      replaceTarget = () => setGeneration((current) => current + 1);
+      return (
+        <>
+          <div data-note-id="41">
+            <button
+              key={generation}
+              data-session-focus-key="notes-more-actions"
+              aria-label="More actions for first Note"
+            />
+          </div>
+          <div data-note-id="42">
+            <button
+              data-session-focus-key="notes-more-actions"
+              aria-label="More actions for another Note"
+            />
+          </div>
+        </>
+      );
+    }
+    renderBoundary(<RebuiltNoteActions />);
+    const privateContent = screen.getByTestId('private-content');
+    await waitFor(() => expect(privateContent).not.toHaveAttribute('inert'));
+    const original = privateContent.querySelector<HTMLButtonElement>(
+      '[data-note-id="41"] [data-session-focus-key]'
+    );
+    const otherNoteAction = privateContent.querySelector<HTMLButtonElement>(
+      '[data-note-id="42"] [data-session-focus-key]'
+    );
+    expect(original).not.toBeNull();
+    expect(otherNoteAction).not.toBeNull();
+    original?.focus();
+    expect(original).toHaveFocus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(privateContent).toHaveAttribute('inert'));
+    original?.blur();
+    act(() => replaceTarget());
+    const replacement = privateContent.querySelector<HTMLButtonElement>(
+      '[data-note-id="41"] [data-session-focus-key]'
+    );
+    expect(replacement).not.toBe(original);
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(replacement).toHaveFocus());
+    expect(otherNoteAction).not.toHaveFocus();
   });
 
   it('navigates to Login when the session is confirmed unauthenticated', async () => {

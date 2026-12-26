@@ -21,12 +21,16 @@ export function NoteCard({ note }: { readonly note: NoteSummary }) {
   const visibleTags = tags.slice(0, 2);
 
   return (
-    <article data-note-row className="relative min-w-0 max-h-[440px] self-start">
+    <article
+      data-note-row
+      data-note-id={note.id}
+      className="relative min-w-0 max-h-[440px] self-start"
+    >
       <Link
         to="/notes/$id"
         params={{ id: String(note.id) }}
         state={{ horizonNoteNavigation: { kind: 'from-workspace', noteId: note.id } }}
-        className="flex max-h-[440px] min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-sm transition-colors hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex max-h-[440px] min-w-0 scroll-m-2 flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-sm transition-colors hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <div className="flex min-h-0 flex-1 flex-col p-[21px]">
           <h2 className="note-card-title break-words pr-8 text-lg font-medium leading-6 text-foreground">

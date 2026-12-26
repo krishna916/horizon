@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useRef, useState } from 'react';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { useNoteModal } from './useNoteModal';
 
 function ModalFocusHarness({
@@ -66,7 +66,79 @@ function BusyModalFocusHarness() {
   );
 }
 
+function NavigatingModalFocusHarness() {
+  const [open, setOpen] = useState(false);
+  const dialogRef = useNoteModal(open, () => setOpen(false));
+
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open modal before navigation
+      </button>
+      {open && (
+        <dialog ref={dialogRef}>
+          <button
+            type="button"
+            onClick={() => {
+              window.history.pushState({}, '', '/next');
+              setOpen(false);
+            }}
+          >
+            Navigate away
+          </button>
+        </dialog>
+      )}
+    </>
+  );
+}
+
+function NewNoteModalFocusHarness({
+  promotionMarker,
+}: {
+  readonly promotionMarker: 'matching' | 'stale' | 'none';
+}) {
+  const [open, setOpen] = useState(false);
+  const dialogRef = useNoteModal(open, () => setOpen(false));
+
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open new Note guard
+      </button>
+      {open && (
+        <dialog ref={dialogRef}>
+          <button
+            type="button"
+            onClick={() => {
+              window.history.replaceState(
+                promotionMarker === 'none'
+                  ? {}
+                  : {
+                      horizonNotePromotion: {
+                        noteId: 123,
+                        fromLocationKey:
+                          promotionMarker === 'matching' ? 'new-note-key' : 'older-entry-key',
+                      },
+                    },
+                '',
+                '/notes/123'
+              );
+              setOpen(false);
+            }}
+          >
+            Navigate from New note to saved Note
+          </button>
+        </dialog>
+      )}
+    </>
+  );
+}
+
 describe('useNoteModal', () => {
+  beforeEach(() => {
+    window.history.replaceState({}, '', '/');
+  });
+
   it('uses its fallback when a connected opener became disabled before close', () => {
     render(<ModalFocusHarness />);
     const opener = screen.getByRole('button', { name: 'Open modal' });
@@ -105,6 +177,53 @@ describe('useNoteModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
 
     expect(screen.getByRole('button', { name: 'Files fallback' })).not.toHaveFocus();
+  });
+
+  it('does not restore a connected opener after its page has changed', () => {
+    render(<NavigatingModalFocusHarness />);
+    const opener = screen.getByRole('button', { name: 'Open modal before navigation' });
+    opener.focus();
+    fireEvent.click(opener);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Navigate away' }));
+
+    expect(opener).not.toHaveFocus();
+  });
+
+  it('restores focus after an explicitly marked new Note promotion', () => {
+    window.history.replaceState({ __TSR_key: 'new-note-key' }, '', '/notes/new');
+    render(<NewNoteModalFocusHarness promotionMarker="matching" />);
+    const opener = screen.getByRole('button', { name: 'Open new Note guard' });
+    opener.focus();
+    fireEvent.click(opener);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Navigate from New note to saved Note' }));
+
+    expect(opener).toHaveFocus();
+  });
+
+  it('does not treat a path-only navigation from New note as a promotion', () => {
+    window.history.replaceState({ __TSR_key: 'new-note-key' }, '', '/notes/new');
+    render(<NewNoteModalFocusHarness promotionMarker="none" />);
+    const opener = screen.getByRole('button', { name: 'Open new Note guard' });
+    opener.focus();
+    fireEvent.click(opener);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Navigate from New note to saved Note' }));
+
+    expect(opener).not.toHaveFocus();
+  });
+
+  it('does not accept a promotion marker from another New note history entry', () => {
+    window.history.replaceState({ __TSR_key: 'new-note-key' }, '', '/notes/new');
+    render(<NewNoteModalFocusHarness promotionMarker="stale" />);
+    const opener = screen.getByRole('button', { name: 'Open new Note guard' });
+    opener.focus();
+    fireEvent.click(opener);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Navigate from New note to saved Note' }));
+
+    expect(opener).not.toHaveFocus();
   });
 
   it('uses the current cancel callback when Escape arrives at a DOM commit', async () => {

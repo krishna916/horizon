@@ -12,6 +12,10 @@ import { TaskNoticeFocusProvider } from './TaskNoticeFocusContext';
 import type { TaskDetail, TaskListResponse, TaskSummary } from './types';
 import type { TaskSelection } from './taskNavigation';
 import { TaskWorkspace } from './TaskWorkspace';
+import { TaskDetailSurface } from './TaskDetailSurface';
+import { PageFocusContext } from '@/lib/PageFocusContext';
+import type { PageFocusContextValue } from '@/lib/PageFocusContext';
+import type { PageArrival } from '@/lib/PageFocusContext';
 
 const { mockUseCurrentUser } = vi.hoisted(() => ({ mockUseCurrentUser: vi.fn() }));
 
@@ -58,13 +62,15 @@ class TestResizeObserver {
   static instances: TestResizeObserver[] = [];
   callback: ResizeObserverCallback;
   target: Element | null = null;
+  targets = new Set<Element>();
 
   constructor(callback: ResizeObserverCallback) {
     this.callback = callback;
     TestResizeObserver.instances.push(this);
   }
   observe(target: Element) {
-    this.target = target;
+    this.targets.add(target);
+    this.target ??= target;
   }
   disconnect() {}
   resize(width: number) {
@@ -99,6 +105,27 @@ function authenticateAs(id: number) {
     isPending: false,
     isError: false,
   });
+}
+
+function createPageFocusRegistry(pendingArrival: PageFocusContextValue['pendingArrival'] = null) {
+  const targets = new Map<string, (arrival: PageArrival) => HTMLElement | null>();
+  let registrationId = 0;
+  const value: PageFocusContextValue = {
+    pathname: '/tasks',
+    pendingArrival,
+    getNavigationRevision: () => 0,
+    registerTarget: (pathname, resolve) => {
+      const id = ++registrationId;
+      targets.set(pathname, resolve);
+      return () => {
+        if (id === registrationId) targets.delete(pathname);
+      };
+    },
+    resolveCurrentTarget: (from) => targets.get('/tasks')?.({ from, to: '/tasks' }) ?? null,
+    override: () => () => {},
+    consumeArrival: () => {},
+  };
+  return { value, resolveCurrentTarget: value.resolveCurrentTarget };
 }
 
 describe('TaskWorkspace', () => {
@@ -1241,6 +1268,355 @@ describe('TaskWorkspace', () => {
     expect(opener).toHaveFocus();
   });
 
+  it('keeps the /tasks focus target registered while a Task side panel opens and closes', async () => {
+    listSpy.mockResolvedValue(response([task(17, 'Task panel focus registration')]) as never);
+    const { Wrapper } = createWrapper();
+    const registry = createPageFocusRegistry();
+
+    function Harness() {
+      const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
+      return (
+        <PageFocusContext.Provider value={registry.value}>
+          <TaskWorkspace
+            selection={
+              selectedTaskId === null ? { kind: 'none' } : { kind: 'valid', id: selectedTaskId }
+            }
+            onSelectTask={setSelectedTaskId}
+            onClosePanel={() => setSelectedTaskId(null)}
+          />
+        </PageFocusContext.Provider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    const heading = await screen.findByRole('heading', { name: 'All Tasks' });
+    const opener = await screen.findByRole('button', {
+      name: /^Open Task panel focus registration\b/,
+    });
+    expect(registry.value.resolveCurrentTarget?.('/today')).toBe(heading);
+
+    fireEvent.click(opener);
+    const close = await screen.findByRole('button', { name: 'Close task details' });
+    expect(registry.value.resolveCurrentTarget?.('/today')).toBe(heading);
+    fireEvent.click(close);
+
+    await waitFor(() => expect(registry.value.resolveCurrentTarget?.('/today')).toBe(heading));
+  });
+
+  it('keeps the page-owned /tasks resolver after a side panel unmounts', async () => {
+    vi.spyOn(taskApi, 'get').mockResolvedValue({ data: detail(17, 'Panel registration') } as never);
+    const { Wrapper } = createWrapper();
+    const registry = createPageFocusRegistry();
+    const heading = document.createElement('h1');
+    heading.textContent = 'All Tasks';
+    const unregisterWorkspace = registry.value.registerTarget?.('/tasks', () => heading);
+
+    const view = render(
+      <PageFocusContext.Provider value={registry.value}>
+        <TaskDetailSurface taskId={17} surface="panel" />
+      </PageFocusContext.Provider>,
+      { wrapper: Wrapper }
+    );
+    expect(registry.value.resolveCurrentTarget?.('/today')).toBe(heading);
+
+    view.unmount();
+    expect(registry.value.resolveCurrentTarget?.('/today')).toBe(heading);
+    unregisterWorkspace?.();
+  });
+
+  it.each([390, 1280])(
+    'settles an unavailable selected Task and focuses the close control at %i pixels',
+    async (width) => {
+      listSpy.mockResolvedValue(response([]) as never);
+      vi.spyOn(taskApi, 'get').mockRejectedValue({
+        isAxiosError: true,
+        response: { status: 404 },
+      } as never);
+      TestResizeObserver.instances = [];
+      vi.stubGlobal('ResizeObserver', TestResizeObserver);
+      const { Wrapper } = createWrapper();
+      const registry = createPageFocusRegistry({
+        id: 1,
+        from: '/today',
+        to: '/tasks',
+        resolveOverride: null,
+      });
+
+      render(
+        <PageFocusContext.Provider value={registry.value}>
+          <TaskWorkspace selection={{ kind: 'valid', id: 404 }} onClosePanel={() => {}} />
+        </PageFocusContext.Provider>,
+        { wrapper: Wrapper }
+      );
+      const resizeObserver = TestResizeObserver.instances[0];
+      if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+      act(() => resizeObserver.resize(width));
+
+      await screen.findByText('This task is unavailable.');
+      const close = await screen.findByRole('button', { name: 'Close task details' });
+      await waitFor(() => expect(close).toHaveFocus());
+    }
+  );
+
+  it('waits for the list before focusing the row after a selected Task detail fails', async () => {
+    const listResponse = deferred<AxiosResponse<TaskListResponse>>();
+    listSpy.mockReturnValue(listResponse.promise as never);
+    vi.spyOn(taskApi, 'get').mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 500 },
+    } as never);
+    TestResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const { Wrapper } = createWrapper();
+    const registry = createPageFocusRegistry({
+      id: 1,
+      from: '/today',
+      to: '/tasks',
+      resolveOverride: null,
+    });
+
+    render(
+      <PageFocusContext.Provider value={registry.value}>
+        <TaskWorkspace selection={{ kind: 'valid', id: 404 }} onClosePanel={() => {}} />
+      </PageFocusContext.Provider>,
+      { wrapper: Wrapper }
+    );
+    const resizeObserver = TestResizeObserver.instances[0];
+    if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+    act(() => resizeObserver.resize(1280));
+
+    await screen.findByRole('alert');
+    const close = screen.getByRole('button', { name: 'Close task details' });
+    expect(close).not.toHaveFocus();
+
+    await act(async () => {
+      listResponse.resolve(response([task(404, 'Failed detail row')]));
+    });
+
+    await waitFor(() => {
+      const rowOpener = document.querySelector<HTMLElement>(
+        '[data-task-row="404"] [data-task-open]'
+      );
+      expect(rowOpener).not.toBeNull();
+      expect(rowOpener).toHaveFocus();
+    });
+  });
+
+  it('keeps body focus when a background detail refetch finds the selected Task unavailable', async () => {
+    listSpy.mockResolvedValue(response([task(404, 'Background unavailable Task')]) as never);
+    vi.spyOn(taskApi, 'get')
+      .mockReset()
+      .mockResolvedValueOnce({ data: detail(404, 'Background unavailable Task') } as never)
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 404 },
+      } as never);
+    TestResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const { Wrapper, queryClient } = createWrapper();
+
+    render(<TaskWorkspace selection={{ kind: 'valid', id: 404 }} onClosePanel={() => {}} />, {
+      wrapper: Wrapper,
+    });
+    const resizeObserver = TestResizeObserver.instances[0];
+    if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+    act(() => resizeObserver.resize(1280));
+
+    await screen.findByRole('button', { name: /^Open Background unavailable Task\b/ });
+    await screen.findByRole('button', { name: /^Task title: Background unavailable Task$/ });
+    document.body.focus();
+    expect(document.body).toHaveFocus();
+
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ['tasks', 1, 'detail', 404],
+        exact: true,
+      });
+    });
+
+    await screen.findByText('This task is unavailable.');
+    expect(document.body).toHaveFocus();
+  });
+
+  it('does not recover focus after panel data changes when the last panel control is still connected', async () => {
+    const selectedTask = task(408, 'Connected panel control Task');
+    listSpy.mockResolvedValue(response([selectedTask]) as never);
+    vi.spyOn(taskApi, 'get').mockResolvedValue({ data: detail(408, selectedTask.title) } as never);
+    TestResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const { Wrapper, queryClient } = createWrapper();
+
+    render(<TaskWorkspace selection={{ kind: 'valid', id: 408 }} onClosePanel={() => {}} />, {
+      wrapper: Wrapper,
+    });
+    const resizeObserver = TestResizeObserver.instances[0];
+    if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+    act(() => resizeObserver.resize(1280));
+
+    const title = await screen.findByRole('button', {
+      name: `Task title: ${selectedTask.title}`,
+    });
+    title.focus();
+    const activeElementDescriptor = Object.getOwnPropertyDescriptor(document, 'activeElement');
+    try {
+      Object.defineProperty(document, 'activeElement', {
+        configurable: true,
+        get: () => document.body,
+      });
+      fireEvent.blur(title, { relatedTarget: null });
+      expect(document.activeElement).toBe(document.body);
+
+      act(() => {
+        queryClient.setQueryData(['tasks', 1, 'detail', 408], {
+          ...detail(408, selectedTask.title),
+          updatedAt: '2026-12-26T10:00:00Z',
+        });
+      });
+
+      expect(screen.getByRole('button', { name: `Task title: ${selectedTask.title}` })).toBe(title);
+      expect(title.isConnected).toBe(true);
+      expect(document.body).toHaveFocus();
+    } finally {
+      if (activeElementDescriptor) {
+        Object.defineProperty(document, 'activeElement', activeElementDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'activeElement');
+      }
+    }
+  });
+
+  it('moves focus from a removed panel title to the visible row after a background detail refetch fails', async () => {
+    listSpy.mockResolvedValue(response([task(406, 'Focused panel Task')]) as never);
+    vi.spyOn(taskApi, 'get')
+      .mockReset()
+      .mockResolvedValueOnce({ data: detail(406, 'Focused panel Task') } as never)
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 404 },
+      } as never);
+    TestResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const { Wrapper, queryClient } = createWrapper();
+
+    render(<TaskWorkspace selection={{ kind: 'valid', id: 406 }} onClosePanel={() => {}} />, {
+      wrapper: Wrapper,
+    });
+    const resizeObserver = TestResizeObserver.instances[0];
+    if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+    act(() => resizeObserver.resize(1280));
+
+    const title = await screen.findByRole('button', { name: 'Task title: Focused panel Task' });
+    title.focus();
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ['tasks', 1, 'detail', 406],
+        exact: true,
+      });
+    });
+
+    await screen.findByText('This task is unavailable.');
+    const row = screen.getByRole('button', { name: /^Open Focused panel Task\b/ });
+    await waitFor(() => expect(row).toHaveFocus());
+  });
+
+  it('focuses the Task title after a focused detail Retry succeeds even when its row is visible', async () => {
+    listSpy.mockResolvedValue(response([task(405, 'Retry focus Task')]) as never);
+    vi.spyOn(taskApi, 'get')
+      .mockReset()
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 500 } } as never)
+      .mockResolvedValueOnce({ data: detail(405, 'Retry focus Task') } as never);
+    TestResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace selection={{ kind: 'valid', id: 405 }} onClosePanel={() => {}} />, {
+      wrapper: Wrapper,
+    });
+    const resizeObserver = TestResizeObserver.instances[0];
+    if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+    act(() => resizeObserver.resize(1280));
+
+    const retry = await screen.findByRole('button', { name: 'Retry task details' });
+    retry.focus();
+    fireEvent.click(retry);
+
+    const title = await screen.findByRole('button', { name: 'Task title: Retry focus Task' });
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(taskApi.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not recover panel focus after Retry disappears if focus moved outside before the Task loads', async () => {
+    listSpy.mockResolvedValue(response([task(409, 'Retry moved-on Task')]) as never);
+    const retryResponse = deferred<{ data: TaskDetail }>();
+    vi.spyOn(taskApi, 'get')
+      .mockReset()
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 500 } } as never)
+      .mockReturnValueOnce(retryResponse.promise as never);
+    TestResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace selection={{ kind: 'valid', id: 409 }} onClosePanel={() => {}} />, {
+      wrapper: Wrapper,
+    });
+    const resizeObserver = TestResizeObserver.instances[0];
+    if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+    act(() => resizeObserver.resize(1280));
+
+    const retry = await screen.findByRole('button', { name: 'Retry task details' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => {
+      expect(taskApi.get).toHaveBeenCalledTimes(2);
+      expect(retry).not.toBeInTheDocument();
+    });
+
+    const sort = screen.getByRole('combobox', { name: 'Sort' });
+    sort.focus();
+    document.body.tabIndex = -1;
+    try {
+      document.body.focus();
+      expect(document.body).toHaveFocus();
+
+      await act(async () => {
+        retryResponse.resolve({ data: detail(409, 'Retry moved-on Task') });
+        await retryResponse.promise;
+      });
+
+      const title = await screen.findByRole('button', { name: 'Task title: Retry moved-on Task' });
+      expect(title).toBeInTheDocument();
+      expect(document.body).toHaveFocus();
+    } finally {
+      document.body.removeAttribute('tabindex');
+    }
+  });
+
+  it('moves focus from a focused detail Retry to the Task title when no row is visible', async () => {
+    listSpy.mockResolvedValue(response([]) as never);
+    vi.spyOn(taskApi, 'get')
+      .mockReset()
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 500 } } as never)
+      .mockResolvedValueOnce({ data: detail(407, 'Retry fallback Task') } as never);
+    TestResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const { Wrapper } = createWrapper();
+
+    render(<TaskWorkspace selection={{ kind: 'valid', id: 407 }} onClosePanel={() => {}} />, {
+      wrapper: Wrapper,
+    });
+    const resizeObserver = TestResizeObserver.instances[0];
+    if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+    act(() => resizeObserver.resize(1280));
+
+    const retry = await screen.findByRole('button', { name: 'Retry task details' });
+    retry.focus();
+    fireEvent.click(retry);
+
+    const title = await screen.findByRole('button', { name: 'Task title: Retry fallback Task' });
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(taskApi.get).toHaveBeenCalledTimes(2);
+  });
+
   it('focuses the list heading when closing a Task with its section collapsed', async () => {
     listSpy.mockResolvedValue(response([task(8, 'Task in a collapsed section')]) as never);
     const { Wrapper } = createWrapper();
@@ -1325,6 +1701,91 @@ describe('TaskWorkspace', () => {
     await waitFor(() => expect(opener).toHaveFocus());
   });
 
+  it.each([
+    { width: 390, target: 'title' },
+    { width: 1280, target: 'row' },
+  ] as const)(
+    'returns from a full Task page to the $target in the selected panel at $width px',
+    async ({ width, target }) => {
+      listSpy.mockResolvedValue(response([task(7, 'Returned from full page')]) as never);
+      vi.spyOn(taskApi, 'get').mockResolvedValue({
+        data: detail(7, 'Returned from full page'),
+      } as never);
+      TestResizeObserver.instances = [];
+      vi.stubGlobal('ResizeObserver', TestResizeObserver);
+      const consumeArrival = vi.fn();
+      const focusContext = {
+        pathname: '/tasks',
+        pendingArrival: {
+          id: 146,
+          from: '/tasks/7',
+          to: '/tasks',
+          resolveOverride: null,
+        },
+        getNavigationRevision: () => 0,
+        override: () => () => {},
+        consumeArrival,
+      } satisfies PageFocusContextValue;
+      const { Wrapper } = createWrapper();
+
+      render(
+        <PageFocusContext.Provider value={focusContext}>
+          <TaskWorkspace selection={{ kind: 'valid', id: 7 }} onClosePanel={vi.fn()} />
+        </PageFocusContext.Provider>,
+        { wrapper: Wrapper }
+      );
+
+      const resizeObserver = TestResizeObserver.instances.find(
+        (observer) => observer.target?.getAttribute('data-testid') === 'task-split-view'
+      );
+      if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+      act(() => resizeObserver.resize(width));
+
+      const focusTarget =
+        target === 'title'
+          ? await screen.findByRole('button', { name: 'Task title: Returned from full page' })
+          : await screen.findByRole('button', { name: 'Open Returned from full page TASK-7' });
+      await waitFor(() => expect(focusTarget).toHaveFocus());
+      expect(consumeArrival).toHaveBeenCalledWith(146);
+    }
+  );
+
+  it('returns to All Tasks when the Task row is in a collapsed section', async () => {
+    listSpy.mockResolvedValue(response([task(7, 'Collapsed return task')]) as never);
+    const consumeArrival = vi.fn();
+    const focusContext = {
+      pathname: '/tasks',
+      pendingArrival: {
+        id: 147,
+        from: '/tasks/7',
+        to: '/tasks',
+        resolveOverride: null,
+      },
+      getNavigationRevision: () => 0,
+      override: () => () => {},
+      consumeArrival,
+    } satisfies PageFocusContextValue;
+    const { Wrapper } = createWrapper();
+
+    render(
+      <PageFocusContext.Provider value={focusContext}>
+        <TaskWorkspace
+          viewState={{
+            showCompletedHistory: false,
+            showArchivedTasks: false,
+            expanded: { Active: false, Completed: true, Archived: true },
+            sortMode: 'newest',
+          }}
+        />
+      </PageFocusContext.Provider>,
+      { wrapper: Wrapper }
+    );
+
+    const heading = await screen.findByRole('heading', { name: 'All Tasks' });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(consumeArrival).toHaveBeenCalledWith(147);
+  });
+
   it('keeps the task list visible beside the selected private detail and wires panel actions', async () => {
     listSpy.mockResolvedValue(response([task(7, 'Selected task')]) as never);
     const detailSpy = vi.spyOn(taskApi, 'get').mockResolvedValue({
@@ -1351,7 +1812,9 @@ describe('TaskWorkspace', () => {
       { wrapper: Wrapper }
     );
 
-    expect(await screen.findByText('Selected task')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'Task title: Selected task' })
+    ).toBeInTheDocument();
     expect(await screen.findByText('Private details')).toBeInTheDocument();
     expect(detailSpy).toHaveBeenCalledWith(7);
     fireEvent.click(screen.getByRole('button', { name: 'Open full page' }));

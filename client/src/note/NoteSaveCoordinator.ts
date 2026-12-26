@@ -217,10 +217,16 @@ export class NoteSaveCoordinator {
       this.lifecycleHeld ||
       this.lifecycleDeleted ||
       this.isImageMutationOwner(this.attachmentMutationOwner) ||
-      this.isImageMutationOwner(this.attachmentMutationPreparingOwner) ||
-      noteDraftsEqual(this.draft, draft)
+      this.isImageMutationOwner(this.attachmentMutationPreparingOwner)
     )
       return;
+    if (noteDraftsEqual(this.draft, draft)) {
+      if (this.draft.title !== draft.title) {
+        this.draft = { ...this.draft, title: draft.title };
+        this.publish();
+      }
+      return;
+    }
     this.draft = { ...draft };
     this.localRevision += 1;
     this.debounceElapsed = false;
@@ -862,8 +868,8 @@ export class NoteSaveCoordinator {
     this.draft = reconcileNoteDraftTags(this.draft, this.draft.tags ?? [], latest.tags);
     const local = { ...this.draft };
     if (noteDraftMatchesNote(local, latest)) {
-      this.draft = noteDraft(latest);
-      this.baseline = { ...this.draft };
+      this.baseline = noteDraft(latest);
+      this.draft = { ...this.baseline, title: local.title };
       this.persisted = { id: latest.id, version: latest.version };
       this.pendingUpdate = null;
       this.localRevision += 1;

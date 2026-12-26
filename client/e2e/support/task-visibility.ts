@@ -29,6 +29,12 @@ export function taskRow(page: Page, section: TaskSectionName, task: CreatedTask)
     .getByRole('button', { name: taskOpenerName(task) });
 }
 
+export async function waitForTaskDetailOverlay(page: Page): Promise<void> {
+  const viewportWidth = page.viewportSize()?.width;
+  if (viewportWidth === undefined || viewportWidth >= 845) return;
+  await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
+}
+
 export async function requireTask(api: TaskApi, id: number): Promise<TaskDetail> {
   const result = await api.getTask(id);
   expect(result.status).toBe(200);

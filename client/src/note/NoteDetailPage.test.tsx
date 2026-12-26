@@ -14,6 +14,7 @@ const session = vi.hoisted(() => ({
 
 vi.mock('@/user/session/AuthSessionProvider', () => ({
   useAuthSession: () => session.value,
+  useOptionalAuthSession: () => session.value,
 }));
 
 const content = {

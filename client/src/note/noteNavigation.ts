@@ -3,9 +3,15 @@ export interface HorizonNoteNavigationState {
   noteId?: number;
 }
 
+export interface HorizonNotePromotionState {
+  noteId: number;
+  fromLocationKey: string;
+}
+
 declare module '@tanstack/react-router' {
   interface HistoryState {
     horizonNoteNavigation?: HorizonNoteNavigationState;
+    horizonNotePromotion?: HorizonNotePromotionState;
   }
 }
 

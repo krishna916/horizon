@@ -1,0 +1,7 @@
+issue: 139
+title: '[Bug] Deferred Note navigation focus handoff'
+snapshotAt: 2026-12-25
+criteria:
+  - id: BUG-139.1
+    text: 'A deferred Note navigation focuses the destination heading.'
+    level: e2e

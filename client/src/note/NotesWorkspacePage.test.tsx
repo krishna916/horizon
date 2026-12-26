@@ -8,6 +8,8 @@ import type { NoteListResponse, NoteSummary } from './types';
 import { NotesBrowseProvider } from './NotesBrowseContext';
 import { NotesWorkspacePage } from './NotesWorkspacePage';
 import { NoteLifecycleProvider } from './NoteLifecycleProvider';
+import { PageFocusContext } from '@/lib/PageFocusContext';
+import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 
 const session = vi.hoisted(() => ({
   value: {
@@ -27,6 +29,7 @@ const retainedRecovery = vi.hoisted(() => ({
 
 vi.mock('@/user/session/AuthSessionProvider', () => ({
   useAuthSession: () => session.value,
+  useOptionalAuthSession: () => session.value,
 }));
 
 vi.mock('./NoteDraftRecoveryProvider', () => ({
@@ -90,18 +93,29 @@ function page(
   } as AxiosResponse<NoteListResponse>;
 }
 
-function renderWorkspace() {
+function renderWorkspace(arrivalFrom?: string) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
+  const focusContext: PageFocusContextValue = {
+    pathname: '/notes',
+    pendingArrival: arrivalFrom
+      ? { id: 1, from: arrivalFrom, to: '/notes', resolveOverride: null }
+      : null,
+    getNavigationRevision: () => 0,
+    override: () => () => {},
+    consumeArrival: vi.fn(),
+  };
   function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
-        <NotesBrowseProvider userId={1}>
-          <NoteLifecycleProvider ownerId={1}>
-            <main className="overflow-y-auto">{children}</main>
-          </NoteLifecycleProvider>
-        </NotesBrowseProvider>
+        <PageFocusContext.Provider value={focusContext}>
+          <NotesBrowseProvider userId={1}>
+            <NoteLifecycleProvider ownerId={1}>
+              <main className="overflow-y-auto">{children}</main>
+            </NoteLifecycleProvider>
+          </NotesBrowseProvider>
+        </PageFocusContext.Provider>
       </QueryClientProvider>
     );
   }
@@ -115,6 +129,19 @@ describe('NotesWorkspacePage', () => {
     vi.restoreAllMocks();
     session.value = { phase: 'verified', verifiedUserId: 1, verifySession: vi.fn() };
     retainedRecovery.entry = null;
+  });
+
+  it('gives focusable Notes page targets scroll margin for their focus outline', async () => {
+    vi.spyOn(noteApi, 'list').mockResolvedValue(page([summary(1)], 0, false));
+    renderWorkspace();
+
+    const heading = await screen.findByRole('heading', { name: 'Notes', level: 1 });
+    const active = document.querySelector<HTMLElement>(
+      '[data-session-focus-key="notes-collection-active"]'
+    );
+    if (!active) throw new Error('The Active collection control should be rendered.');
+    expect(heading).toHaveClass('scroll-m-2');
+    expect(active).toHaveClass('scroll-m-2');
   });
 
   // @covers AC-70.1, AC-70.8
@@ -291,5 +318,63 @@ describe('NotesWorkspacePage', () => {
     session.value.verifiedUserId = 2;
     view.rerender(<NotesWorkspacePage />);
     expect(screen.queryByRole('link', { name: 'Resume unsaved note' })).toBeNull();
+  });
+
+  it('focuses and scrolls the returned Note card when it falls below the list viewport', async () => {
+    vi.spyOn(noteApi, 'list').mockResolvedValue(page([summary(7)], 0, false));
+    const scrollIntoView = vi.fn();
+    const scrollDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollIntoView'
+    );
+    const boundsDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'getBoundingClientRect'
+    );
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: function (this: HTMLElement) {
+        const top = this.tagName === 'MAIN' ? 0 : this.closest('[data-note-id="7"]') ? 410 : 0;
+        return {
+          top,
+          bottom: top + 50,
+          left: 0,
+          right: 600,
+          width: 600,
+          height: 50,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      },
+    });
+    try {
+      renderWorkspace('/notes/7');
+      const cardLink = await screen.findByRole('link', { name: /Note 7/ });
+      await waitFor(() => expect(cardLink).toHaveFocus());
+      expect(cardLink.closest('[data-note-id="7"]')).toBeInTheDocument();
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+    } finally {
+      if (scrollDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scrollDescriptor);
+      } else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+      if (boundsDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', boundsDescriptor);
+      } else Reflect.deleteProperty(HTMLElement.prototype, 'getBoundingClientRect');
+    }
+  });
+
+  it('focuses the Notes heading when the returned Note is no longer in the collection', async () => {
+    vi.spyOn(noteApi, 'list').mockResolvedValue(page([], 0, false));
+    renderWorkspace('/notes/404');
+
+    const heading = await screen.findByRole('heading', { name: 'Notes', level: 1 });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(heading).toHaveAttribute('tabindex', '-1');
+    expect(heading).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-ring');
   });
 });
