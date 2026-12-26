@@ -3,6 +3,7 @@ import { createContext } from 'react';
 export interface PageArrival {
   readonly from: string;
   readonly to: string;
+  readonly preferredNoteId?: string | null;
 }
 
 export interface PendingPageArrival extends PageArrival {
@@ -19,7 +20,10 @@ export interface PageFocusContextValue {
     pathname: string,
     resolve: (arrival: PageArrival) => HTMLElement | null
   ) => () => void;
-  readonly resolveCurrentTarget?: (from: string) => HTMLElement | null;
+  readonly resolveCurrentTarget?: (
+    from: string,
+    preferredNoteId?: string | null
+  ) => HTMLElement | null;
   readonly override: (resolve: () => HTMLElement | null) => () => void;
   readonly consumeArrival: (arrivalId: number) => void;
 }

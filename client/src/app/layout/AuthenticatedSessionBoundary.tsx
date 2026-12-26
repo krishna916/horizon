@@ -7,7 +7,7 @@ import { discardActiveTaskDrafts } from '@/task/TaskDraftNavigationGuard';
 
 export function AuthenticatedSessionBoundary({ children }: { readonly children: ReactNode }) {
   const { phase, verifySession } = useAuthSession();
-  const { retryButtonRef } = useSessionReturnFocus();
+  const { privateContentRef, retryButtonRef } = useSessionReturnFocus();
   const navigate = useNavigate();
   const privateContentHidden = phase !== 'verified';
 
@@ -21,6 +21,7 @@ export function AuthenticatedSessionBoundary({ children }: { readonly children: 
   return (
     <>
       <div
+        ref={privateContentRef}
         data-testid="private-content"
         aria-hidden={privateContentHidden}
         inert={privateContentHidden ? true : undefined}

@@ -131,6 +131,19 @@ describe('NotesWorkspacePage', () => {
     retainedRecovery.entry = null;
   });
 
+  it('gives focusable Notes page targets scroll margin for their focus outline', async () => {
+    vi.spyOn(noteApi, 'list').mockResolvedValue(page([summary(1)], 0, false));
+    renderWorkspace();
+
+    const heading = await screen.findByRole('heading', { name: 'Notes', level: 1 });
+    const active = document.querySelector<HTMLElement>(
+      '[data-session-focus-key="notes-collection-active"]'
+    );
+    if (!active) throw new Error('The Active collection control should be rendered.');
+    expect(heading).toHaveClass('scroll-m-2');
+    expect(active).toHaveClass('scroll-m-2');
+  });
+
   // @covers AC-70.1, AC-70.8
   it('starts in Cards, switches views without refetching, and uses server filters', async () => {
     const listSpy = vi.spyOn(noteApi, 'list').mockResolvedValue(page([summary(1)], 0, false));
@@ -307,13 +320,37 @@ describe('NotesWorkspacePage', () => {
     expect(screen.queryByRole('link', { name: 'Resume unsaved note' })).toBeNull();
   });
 
-  it('focuses and scrolls the returned Note card after restoring the saved list position', async () => {
+  it('focuses and scrolls the returned Note card when it falls below the list viewport', async () => {
     vi.spyOn(noteApi, 'list').mockResolvedValue(page([summary(7)], 0, false));
     const scrollIntoView = vi.fn();
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    const scrollDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollIntoView'
+    );
+    const boundsDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'getBoundingClientRect'
+    );
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
       configurable: true,
       value: scrollIntoView,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: function (this: HTMLElement) {
+        const top = this.tagName === 'MAIN' ? 0 : this.closest('[data-note-id="7"]') ? 410 : 0;
+        return {
+          top,
+          bottom: top + 50,
+          left: 0,
+          right: 600,
+          width: 600,
+          height: 50,
+          x: 0,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      },
     });
     try {
       renderWorkspace('/notes/7');
@@ -322,8 +359,12 @@ describe('NotesWorkspacePage', () => {
       expect(cardLink.closest('[data-note-id="7"]')).toBeInTheDocument();
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
     } finally {
-      if (descriptor) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', descriptor);
-      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+      if (scrollDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scrollDescriptor);
+      } else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+      if (boundsDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', boundsDescriptor);
+      } else Reflect.deleteProperty(HTMLElement.prototype, 'getBoundingClientRect');
     }
   });
 

@@ -5,7 +5,7 @@ import { PageFocusContext } from './PageFocusContext';
 import type { PageArrival } from './PageFocusContext';
 
 export function usePageFocusTarget(
-  pagePathname: string,
+  pagePathname: string | null,
   resolve: (arrival: PageArrival) => HTMLElement | null,
   ready = true
 ): void {
@@ -22,15 +22,16 @@ export function usePageFocusTarget(
     resolveRef.current = resolve;
   }, [resolve]);
 
-  useLayoutEffect(
-    () => registerTarget?.(pagePathname, registeredResolve),
-    [pagePathname, ready, registerTarget, registeredResolve]
-  );
+  useLayoutEffect(() => {
+    if (pagePathname === null) return;
+    return registerTarget?.(pagePathname, registeredResolve);
+  }, [pagePathname, ready, registerTarget, registeredResolve]);
 
   useLayoutEffect(() => {
     const arrival = context?.pendingArrival;
     if (
       !context ||
+      pagePathname === null ||
       !arrival ||
       !ready ||
       !sessionReady ||
@@ -42,13 +43,17 @@ export function usePageFocusTarget(
 
     claimedArrivalIdRef.current = arrival.id;
 
+    const openModal = findOpenModal();
     const activeElement = document.activeElement;
-    if (activeElement !== document.body && activeElement?.isConnected) {
+    if (
+      activeElement !== document.body &&
+      activeElement?.isConnected &&
+      activeElement !== openModal
+    ) {
       context.consumeArrival(arrival.id);
       return;
     }
 
-    const openModal = findOpenModal();
     const target = arrival.resolveOverride ? arrival.resolveOverride() : registeredResolve(arrival);
     if (openModal && target && !openModal.contains(target)) {
       context.consumeArrival(arrival.id);

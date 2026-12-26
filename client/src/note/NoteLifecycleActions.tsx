@@ -124,6 +124,7 @@ export function NoteLifecycleActions({
               <Button
                 ref={triggerRef}
                 type="button"
+                data-session-focus-key="notes-more-actions"
                 variant="outline"
                 size="icon"
                 disabled={disabled}
@@ -159,6 +160,7 @@ export function NoteLifecycleActions({
             <Button
               ref={triggerRef}
               type="button"
+              data-session-focus-key="notes-more-actions"
               variant="ghost"
               size="icon"
               aria-label={`More actions for ${label}`}

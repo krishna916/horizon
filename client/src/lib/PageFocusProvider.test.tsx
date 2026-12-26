@@ -205,6 +205,16 @@ function OverrideSourcePage() {
   return (
     <>
       <button
+        data-testid="arm-override-only"
+        onClick={() => {
+          cancelOverrideRef.current = override(() =>
+            document.querySelector<HTMLElement>('[data-testid="override-target"]')
+          );
+        }}
+      >
+        Arm override
+      </button>
+      <button
         data-testid="request-override"
         onClick={() => {
           cancelOverrideRef.current = override(() =>
@@ -233,9 +243,22 @@ function OverrideSourcePage() {
   );
 }
 
+function PendingArrivalProbe() {
+  const arrival = useContext(PageFocusContext)?.pendingArrival ?? null;
+  return (
+    <output
+      data-testid="pending-arrival-probe"
+      data-from={arrival?.from ?? ''}
+      data-to={arrival?.to ?? ''}
+      data-has-override={String(Boolean(arrival?.resolveOverride))}
+    />
+  );
+}
+
 function RootHarness() {
   return (
     <PageFocusProvider>
+      <PendingArrivalProbe />
       <button data-testid="persistent-control">Persistent control</button>
       <Outlet />
     </PageFocusProvider>
@@ -355,6 +378,60 @@ function renderRouter(router: ReturnType<typeof createTestRouter>, strict = fals
 }
 
 describe('PageFocusProvider', () => {
+  it('keeps an unclaimed same-path arrival and its override', async () => {
+    const router = createTestRouter('/override-source');
+    renderRouter(router);
+    fireEvent.click(await screen.findByTestId('arm-override-only'));
+    const sourceLocation = router.state.resolvedLocation;
+    if (!sourceLocation) throw new Error('The override source route must be resolved');
+    const targetLocation = router.buildLocation({ to: '/target' as never });
+
+    act(() => {
+      router.emit({
+        type: 'onBeforeLoad',
+        fromLocation: sourceLocation,
+        toLocation: targetLocation,
+        pathChanged: true,
+        hrefChanged: true,
+        hashChanged: false,
+      });
+      router.emit({
+        type: 'onBeforeLoad',
+        fromLocation: targetLocation,
+        toLocation: targetLocation,
+        pathChanged: false,
+        hrefChanged: false,
+        hashChanged: false,
+      });
+    });
+
+    const arrival = screen.getByTestId('pending-arrival-probe');
+    expect(arrival).toHaveAttribute('data-from', '/override-source');
+    expect(arrival).toHaveAttribute('data-to', '/target');
+    expect(arrival).toHaveAttribute('data-has-override', 'true');
+  });
+
+  it('does not create an arrival for a same-path navigation without a pending arrival', async () => {
+    const router = createTestRouter('/source');
+    renderRouter(router);
+    await screen.findByTestId('heading-Source');
+    const sourceLocation = router.state.resolvedLocation;
+    if (!sourceLocation) throw new Error('The source route must be resolved');
+
+    act(() => {
+      router.emit({
+        type: 'onBeforeLoad',
+        fromLocation: sourceLocation,
+        toLocation: sourceLocation,
+        pathChanged: false,
+        hrefChanged: false,
+        hashChanged: false,
+      });
+    });
+
+    expect(screen.getByTestId('pending-arrival-probe')).toHaveAttribute('data-to', '');
+  });
+
   it.each([false, true])(
     'tracks the destination across a quick return when StrictMode is %s',
     async (strict) => {

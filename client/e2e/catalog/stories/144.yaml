@@ -65,3 +65,6 @@ criteria:
   - id: BUG-144.21
     text: 'Slow or failed loads and checks focus the expected target, never steal focus after the user moves on, and focus Retry after failure.'
     level: any
+  - id: BUG-144.22
+    text: 'Rapid browser Back across the Task page and panel keeps focus on the Task row after the same-path list arrival.'
+    level: e2e

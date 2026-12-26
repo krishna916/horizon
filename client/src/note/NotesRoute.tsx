@@ -10,6 +10,7 @@ import { isTrustedNoteOrigin, parseNoteId } from './noteNavigation';
 import type { NoteDetail } from './types';
 import { usePageFocus } from '@/lib/usePageFocusTarget';
 import { readHistoryLocationKey } from '@/lib/pageFocusNavigation';
+import { resolveNotesFocusTarget } from './notesFocusTarget';
 
 function getEditorIdentity(
   routeNoteId: string | null,
@@ -136,11 +137,7 @@ export function NotesRoute() {
                         noteId
                       );
                 if (options?.focusCollection) {
-                  const clearOverride = override(() => {
-                    return document.querySelector<HTMLElement>(
-                      '[data-note-collection-controls] button'
-                    );
-                  });
+                  const clearOverride = override(() => resolveNotesFocusTarget(null, 'collection'));
                   try {
                     await navigate({ to: '/notes', replace: true });
                   } finally {

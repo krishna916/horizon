@@ -5,6 +5,7 @@ const FOCUSABLE_SELECTOR =
 
 export interface FocusOptions {
   readonly allowAriaDisabled?: boolean;
+  readonly allowOpacityZero?: boolean;
 }
 
 function isExposed(target: HTMLElement, options?: FocusOptions): boolean {
@@ -24,11 +25,12 @@ function isExposed(target: HTMLElement, options?: FocusOptions): boolean {
     }
 
     const style = window.getComputedStyle(current);
+    const opacityIsAllowed = current === target && options?.allowOpacityZero;
     if (
       style.display === 'none' ||
       style.visibility === 'hidden' ||
       style.visibility === 'collapse' ||
-      style.opacity === '0'
+      (style.opacity === '0' && !opacityIsAllowed)
     ) {
       return false;
     }
@@ -41,7 +43,10 @@ function isExposed(target: HTMLElement, options?: FocusOptions): boolean {
     if (
       (current === target || style.display !== 'contents') &&
       visibilityCheck.checkVisibility &&
-      !visibilityCheck.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+      !visibilityCheck.checkVisibility({
+        checkOpacity: !opacityIsAllowed,
+        checkVisibilityCSS: true,
+      })
     ) {
       return false;
     }

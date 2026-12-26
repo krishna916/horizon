@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { userApi } from '@/user/api';
 import { PageFocusContext } from '@/lib/PageFocusContext';
 import type { PageFocusContextValue } from '@/lib/PageFocusContext';
+import { isValidFocusTarget } from '@/lib/focus';
 import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 import { SESSION_MARKER_KEY } from '@/user/session/sessionMarker';
 import { AuthSessionProvider, useAuthSession } from '@/user/session/AuthSessionProvider';
@@ -447,7 +448,28 @@ describe('AuthenticatedSessionBoundary', () => {
         </article>
       );
     }
-    renderBoundary(<NoteCard />);
+    const pageFocus: PageFocusContextValue = {
+      pathname: '/notes',
+      pendingArrival: null,
+      getNavigationRevision: () => 0,
+      override: () => () => undefined,
+      consumeArrival: () => undefined,
+      resolveCurrentTarget: (_from, noteId) =>
+        document.querySelector<HTMLElement>(`[data-note-id="${noteId}"] a[href]`),
+    };
+    render(
+      <PageFocusContext.Provider value={pageFocus}>
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <AuthSessionProvider>
+            <AuthenticatedSessionBoundary>
+              <NoteCard />
+            </AuthenticatedSessionBoundary>
+          </AuthSessionProvider>
+        </QueryClientProvider>
+      </PageFocusContext.Provider>
+    );
     const originalCard = await screen.findByRole('link', { name: 'Note card' });
     originalCard.focus();
 
@@ -857,6 +879,163 @@ describe('AuthenticatedSessionBoundary', () => {
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Today destination' })).toHaveFocus()
     );
+  });
+
+  it('settles private transitions before restoring a rebuilt control by its stable key', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    let replaceTarget = () => {};
+    let focusSawTransitionSuppression = false;
+    function RebuiltTarget() {
+      const [generation, setGeneration] = useState(0);
+      replaceTarget = () => setGeneration((current) => current + 1);
+      return (
+        <button
+          key={generation}
+          data-session-focus-key="notes-new"
+          style={{ transition: 'all 250ms' }}
+          onFocus={() => {
+            focusSawTransitionSuppression = Boolean(
+              document
+                .querySelector('[data-testid="private-content"]')
+                ?.hasAttribute('data-session-focus-settling')
+            );
+          }}
+        >
+          New note
+        </button>
+      );
+    }
+    renderBoundary(<RebuiltTarget />);
+    const original = await screen.findByRole('button', { name: 'New note' });
+    original.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    original.blur();
+    act(() => replaceTarget());
+    const replacement = screen
+      .getByTestId('private-content')
+      .querySelector<HTMLButtonElement>('[data-session-focus-key="notes-new"]');
+    expect(replacement).not.toBeNull();
+    expect(replacement).not.toBe(original);
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(replacement).toHaveFocus());
+    expect(focusSawTransitionSuppression).toBe(true);
+    expect(screen.getByTestId('private-content')).not.toHaveAttribute(
+      'data-session-focus-settling'
+    );
+  });
+
+  it('restores focus to the captured opacity-zero switch but not to other hidden candidates', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    renderBoundary(
+      <>
+        <input type="checkbox" role="switch" aria-label="Archived tasks" style={{ opacity: 0 }} />
+        <button aria-label="Other hidden candidate" style={{ opacity: 0 }} />
+      </>
+    );
+    const privateContent = screen.getByTestId('private-content');
+    await waitFor(() => expect(privateContent).not.toHaveAttribute('inert'));
+    const archivedSwitch = screen
+      .getByTestId('private-content')
+      .querySelector<HTMLInputElement>('[role="switch"][aria-label="Archived tasks"]');
+    if (!archivedSwitch) throw new Error('The Archived tasks switch must be rendered.');
+    expect(isValidFocusTarget(archivedSwitch, undefined, { allowOpacityZero: true })).toBe(true);
+    archivedSwitch.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    archivedSwitch.blur();
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    expect(isValidFocusTarget(archivedSwitch, undefined, { allowOpacityZero: true })).toBe(true);
+    await waitFor(() => expect(archivedSwitch).toHaveFocus());
+    expect(isValidFocusTarget(screen.getByRole('button', { name: 'Other hidden candidate' }))).toBe(
+      false
+    );
+  });
+
+  it("restores a rebuilt Note action only for the same Note's stable key", async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    let replaceTarget = () => {};
+    function RebuiltNoteActions() {
+      const [generation, setGeneration] = useState(0);
+      replaceTarget = () => setGeneration((current) => current + 1);
+      return (
+        <>
+          <div data-note-id="41">
+            <button
+              key={generation}
+              data-session-focus-key="notes-more-actions"
+              aria-label="More actions for first Note"
+            />
+          </div>
+          <div data-note-id="42">
+            <button
+              data-session-focus-key="notes-more-actions"
+              aria-label="More actions for another Note"
+            />
+          </div>
+        </>
+      );
+    }
+    renderBoundary(<RebuiltNoteActions />);
+    const privateContent = screen.getByTestId('private-content');
+    await waitFor(() => expect(privateContent).not.toHaveAttribute('inert'));
+    const original = privateContent.querySelector<HTMLButtonElement>(
+      '[data-note-id="41"] [data-session-focus-key]'
+    );
+    const otherNoteAction = privateContent.querySelector<HTMLButtonElement>(
+      '[data-note-id="42"] [data-session-focus-key]'
+    );
+    expect(original).not.toBeNull();
+    expect(otherNoteAction).not.toBeNull();
+    original?.focus();
+    expect(original).toHaveFocus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(privateContent).toHaveAttribute('inert'));
+    original?.blur();
+    act(() => replaceTarget());
+    const replacement = privateContent.querySelector<HTMLButtonElement>(
+      '[data-note-id="41"] [data-session-focus-key]'
+    );
+    expect(replacement).not.toBe(original);
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+
+    await waitFor(() => expect(replacement).toHaveFocus());
+    expect(otherNoteAction).not.toHaveFocus();
   });
 
   it('navigates to Login when the session is confirmed unauthenticated', async () => {

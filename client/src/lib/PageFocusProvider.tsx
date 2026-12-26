@@ -36,6 +36,7 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
         }
       : null;
   });
+  const pendingArrivalRef = useRef(pendingArrival);
   const arrivalIdRef = useRef(0);
   const navigationRevisionRef = useRef(0);
   const overrideIdRef = useRef(0);
@@ -57,7 +58,9 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
   }, []);
 
   const consumeArrival = useCallback((arrivalId: number) => {
-    setPendingArrival((current) => (current?.id === arrivalId ? null : current));
+    if (pendingArrivalRef.current?.id !== arrivalId) return;
+    pendingArrivalRef.current = null;
+    setPendingArrival(null);
   }, []);
 
   const registerTarget = useCallback(
@@ -76,9 +79,9 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
   );
 
   const resolveCurrentTarget = useCallback(
-    (from: string) => {
+    (from: string, preferredNoteId?: string | null) => {
       const registration = targetResolversRef.current.get(pathname);
-      return registration?.resolve({ from, to: pathname }) ?? null;
+      return registration?.resolve({ from, to: pathname, preferredNoteId }) ?? null;
     },
     [pathname]
   );
@@ -100,8 +103,16 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
 
       const resolveOverride = overrideRef.current?.resolve ?? null;
       overrideRef.current = null;
-      if (!previousLocation || previousLocation.pathname === nextLocation.pathname) {
+      if (!previousLocation) {
+        pendingArrivalRef.current = null;
         setPendingArrival(null);
+        return;
+      }
+      if (previousLocation.pathname === nextLocation.pathname) {
+        if (pendingArrivalRef.current?.to !== nextLocation.pathname) {
+          pendingArrivalRef.current = null;
+          setPendingArrival(null);
+        }
         return;
       }
       if (
@@ -112,17 +123,20 @@ export function PageFocusProvider({ children }: { readonly children: ReactNode }
           previousLocation.historyKey
         )
       ) {
+        pendingArrivalRef.current = null;
         setPendingArrival(null);
         return;
       }
 
       navigationRevisionRef.current += 1;
-      setPendingArrival({
+      const arrival = {
         id: ++arrivalIdRef.current,
         from: previousLocation.pathname,
         to: nextLocation.pathname,
         resolveOverride,
-      });
+      };
+      pendingArrivalRef.current = arrival;
+      setPendingArrival(arrival);
     });
   }, [router]);
 

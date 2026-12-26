@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { test, expect } from '../support/fixtures';
-import type { Locator, Page } from '@playwright/test';
+import type { ElementHandle, Locator, Page, Route } from '@playwright/test';
 import { pressAndExpectFocus } from '../support/keyboard';
 import { holdRequest } from '../support/network';
 import { expireSession, signOutThroughUi } from '../support/session';
@@ -87,6 +88,7 @@ async function returnFromSecondPage(
     readonly blurActive?: boolean;
     readonly expectedOutcome?: 'exposed' | 'signed-out';
     readonly focusDuringCheck?: Locator;
+    readonly whileHidden?: (page: Page) => Promise<void>;
     readonly whileAway?: (secondPage: Page) => Promise<void>;
   } = {}
 ) {
@@ -107,6 +109,7 @@ async function returnFromSecondPage(
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       });
     }
+    await options.whileHidden?.(page);
     await expect(options.focusDuringCheck ?? page.locator('body')).toBeFocused();
     await expectUiInvariants(page, {
       step: 'while same-owner session verification hides the page after tab return',
@@ -132,6 +135,173 @@ function noteDocument(text = '') {
       },
     ],
   };
+}
+
+async function waitUntilTransitionedOutOfView(target: ElementHandle<Element>) {
+  await expect
+    .poll(() => target.evaluate((element) => getComputedStyle(element).visibility))
+    .toBe('hidden');
+}
+
+async function waitUntilDetached(target: ElementHandle<Element>) {
+  await expect
+    .poll(() => target.evaluate((element) => element.isConnected).catch(() => false))
+    .toBe(false);
+}
+
+async function expectFullyVisibleInMain(target: Locator) {
+  await expect
+    .poll(() =>
+      target.evaluate((element) => {
+        const main = element.closest('main');
+        if (!(main instanceof HTMLElement)) return false;
+        const mainRect = main.getBoundingClientRect();
+        const targetRect = element.getBoundingClientRect();
+        return (
+          targetRect.top >= mainRect.top + main.clientTop + 4 &&
+          targetRect.bottom <= mainRect.top + main.clientTop + main.clientHeight - 4
+        );
+      })
+    )
+    .toBe(true);
+}
+
+async function seedNotes(
+  api: { createNote(input: { title: string }): Promise<{ id: number; title: string | null }> },
+  prefix: string,
+  count = 22
+) {
+  const notes = [];
+  for (let index = 0; index < count; index += 1) {
+    notes.push(await api.createNote({ title: `${prefix} ${index} ${randomUUID()}` }));
+  }
+  return notes;
+}
+
+async function seedTallCardNotes(
+  api: {
+    createNote(input: {
+      title: string;
+      content: unknown;
+    }): Promise<{ id: number; title: string | null }>;
+  },
+  prefix: string,
+  count = 12
+) {
+  const text = Array.from(
+    { length: 80 },
+    (_, index) => `Long preview line ${index} ${randomUUID()}`
+  ).join(' ');
+  const notes = [];
+  for (let index = 0; index < count; index += 1) {
+    notes.push(
+      await api.createNote({
+        title: `${prefix} ${index} ${randomUUID()}`,
+        content: noteDocument(text),
+      })
+    );
+  }
+  return notes;
+}
+
+async function loadTallCardNotesPage(page: Page, expectedCount: number) {
+  await page.goto('/notes');
+  const cards = page.getByRole('list', { name: 'Notes cards', exact: true });
+  await expect(cards).toBeVisible();
+  await expect(cards.locator('[data-note-id]')).toHaveCount(expectedCount);
+  await expect
+    .poll(() =>
+      page
+        .locator('main [data-note-id]')
+        .first()
+        .evaluate((element) => {
+          const main = element.closest('main');
+          return (
+            main instanceof HTMLElement &&
+            element.getBoundingClientRect().height > main.clientHeight
+          );
+        })
+    )
+    .toBe(true);
+}
+
+async function positionTallCardsAndChooseNote(page: Page) {
+  const main = page.locator('main');
+  const links = page.locator('main [aria-label="Notes cards"] [data-note-id] a[href]');
+  await expect(links).toHaveCount(12);
+  await links.nth(8).evaluate((element) => {
+    const main = element.closest('main');
+    const row = element.closest('li');
+    if (!(main instanceof HTMLElement) || !row)
+      throw new Error('Tall Note card layout is missing.');
+    const mainRect = main.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const rowTopInMain = rowRect.top - mainRect.top - main.clientTop + main.scrollTop;
+    main.scrollTop = rowTopInMain + 200;
+  });
+  const actionLink = links.nth(9);
+  await actionLink.focus();
+  const actionId = await actionLink.evaluate(
+    (element) => element.closest<HTMLElement>('[data-note-id]')?.dataset.noteId ?? null
+  );
+  const fallbackId = await mostVisibleNoteId(page);
+  if (!fallbackId || !actionId || fallbackId === actionId) {
+    throw new Error('The most visible tall Note must remain after removing a neighbouring Note.');
+  }
+  expect(await firstFullyVisibleNoteIds(page)).toHaveLength(0);
+  const originalScrollTop = await main.evaluate((element) => element.scrollTop);
+  return { actionId, fallbackId, originalScrollTop };
+}
+
+async function mostVisibleNoteId(page: Page) {
+  return page.locator('main [data-note-id] a[href]').evaluateAll((elements) => {
+    const main = elements[0]?.closest('main');
+    if (!(main instanceof HTMLElement)) return null;
+    const mainRect = main.getBoundingClientRect();
+    const top = mainRect.top + main.clientTop;
+    const bottom = Math.min(top + main.clientHeight, window.innerHeight);
+    let bestId: string | null = null;
+    let bestOverlap = 0;
+    for (const element of elements) {
+      const rect = element.getBoundingClientRect();
+      const overlap = Math.max(0, Math.min(rect.bottom, bottom) - Math.max(rect.top, top));
+      const id = element.closest<HTMLElement>('[data-note-id]')?.dataset.noteId;
+      if (id && overlap > bestOverlap) {
+        bestId = id;
+        bestOverlap = overlap;
+      }
+    }
+    return bestId;
+  });
+}
+
+async function loadNotesListPage(page: Page, minimumNotes = 22) {
+  await page.goto('/notes');
+  const listButton = page.getByRole('button', { name: 'List', exact: true });
+  await listButton.focus();
+  await pressAndExpectFocus(page, 'Enter', listButton, { target: listButton });
+  await expect(page.getByRole('list', { name: 'Notes list', exact: true })).toBeVisible();
+  const loadMore = page.getByRole('button', { name: /^(Load more notes|Loading more…)$/ });
+  await expect(loadMore).toBeVisible();
+  await loadMore.click();
+  await expect
+    .poll(() => page.locator('main [data-note-id]').count())
+    .toBeGreaterThanOrEqual(minimumNotes);
+}
+
+async function firstFullyVisibleNoteIds(page: Page) {
+  return page.locator('main [data-note-id] a[href]').evaluateAll((links) => {
+    const main = links[0]?.closest('main');
+    if (!(main instanceof HTMLElement)) return [];
+    const mainRect = main.getBoundingClientRect();
+    const top = mainRect.top + main.clientTop + 4;
+    const bottom = mainRect.top + main.clientTop + main.clientHeight - 4;
+    return links.flatMap((link) => {
+      const rect = link.getBoundingClientRect();
+      const id = link.closest<HTMLElement>('[data-note-id]')?.dataset.noteId;
+      return id && rect.top >= top && rect.bottom <= bottom ? [id] : [];
+    });
+  });
 }
 
 for (const viewport of VIEWPORTS) {
@@ -515,6 +685,144 @@ test(
 );
 
 test(
+  'BUG-144.16 leaves focus on body for a deleted Task deep link and reload',
+  { tag: ['@BUG-144.16'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Unavailable Task direct page focus' });
+    await api.deleteTask(task.id);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks?task=${task.id}`);
+
+    await expect(page.getByText('This task is unavailable.', { exact: true })).toBeVisible();
+    await expect(page.locator('body')).toBeFocused();
+
+    await page.reload();
+    await expect(page.getByText('This task is unavailable.', { exact: true })).toBeVisible();
+    await expect(page.locator('body')).toBeFocused();
+  }
+);
+
+test(
+  'BUG-144.21 keeps body focus and the Task list position after a held checklist save',
+  { tag: ['@BUG-144.21'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: `Held checklist focus ${randomUUID()}` });
+    for (let index = 0; index < 30; index += 1) {
+      await api.createTask({ title: `Checklist focus list row ${index} ${randomUUID()}` });
+    }
+    let releaseWrite!: () => void;
+    let signalWriteHeld!: () => void;
+    let finishWriteHandler!: () => void;
+    let writeHandlerStarted = false;
+    const writeHandlerFinished = new Promise<void>((resolve) => {
+      finishWriteHandler = resolve;
+    });
+    const releaseGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    const writeHeld = new Promise<void>((resolve) => {
+      signalWriteHeld = resolve;
+    });
+    const checklistUrl = `**/api/v1/tasks/${task.id}/checklist-items`;
+    const holdChecklistWrite = async (route: Route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      writeHandlerStarted = true;
+      signalWriteHeld();
+      try {
+        await releaseGate;
+        await route.continue();
+      } finally {
+        finishWriteHandler();
+      }
+    };
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.route(checklistUrl, holdChecklistWrite);
+    await page.goto(`/tasks?task=${task.id}`);
+    const addItem = page.getByRole('textbox', { name: 'Add checklist item', exact: true });
+    const panelTaskKey = page.getByTestId('task-detail-pane').getByText(task.key, { exact: true });
+    const taskRow = page.locator(`[data-task-row="${task.id}"]`);
+    const listPane = page.getByTestId('task-list-pane');
+    await expect(addItem).toBeVisible();
+    await listPane.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await expect(listPane).toHaveJSProperty('scrollTop', 0);
+
+    try {
+      await addItem.fill('Held item');
+      await pressAndExpectFocus(page, 'Enter', addItem, {
+        target: addItem,
+        step: 'while the checklist write is held',
+      });
+      await writeHeld;
+      await panelTaskKey.click();
+      await expect(page.locator('body')).toBeFocused();
+      await expect(listPane).toHaveJSProperty('scrollTop', 0);
+      await expect
+        .poll(() =>
+          taskRow.evaluate((row) => {
+            const pane = row.closest<HTMLElement>('[data-testid="task-list-pane"]');
+            if (!pane) return false;
+            const paneTop = pane.getBoundingClientRect().top + pane.clientTop;
+            const paneBottom = paneTop + pane.clientHeight;
+            const rowRect = row.getBoundingClientRect();
+            return rowRect.bottom <= paneTop || rowRect.top >= paneBottom;
+          })
+        )
+        .toBe(true);
+
+      releaseWrite();
+      await expect(page.getByText('Held item', { exact: true })).toBeVisible();
+      await expect(page.locator('body')).toBeFocused();
+      await expect(listPane).toHaveJSProperty('scrollTop', 0);
+    } finally {
+      releaseWrite();
+      if (writeHandlerStarted) await writeHandlerFinished;
+      await page.unroute(checklistUrl, holdChecklistWrite);
+    }
+  }
+);
+
+test(
+  'BUG-144.21 focuses the Task title after Retry succeeds with its row visible',
+  { tag: ['@BUG-144.21'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: `Retry title focus ${randomUUID()}` });
+    let failDetail = true;
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.route(`**/api/v1/tasks/${task.id}`, async (route) => {
+      if (route.request().method() === 'GET' && failDetail) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: 'Task details unavailable' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto(`/tasks?task=${task.id}`);
+    const row = page.getByRole('button', { name: taskOpenerName(task) });
+    await expect(row).toBeVisible();
+    const retry = page.getByRole('button', { name: 'Retry task details', exact: true });
+    await expect(retry).toBeVisible();
+    await retry.focus();
+    const title = taskTitleReadButton(page, task.title);
+    failDetail = false;
+    await pressAndExpectFocus(page, 'Enter', title, {
+      target: retry,
+      step: 'after a successful Task detail Retry with its row visible',
+    });
+    await expect(title).toBeVisible();
+    await expect(row).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after a successful Task detail Retry with its row visible',
+    });
+  }
+);
+
+test(
   'BUG-144.19 restores the focused Task row after tab return',
   { tag: ['@BUG-144.19'] },
   async ({ api, page }) => {
@@ -817,5 +1125,443 @@ test(
     const loginHeading = page.getByRole('heading', { name: 'Welcome back', exact: true });
     await expect(loginHeading).toBeFocused();
     await expectUiInvariants(page, { step: 'after the expired session returns to Login' });
+  }
+);
+
+test(
+  'BUG-144.19 restores a Task page button after the visibility transition settles',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Delayed Task button tab return' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks/${task.id}`);
+    const back = page.getByRole('button', { name: 'Back to Tasks', exact: true });
+    await expect(back).toBeVisible();
+    await back.focus();
+    const backHandle = await back.elementHandle();
+    if (!backHandle) throw new Error('Back to Tasks must remain mounted during tab return.');
+
+    await returnFromSecondPage(page, {
+      whileHidden: () => waitUntilTransitionedOutOfView(backHandle),
+    });
+
+    await expect(back).toBeFocused();
+    await expectUiInvariants(page, { step: 'after restoring a Task page button after tab return' });
+  }
+);
+
+test(
+  'BUG-144.19 restores Create, Cancel, Bold, and Close after the transition settles',
+  { tag: ['@BUG-144.19'] },
+  async ({ owner, page }) => {
+    void owner;
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const opener = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+    await opener.focus();
+    const openerHandle = await opener.elementHandle();
+    if (!openerHandle) throw new Error('The create opener must remain mounted during tab return.');
+    await returnFromSecondPage(page, {
+      whileHidden: () => waitUntilTransitionedOutOfView(openerHandle),
+    });
+    await expect(opener).toBeFocused();
+
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    await pressAndExpectFocus(page, 'Enter', title, {
+      target: opener,
+      step: 'after opening Task creation before the delayed tab-return checks',
+    });
+
+    const create = page.getByRole('button', { name: 'Create', exact: true });
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    const bold = page.getByRole('button', { name: 'Bold', exact: true });
+    const close = page.getByRole('button', { name: 'Close create task', exact: true });
+    for (const target of [create, cancel, bold, close]) {
+      await target.focus();
+      const targetHandle = await target.elementHandle();
+      if (!targetHandle) throw new Error('A create control must remain mounted during tab return.');
+      await returnFromSecondPage(page, {
+        whileHidden: () => waitUntilTransitionedOutOfView(targetHandle),
+      });
+      await expect(target).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after restoring ${(await target.getAttribute('aria-label')) ?? (await target.innerText())} in Task creation`,
+      });
+    }
+  }
+);
+
+test(
+  'BUG-144.19 restores both opacity-zero Task switches after the visibility transition settles',
+  { tag: ['@BUG-144.19'] },
+  async ({ owner, page }) => {
+    void owner;
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+
+    for (const label of ['Completed history', 'Archived tasks']) {
+      const target = page.getByRole('switch', { name: label, exact: true });
+      await expect(target).toBeVisible();
+      await target.focus();
+      const targetHandle = await target.elementHandle();
+      if (!targetHandle) throw new Error(`${label} must remain mounted during tab return.`);
+      await returnFromSecondPage(page, {
+        whileHidden: () => waitUntilTransitionedOutOfView(targetHandle),
+      });
+      await expect(target).toBeFocused();
+      await expectUiInvariants(page, { step: `after restoring the ${label} switch` });
+    }
+  }
+);
+
+test(
+  'BUG-144.19 keeps the Tasks page resolver after opening and closing a side panel',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Task page resolver ownership' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const row = page.getByRole('button', { name: taskOpenerName(task) });
+    await expect(row).toBeVisible();
+    await row.focus();
+    await pressAndExpectFocus(page, 'Enter', row, { target: row });
+    const close = page.getByRole('button', { name: 'Close task details', exact: true });
+    await close.focus();
+    await pressAndExpectFocus(page, 'Enter', row, { target: close });
+
+    const target = page.getByRole('switch', { name: 'Completed history', exact: true });
+    await target.focus();
+    const targetHandle = await target.elementHandle();
+    if (!targetHandle) throw new Error('The switch must remain mounted during tab return.');
+    await returnFromSecondPage(page, {
+      whileHidden: () => waitUntilTransitionedOutOfView(targetHandle),
+    });
+
+    await expect(target).toBeFocused();
+    await expectUiInvariants(page, { step: 'after tab return following a closed Task side panel' });
+  }
+);
+
+for (const width of [390, 1280]) {
+  test(
+    `BUG-144.16 focuses Close task details for a deleted Task at ${width}px`,
+    { tag: ['@BUG-144.16'] },
+    async ({ api, page }) => {
+      const task = await api.createTask({ title: `Unavailable Task page focus ${width}` });
+      await api.deleteTask(task.id);
+      await page.setViewportSize({ width, height: width === 390 ? 800 : 900 });
+      await page.goto('/today');
+      await expect(
+        page.locator('main').getByRole('heading', { name: 'Today', exact: true })
+      ).toBeVisible();
+      await page.evaluate((path) => {
+        const state = window.history.state;
+        window.history.pushState(state, '', path);
+        window.dispatchEvent(new PopStateEvent('popstate', { state }));
+      }, `/tasks?task=${task.id}`);
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+
+      await expect(page.getByText('This task is unavailable.', { exact: true })).toBeVisible();
+      await expect(page.locator(`[data-task-row="${task.id}"]`)).toHaveCount(0);
+      const close = page.getByRole('button', { name: 'Close task details', exact: true });
+      await expect(close).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after loading an unavailable selected Task at ${width}px`,
+      });
+    }
+  );
+}
+
+async function expectStableNotesControlAfterTabReturn(page: Page, selector: string) {
+  const target = page.locator(selector).first();
+  await expect(target).toBeVisible();
+  await target.scrollIntoViewIfNeeded();
+  const main = page.locator('main');
+  const scrollTop = await main.evaluate((element) => element.scrollTop);
+  const original = await target.elementHandle();
+  if (!original) throw new Error(`Could not hold the original Notes control: ${selector}`);
+  await target.focus();
+  await returnFromSecondPage(page, {
+    whileHidden: () => waitUntilDetached(original),
+  });
+
+  const restored = page.locator(selector).first();
+  await expect(restored).toBeFocused();
+  await expectFullyVisibleInMain(restored);
+  await expect.poll(() => original.evaluate((element) => element.isConnected)).toBe(false);
+  await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  await expectUiInvariants(page, { step: `after restoring Notes control ${selector}` });
+}
+
+test(
+  'BUG-144.19 restores every rebuilt Notes control by stable key and preserves its visible position',
+  { tag: ['@BUG-144.19'] },
+  async ({ api, page }) => {
+    const notes = await seedNotes(api, 'Stable Notes action', 41);
+    const note = notes.at(-1);
+    if (!note) throw new Error('A Note is required for the stable More actions target.');
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await loadNotesListPage(page, 40);
+    await expect(page.locator(`[data-note-id="${note.id}"]`)).toHaveCount(1);
+
+    const selectors = [
+      '[data-session-focus-key="notes-new"]',
+      '[data-session-focus-key="notes-collection-active"]',
+      '[data-session-focus-key="notes-collection-archived"]',
+      '[data-session-focus-key="notes-sort"]',
+      '[data-session-focus-key="notes-view-cards"]',
+      '[data-session-focus-key="notes-view-list"]',
+      '[data-session-focus-key="notes-load-more"]',
+      `[data-note-id="${note.id}"] [data-session-focus-key="notes-more-actions"]`,
+    ];
+    for (const selector of selectors) {
+      await expectStableNotesControlAfterTabReturn(page, selector);
+    }
+  }
+);
+
+test(
+  'BUG-144.17 keeps the visible Note focused after archive and New note Back from a scrolled list',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    await seedNotes(api, 'Visible fallback after archive');
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await loadNotesListPage(page);
+    const main = page.locator('main');
+    await main.evaluate((element) => {
+      element.scrollTop = Math.floor((element.scrollHeight - element.clientHeight) / 2);
+    });
+    const visibleIds = await firstFullyVisibleNoteIds(page);
+    const archivedId = visibleIds[0];
+    const fallbackId = visibleIds[1];
+    if (!archivedId || !fallbackId) {
+      throw new Error('The scrolled Notes list needs two fully visible Note links.');
+    }
+    const originalScrollTop = await main.evaluate((element) => element.scrollTop);
+    const archivedLink = page.locator(`[data-note-id="${archivedId}"] a[href]`);
+    const fallbackLink = page.locator(`[data-note-id="${fallbackId}"] a[href]`);
+    const back = page.getByRole('button', { name: 'Back to Notes', exact: true });
+    await archivedLink.focus();
+    await pressAndExpectFocus(page, 'Enter', back, {
+      target: archivedLink,
+      step: 'after opening the first visible Note for archive',
+    });
+
+    const archive = page.getByRole('button', { name: 'Archive', exact: true });
+    const restore = page.getByRole('button', { name: 'Restore from Archive', exact: true });
+    await archive.focus();
+    // PR 4 owns focus after in-place Archive; this test continues after the settled control returns.
+    await archive.click();
+    await expect(restore).toBeVisible();
+    await back.focus();
+    await pressAndExpectFocus(page, 'Enter', fallbackLink, {
+      target: back,
+      step: 'after returning from an archived Note to a scrolled list',
+    });
+    await expect(fallbackLink).toBeFocused();
+    await expectFullyVisibleInMain(fallbackLink);
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(originalScrollTop);
+
+    const newNote = page.locator('[data-session-focus-key="notes-new"]');
+    await newNote.evaluate((element) => (element as HTMLAnchorElement).click());
+    await expect(page).toHaveURL(/\/notes\/new$/);
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await expect(title).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    await expect(fallbackLink).toBeFocused();
+    await expectFullyVisibleInMain(fallbackLink);
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(originalScrollTop);
+    await expectUiInvariants(page, {
+      step: 'after browser Back from New note restores a visible Note link',
+    });
+  }
+);
+
+test(
+  'BUG-144.17 focuses the first visible Note and keeps the list position after editor Trash',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    const notes = await seedNotes(api, 'Trash from long Notes list');
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await loadNotesListPage(page);
+    const main = page.locator('main');
+    await main.evaluate((element) => {
+      element.scrollTop = Math.floor((element.scrollHeight - element.clientHeight) / 2);
+    });
+    const visibleIds = await firstFullyVisibleNoteIds(page);
+    const noteId = visibleIds[0];
+    const fallbackId = visibleIds[1];
+    if (!noteId || !fallbackId) {
+      throw new Error('The middle of the Notes list needs two fully visible Note links.');
+    }
+    const note = notes.find((candidate) => String(candidate.id) === noteId);
+    if (!note) throw new Error('The selected middle Note must exist in the fixture.');
+    const noteLink = page.locator(`[data-note-id="${noteId}"] a[href]`);
+    const fallbackLink = page.locator(`[data-note-id="${fallbackId}"] a[href]`);
+    const originalScrollTop = await main.evaluate((element) => element.scrollTop);
+    const remainingScrollRange = await main.evaluate(
+      (element) => element.scrollHeight - element.clientHeight - element.scrollTop
+    );
+    const noteHeight = await page
+      .locator(`[data-note-id="${noteId}"]`)
+      .evaluate((element) => element.getBoundingClientRect().height);
+    expect(remainingScrollRange).toBeGreaterThan(noteHeight);
+    const back = page.getByRole('button', { name: 'Back to Notes', exact: true });
+    await noteLink.focus();
+    await pressAndExpectFocus(page, 'Enter', back, {
+      target: noteLink,
+      step: 'after opening a scrolled Note before editor Trash',
+    });
+
+    const moreActions = page.getByRole('button', {
+      name: `More actions for ${note.title?.trim() || 'Untitled note'}`,
+      exact: true,
+    });
+    const moveToTrash = page.getByRole('menuitem', { name: 'Move to Trash', exact: true });
+    await moreActions.focus();
+    await pressAndExpectFocus(page, 'Enter', moveToTrash, { target: moreActions });
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    await pressAndExpectFocus(page, 'Enter', cancel, { target: moveToTrash });
+    const confirm = page.getByRole('button', { name: /^(Move to Trash|Moving…)$/ });
+    await pressAndExpectFocus(page, 'Tab', confirm, { target: cancel });
+    await pressAndExpectFocus(page, 'Enter', fallbackLink, { target: confirm });
+
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    expect(await mostVisibleNoteId(page)).toBe(fallbackId);
+    await expect(fallbackLink).toBeFocused();
+    await expectFullyVisibleInMain(fallbackLink);
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(originalScrollTop);
+    await expectUiInvariants(page, {
+      step: 'after editor Trash focuses the first visible Note without moving the list',
+    });
+  }
+);
+
+test(
+  'BUG-144.17 focuses the most visible tall Note after editor Trash without moving the list',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    const notes = await seedTallCardNotes(api, 'Tall card Trash');
+    await page.setViewportSize({ width: 768, height: 360 });
+    await loadTallCardNotesPage(page, notes.length);
+    const { actionId, fallbackId, originalScrollTop } = await positionTallCardsAndChooseNote(page);
+    expect(actionId).not.toBe(fallbackId);
+
+    const actionNote = notes.find((note) => String(note.id) === actionId);
+    if (!actionNote) throw new Error('The selected tall Note must exist in the fixture.');
+    const actionLink = page.locator(`[data-note-id="${actionId}"] a[href]`);
+    const fallbackLink = page.locator(`[data-note-id="${fallbackId}"] a[href]`);
+    const back = page.getByRole('button', { name: 'Back to Notes', exact: true });
+    await actionLink.focus();
+    await pressAndExpectFocus(page, 'Enter', back, { target: actionLink });
+
+    const moreActions = page.getByRole('button', {
+      name: `More actions for ${actionNote.title?.trim() || 'Untitled note'}`,
+      exact: true,
+    });
+    const moveToTrash = page.getByRole('menuitem', { name: 'Move to Trash', exact: true });
+    await moreActions.focus();
+    await pressAndExpectFocus(page, 'Enter', moveToTrash, { target: moreActions });
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    await pressAndExpectFocus(page, 'Enter', cancel, { target: moveToTrash });
+    const confirm = page.getByRole('button', { name: /^(Move to Trash|Moving…)$/ });
+    await pressAndExpectFocus(page, 'Tab', confirm, { target: cancel });
+    await pressAndExpectFocus(page, 'Enter', fallbackLink, { target: confirm });
+
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    expect(await mostVisibleNoteId(page)).toBe(fallbackId);
+    await expect(fallbackLink).toBeFocused();
+    await expect
+      .poll(() => page.locator('main').evaluate((element) => element.scrollTop))
+      .toBe(originalScrollTop);
+  }
+);
+
+test(
+  'BUG-144.17 focuses the most visible tall Note after Archive and Back without moving the list',
+  { tag: ['@BUG-144.17'] },
+  async ({ api, page }) => {
+    const notes = await seedTallCardNotes(api, 'Tall card Archive');
+    await page.setViewportSize({ width: 768, height: 360 });
+    await loadTallCardNotesPage(page, notes.length);
+    const { actionId, fallbackId, originalScrollTop } = await positionTallCardsAndChooseNote(page);
+    expect(actionId).not.toBe(fallbackId);
+
+    const actionLink = page.locator(`[data-note-id="${actionId}"] a[href]`);
+    const fallbackLink = page.locator(`[data-note-id="${fallbackId}"] a[href]`);
+    const back = page.getByRole('button', { name: 'Back to Notes', exact: true });
+    await actionLink.focus();
+    await pressAndExpectFocus(page, 'Enter', back, { target: actionLink });
+
+    const archive = page.getByRole('button', { name: 'Archive', exact: true });
+    const restore = page.getByRole('button', { name: 'Restore from Archive', exact: true });
+    await archive.focus();
+    await archive.click();
+    await expect(restore).toBeVisible();
+    await back.focus();
+    await pressAndExpectFocus(page, 'Enter', fallbackLink, { target: back });
+
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    await expect(fallbackLink).toBeFocused();
+    await expect
+      .poll(() => page.locator('main').evaluate((element) => element.scrollTop))
+      .toBe(originalScrollTop);
+  }
+);
+
+test(
+  'BUG-144.22 keeps the Task row focused after rapid Back steps reach the same-path list route',
+  { tag: ['@BUG-144.22'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Rapid same-path Task return' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const row = page.getByRole('button', {
+      name: `Open ${task.title} ${task.key}`,
+      exact: true,
+    });
+    await expect(row).toBeVisible();
+    await row.focus();
+    await pressAndExpectFocus(page, 'Enter', row, { target: row });
+
+    const openFullPage = page.getByRole('button', { name: 'Open full page', exact: true });
+    await expect(openFullPage).toBeVisible();
+    await openFullPage.focus();
+    const pageTitle = taskTitleReadButton(page, task.title);
+    await pressAndExpectFocus(page, 'Enter', pageTitle, { target: openFullPage });
+    await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
+
+    await navigateFromShell(page, 'Notes');
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    await expect(
+      page.locator('main').getByRole('heading', { name: 'Notes', exact: true })
+    ).toBeVisible();
+
+    await page.evaluate(() => {
+      let remaining = 3;
+      const goBackAgain = () => {
+        remaining -= 1;
+        if (remaining === 0) {
+          window.removeEventListener('popstate', goBackAgain);
+          document.documentElement.dataset.rapidTaskBackFinished = 'true';
+          return;
+        }
+        window.history.back();
+      };
+      window.addEventListener('popstate', goBackAgain);
+      window.history.back();
+    });
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.documentElement.dataset.rapidTaskBackFinished === 'true')
+      )
+      .toBe(true);
+    await expect(page).toHaveURL(/\/tasks\/?$/);
+    await expect(row).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after three rapid browser Back steps return from Notes through the Task page and panel',
+    });
   }
 );

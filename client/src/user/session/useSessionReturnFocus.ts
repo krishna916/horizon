@@ -25,6 +25,7 @@ interface EditableSelectionSnapshot {
 
 interface SessionFocusSnapshot {
   readonly element: HTMLElement;
+  readonly stableKey: string | null;
   readonly ownerId: number;
   readonly ownerRevision: number;
   readonly navigationRevision: number;
@@ -63,30 +64,41 @@ function resolveReturnFocusTarget(
   snapshot: SessionFocusSnapshot,
   pageFocus: PageFocusContextValue | null
 ): HTMLElement | null {
-  let target = isValidFocusTarget(snapshot.element) ? snapshot.element : null;
+  const targetOptions = { allowOpacityZero: true } as const;
+  let target = isValidFocusTarget(snapshot.element, undefined, targetOptions)
+    ? snapshot.element
+    : null;
+  if (!target && snapshot.stableKey !== null) {
+    const candidates = document.querySelectorAll<HTMLElement>('[data-session-focus-key]');
+    for (const candidate of candidates) {
+      if (candidate.dataset.sessionFocusKey !== snapshot.stableKey) continue;
+      if (
+        snapshot.noteId !== null &&
+        candidate.closest<HTMLElement>('[data-note-id]')?.dataset.noteId !== snapshot.noteId
+      ) {
+        continue;
+      }
+      if (isValidFocusTarget(candidate)) {
+        target = candidate;
+        break;
+      }
+    }
+  }
   if (!target && snapshot.wasInsideNavigationDrawer) {
     const navigationTrigger = document.querySelector<HTMLElement>('[aria-label="Open navigation"]');
     if (isValidFocusTarget(navigationTrigger)) target = navigationTrigger;
   }
-  if (!target && snapshot.noteId !== null) {
-    const noteTarget = document.querySelector<HTMLElement>(
-      `[data-note-id="${snapshot.noteId}"] a[href]`
-    );
-    if (noteTarget && isValidFocusTarget(noteTarget)) {
-      noteTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-      target = noteTarget;
-    }
-  }
-  target ??= pageFocus?.resolveCurrentTarget?.(snapshot.pathname) ?? null;
+  target ??= pageFocus?.resolveCurrentTarget?.(snapshot.pathname, snapshot.noteId) ?? null;
   return target;
 }
 
 function applyReturnFocus(snapshot: SessionFocusSnapshot, target: HTMLElement): boolean {
   const openModal = findOpenModal();
+  const targetOptions = target === snapshot.element ? { allowOpacityZero: true } : undefined;
   const focusedTarget =
     openModal && !openModal.contains(target)
       ? focusFirstInScope(openModal)
-      : focusTargetSafely(target, openModal);
+      : focusTargetSafely(target, openModal, targetOptions);
   if (focusedTarget && target === snapshot.element) restoreSelection(snapshot, target);
   return Boolean(focusedTarget);
 }
@@ -188,11 +200,13 @@ function restoreSelection(snapshot: SessionFocusSnapshot, target: HTMLElement): 
 
 export function useSessionReturnFocus(): {
   readonly retryButtonRef: RefObject<HTMLButtonElement | null>;
+  readonly privateContentRef: RefObject<HTMLDivElement | null>;
 } {
   const session = useAuthSession();
   const registerBeforeVerification = session.registerBeforeVerification;
   const pageFocus = useContext(PageFocusContext);
   const retryButtonRef = useRef<HTMLButtonElement>(null);
+  const privateContentRef = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<SessionFocusState>(session);
   const pageFocusRef = useRef(pageFocus);
   const pendingReturnFocusRef = useRef<SessionFocusSnapshot | null>(null);
@@ -227,6 +241,7 @@ export function useSessionReturnFocus(): {
         navigationRevision: currentPageFocus?.getNavigationRevision() ?? 0,
         pathname: currentPageFocus?.pathname ?? window.location.pathname,
         noteId,
+        stableKey: element.dataset.sessionFocusKey ?? null,
         wasInsideNavigationDrawer: element.closest('[data-navigation-drawer]') !== null,
         inputSelection: captureInputSelection(element),
         editableSelection: captureEditableSelection(element),
@@ -278,13 +293,18 @@ export function useSessionReturnFocus(): {
       return;
     }
 
-    const target = resolveReturnFocusTarget(snapshot, currentPageFocus);
-    if (!target) return;
+    const privateContent = privateContentRef.current;
+    privateContent?.setAttribute('data-session-focus-settling', '');
+    if (privateContent) void privateContent.offsetHeight;
+    try {
+      const target = resolveReturnFocusTarget(snapshot, currentPageFocus);
+      if (!target || !applyReturnFocus(snapshot, target)) return;
 
-    if (!applyReturnFocus(snapshot, target)) return;
-
-    pendingReturnFocusRef.current = null;
-    returnFocusCheckRef.current = false;
+      pendingReturnFocusRef.current = null;
+      returnFocusCheckRef.current = false;
+    } finally {
+      privateContent?.removeAttribute('data-session-focus-settling');
+    }
   }, [
     pageFocus?.pathname,
     pageFocus?.targetRevision,
@@ -293,5 +313,5 @@ export function useSessionReturnFocus(): {
     session.verifiedUserId,
   ]);
 
-  return { retryButtonRef };
+  return { retryButtonRef, privateContentRef };
 }

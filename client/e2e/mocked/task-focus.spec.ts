@@ -37,6 +37,8 @@ type ApiControls = {
   task: Task;
   createdTask: Task | null;
   createRequests: number;
+  holdNextTaskList: ((resume: () => void) => void) | null;
+  failNextTaskDetail: boolean;
   holdNextCreate: ((resume: () => void) => void) | null;
   failNextCompletion: boolean;
   holdNextCompletion: ((resume: () => void) => void) | null;
@@ -81,6 +83,8 @@ async function installTaskApi(page: Page): Promise<ApiControls> {
     task: task(),
     createdTask: null,
     createRequests: 0,
+    holdNextTaskList: null,
+    failNextTaskDetail: false,
     holdNextCreate: null,
     failNextCompletion: false,
     holdNextCompletion: null,
@@ -108,6 +112,11 @@ async function installTaskApi(page: Page): Promise<ApiControls> {
       route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
 
     if (path === '/tasks' && method === 'GET') {
+      if (controls.holdNextTaskList) {
+        const hold = controls.holdNextTaskList;
+        controls.holdNextTaskList = null;
+        await new Promise<void>((resume) => hold(resume));
+      }
       const { description: _, deletedAt: __, checklist: ___, ...summary } = controls.task;
       let createdSummary: TaskSummary | null = null;
       if (controls.createdTask) {
@@ -153,6 +162,11 @@ async function installTaskApi(page: Page): Promise<ApiControls> {
     }
     const requestedTaskId = path.match(/^\/tasks\/(\d+)$/)?.[1];
     if (requestedTaskId && method === 'GET') {
+      if (controls.failNextTaskDetail) {
+        controls.failNextTaskDetail = false;
+        await respond({ message: 'Task detail unavailable' }, 500);
+        return;
+      }
       const requested = Number(requestedTaskId) === 1 ? controls.task : controls.createdTask;
       if (!requested || requested.deletedAt !== null) {
         await respond({}, 404);
@@ -356,6 +370,63 @@ test(
     });
     await expect(titleRead).toBeFocused();
     await expectUiInvariants(page, { step: 'after the held create and Task detail load' });
+  }
+);
+
+test(
+  'BUG-144.21 waits for the Task list before focusing a row after an in-app return with a failed detail request',
+  { tag: ['@BUG-144.21'] },
+  async ({ page }) => {
+    const controls = await installTaskApi(page);
+    let releaseList: (() => void) | undefined;
+    let signalListHeld: () => void = () => {};
+    const listHeld = new Promise<void>((resolve) => {
+      signalListHeld = resolve;
+    });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/tasks?task=1');
+    await expect(
+      page.getByRole('button', { name: 'Task title: Checklist focus task', exact: true })
+    ).toBeVisible();
+
+    await page.getByRole('link', { name: 'Home', exact: true }).click();
+    await expect(page).toHaveURL(/\/$/);
+    const homeHeading = page.getByRole('heading', {
+      name: /^Good (morning|afternoon|evening), task-focus$/,
+    });
+    await expect(homeHeading).toBeVisible();
+    await page.reload();
+    await expect(homeHeading).toBeVisible();
+
+    controls.holdNextTaskList = (resume) => {
+      releaseList = resume;
+      signalListHeld();
+    };
+    controls.failNextTaskDetail = true;
+
+    try {
+      await page.goBack();
+      await expect(page).toHaveURL(/\/tasks\?task=1$/);
+      await listHeld;
+
+      await expect(page.getByRole('alert')).toBeVisible();
+      const close = page.getByRole('button', { name: 'Close task details', exact: true });
+      await expect(close).toBeVisible();
+      await expect(close).not.toBeFocused();
+      await expect(controls.failNextTaskDetail).toBe(false);
+
+      if (!releaseList) throw new Error('The Task list request should still be held.');
+      releaseList();
+      releaseList = undefined;
+
+      const rowOpener = page.locator('[data-task-row="1"] [data-task-open]');
+      await expect(rowOpener).toBeFocused();
+      await expectUiInvariants(page, {
+        step: 'after the list settles with a visible row for the failed Task detail',
+      });
+    } finally {
+      releaseList?.();
+    }
   }
 );
 
