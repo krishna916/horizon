@@ -80,3 +80,6 @@ criteria:
   - id: BUG-144.26
     text: 'Create form and checklist draft due dates stay focused and unchanged while saving and after a 409.'
     level: any
+  - id: BUG-144.27
+    text: 'Opening and closing a Task or Create panel in split view keeps the relevant row at the same place on screen.'
+    level: e2e

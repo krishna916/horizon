@@ -498,6 +498,17 @@ describe('TaskSplitView', () => {
     );
 
     const row = screen.getByRole('button', { name: 'Focused Task row' });
+    const listPane = screen.getByTestId('task-list-pane');
+    Object.defineProperty(listPane, 'clientTop', { configurable: true, value: 0 });
+    Object.defineProperty(listPane, 'clientHeight', { configurable: true, value: 120 });
+    Object.defineProperty(listPane, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 100, bottom: 220, left: 0, right: 600, width: 600, height: 120 }),
+    });
+    Object.defineProperty(row, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 120, bottom: 160, left: 0, right: 600, width: 600, height: 40 }),
+    });
     Object.defineProperty(row, 'scrollIntoView', {
       configurable: true,
       value: scrollIntoView,
@@ -513,6 +524,290 @@ describe('TaskSplitView', () => {
 
     resizeTaskWorkspace(800);
     expect(onOverlayWidthChange).toHaveBeenCalledWith(true);
+  });
+
+  it('restores the Task row offset before ResizeObserver handles the resized pane', () => {
+    const renderSplit = (isOpen: boolean) => (
+      <TaskSplitView
+        list={
+          <div data-testid="anchor-layout" data-open={String(isOpen)}>
+            <div data-task-row="7">
+              <button type="button" data-task-open>
+                Open Task 7
+              </button>
+            </div>
+          </div>
+        }
+        detail={<p>Task details</p>}
+        isOpen={isOpen}
+        anchorTaskId={7}
+        listRatio={60}
+        onListRatioChange={vi.fn()}
+      />
+    );
+    const { rerender } = render(renderSplit(false));
+    const listPane = screen.getByTestId('task-list-pane');
+    const row = screen.getByRole('button', { name: 'Open Task 7' });
+    const rowContainer = screen.getByText('Open Task 7').parentElement;
+    if (!rowContainer) throw new Error('Task row is missing its row container.');
+
+    Object.defineProperty(listPane, 'clientTop', { configurable: true, value: 0 });
+    Object.defineProperty(listPane, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(listPane, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 100, bottom: 500, left: 0, right: 600, width: 600, height: 400 }),
+    });
+    const rowRect = () => {
+      const open = screen.getByTestId('anchor-layout').getAttribute('data-open') === 'true';
+      const contentTop = open ? 700 : 620;
+      const top = 100 + contentTop - listPane.scrollTop;
+      return { top, bottom: top + 40, left: 0, right: 600, width: 600, height: 40 };
+    };
+    Object.defineProperty(rowContainer, 'getBoundingClientRect', {
+      configurable: true,
+      value: rowRect,
+    });
+    Object.defineProperty(row, 'getBoundingClientRect', {
+      configurable: true,
+      value: rowRect,
+    });
+    const scrollIntoView = vi.fn(() => {
+      const rect = row.getBoundingClientRect();
+      if (rect.top < 104) listPane.scrollTop -= 104 - rect.top;
+      else if (rect.bottom > 496) listPane.scrollTop += rect.bottom - 496;
+    });
+    Object.defineProperty(row, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    listPane.scrollTop = 300;
+    row.focus();
+    const originalTop = rowContainer.getBoundingClientRect().top;
+
+    rerender(renderSplit(true));
+
+    expect(rowContainer.getBoundingClientRect().top).toBe(originalTop);
+    const scrollTopAfterOpen = listPane.scrollTop;
+    resizeTaskListPane(600, 400);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+    expect(listPane.scrollTop).toBe(scrollTopAfterOpen);
+
+    rerender(renderSplit(false));
+
+    expect(rowContainer.getBoundingClientRect().top).toBe(originalTop);
+  });
+
+  it('uses the first fully visible row when the selected Task is out of view', () => {
+    const renderSplit = (isOpen: boolean) => (
+      <TaskSplitView
+        list={
+          <div data-testid="fallback-anchor-layout" data-open={String(isOpen)}>
+            <div data-task-row="7">
+              <button type="button" data-task-open>
+                Open off-screen Task
+              </button>
+            </div>
+            <div data-task-row="8">
+              <button type="button" data-task-open>
+                Open visible Task
+              </button>
+            </div>
+          </div>
+        }
+        detail={<p>Task details</p>}
+        isOpen={isOpen}
+        anchorTaskId={7}
+        listRatio={60}
+        onListRatioChange={vi.fn()}
+      />
+    );
+    const { rerender } = render(renderSplit(false));
+    const listPane = screen.getByTestId('task-list-pane');
+    const visibleRow = screen.getByText('Open visible Task').parentElement;
+    if (!visibleRow) throw new Error('Visible Task row is missing its row container.');
+
+    Object.defineProperty(listPane, 'clientTop', { configurable: true, value: 0 });
+    Object.defineProperty(listPane, 'clientHeight', { configurable: true, value: 300 });
+    Object.defineProperty(listPane, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 100, bottom: 400, left: 0, right: 600, width: 600, height: 300 }),
+    });
+    Object.defineProperty(visibleRow, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => {
+        const open = screen.getByTestId('fallback-anchor-layout').getAttribute('data-open');
+        const contentTop = open === 'true' ? 350 : 280;
+        const top = 100 + contentTop - listPane.scrollTop;
+        return { top, bottom: top + 40, left: 0, right: 600, width: 600, height: 40 };
+      },
+    });
+    listPane.scrollTop = 200;
+    const originalTop = visibleRow.getBoundingClientRect().top;
+
+    rerender(renderSplit(true));
+
+    expect(visibleRow.getBoundingClientRect().top).toBe(originalTop);
+    expect(listPane.scrollTop).toBe(270);
+  });
+
+  it('does not reveal a focused list control that was already outside the pane before resize', () => {
+    const scrollIntoView = vi.fn();
+    render(
+      <TaskSplitView
+        list={<button type="button">Off-screen Task row</button>}
+        detail={<p>Task details</p>}
+        isOpen={false}
+        listRatio={60}
+        onListRatioChange={vi.fn()}
+      />
+    );
+
+    const listPane = screen.getByTestId('task-list-pane');
+    const row = screen.getByRole('button', { name: 'Off-screen Task row' });
+    Object.defineProperty(listPane, 'clientTop', { configurable: true, value: 0 });
+    Object.defineProperty(listPane, 'clientHeight', { configurable: true, value: 120 });
+    Object.defineProperty(listPane, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 100, bottom: 220, left: 0, right: 600, width: 600, height: 120 }),
+    });
+    Object.defineProperty(row, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 260, bottom: 300, left: 0, right: 600, width: 600, height: 40 }),
+    });
+    Object.defineProperty(row, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    });
+
+    row.focus();
+    resizeTaskListPane(600, 100);
+
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it('still reveals the focused row on a real resize after switching Tasks', () => {
+    const scrollIntoView = vi.fn();
+    const renderSplit = (anchorTaskId: number) => (
+      <TaskSplitView
+        list={
+          <>
+            <div data-task-row="7">
+              <button type="button" data-task-open>
+                Focused Task row
+              </button>
+            </div>
+            <div data-task-row="8">
+              <button type="button" data-task-open>
+                Selected Task row
+              </button>
+            </div>
+          </>
+        }
+        detail={<p>Task details</p>}
+        isOpen
+        anchorTaskId={anchorTaskId}
+        listRatio={60}
+        onListRatioChange={vi.fn()}
+      />
+    );
+    const { rerender } = render(renderSplit(7));
+    const listPane = screen.getByTestId('task-list-pane');
+    const row = screen.getByRole('button', { name: 'Focused Task row' });
+    Object.defineProperty(listPane, 'clientTop', { configurable: true, value: 0 });
+    Object.defineProperty(listPane, 'clientHeight', { configurable: true, value: 120 });
+    Object.defineProperty(listPane, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 100, bottom: 220, left: 0, right: 600, width: 600, height: 120 }),
+    });
+    Object.defineProperty(row, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 120, bottom: 160, left: 0, right: 600, width: 600, height: 40 }),
+    });
+    Object.defineProperty(row, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    row.focus();
+
+    rerender(renderSplit(8));
+    resizeTaskListPane(600, 100);
+
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+  });
+
+  it('uses the first fully visible row as the Create panel anchor when the list is scrolled', () => {
+    const renderSplit = (isOpen: boolean) => (
+      <TaskSplitView
+        list={
+          <div data-testid="create-anchor-layout" data-open={String(isOpen)}>
+            <div data-task-row="7">
+              <button type="button" data-task-open>
+                Open visible Task
+              </button>
+            </div>
+          </div>
+        }
+        detail={<p>Create task</p>}
+        isOpen={isOpen}
+        anchorTaskId={null}
+        listRatio={60}
+        onListRatioChange={vi.fn()}
+      />
+    );
+    const { rerender } = render(renderSplit(false));
+    const listPane = screen.getByTestId('task-list-pane');
+    const row = screen.getByText('Open visible Task').parentElement;
+    if (!row) throw new Error('Visible Task row is missing its row container.');
+    Object.defineProperty(listPane, 'clientTop', { configurable: true, value: 0 });
+    Object.defineProperty(listPane, 'clientHeight', { configurable: true, value: 300 });
+    Object.defineProperty(listPane, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 100, bottom: 400, left: 0, right: 600, width: 600, height: 300 }),
+    });
+    Object.defineProperty(row, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => {
+        const open = screen.getByTestId('create-anchor-layout').getAttribute('data-open');
+        const contentTop = open === 'true' ? 380 : 310;
+        const top = 100 + contentTop - listPane.scrollTop;
+        return { top, bottom: top + 40, left: 0, right: 600, width: 600, height: 40 };
+      },
+    });
+    listPane.scrollTop = 200;
+    const originalTop = row.getBoundingClientRect().top;
+
+    rerender(renderSplit(true));
+
+    expect(row.getBoundingClientRect().top).toBe(originalTop);
+    expect(listPane.scrollTop).toBe(270);
+  });
+
+  it('keeps the Task list at the top when opening the Create panel', () => {
+    const renderSplit = (isOpen: boolean) => (
+      <TaskSplitView
+        list={
+          <div data-testid="top-create-anchor-layout" data-open={String(isOpen)}>
+            <div data-task-row="7">
+              <button type="button" data-task-open>
+                Open first Task
+              </button>
+            </div>
+          </div>
+        }
+        detail={<p>Create task</p>}
+        isOpen={isOpen}
+        anchorTaskId={null}
+        listRatio={60}
+        onListRatioChange={vi.fn()}
+      />
+    );
+    const { rerender } = render(renderSplit(false));
+    const listPane = screen.getByTestId('task-list-pane');
+    listPane.scrollTop = 0;
+
+    rerender(renderSplit(true));
+
+    expect(listPane.scrollTop).toBe(0);
   });
 
   it('uses the overlay below 845px and returns to the retained split ratio at 845px', async () => {

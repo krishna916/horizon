@@ -30,6 +30,21 @@ describe('useFocusHandoff', () => {
     expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
   });
 
+  it('keeps the current list position when a caller disables scroll on the handoff', () => {
+    const origin = document.createElement('button');
+    const target = document.createElement('button');
+    const scrollIntoView = vi.fn();
+    target.scrollIntoView = scrollIntoView;
+    document.body.append(origin, target);
+    origin.focus();
+
+    const { result } = renderHook(() => useFocusHandoff());
+    act(() => result.current.request(() => target, { scroll: false }));
+
+    expect(target).toHaveFocus();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
   it('waits while the target is missing', () => {
     const origin = document.createElement('button');
     document.body.append(origin);

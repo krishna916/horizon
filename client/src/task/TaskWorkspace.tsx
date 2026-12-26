@@ -583,9 +583,11 @@ export function TaskWorkspace({
   const removalFocusAfterCloseRef = useRef(new Map<number, () => HTMLElement | null>());
 
   const focusTask = useCallback(
-    (taskId: number | null) => {
+    (taskId: number | null, shouldScroll = true) => {
       if (taskId === null) {
-        requestTaskFocus(() => document.querySelector<HTMLElement>('[data-task-list-heading]'));
+        requestTaskFocus(() => document.querySelector<HTMLElement>('[data-task-list-heading]'), {
+          scroll: shouldScroll,
+        });
         return;
       }
 
@@ -615,12 +617,15 @@ export function TaskWorkspace({
         !taskQuery.isPending &&
         !taskQuery.isError;
       if (!rowsCanRender || section === null || !viewState.expanded[section]) {
-        requestTaskFocus(() => document.querySelector<HTMLElement>('[data-task-list-heading]'));
+        requestTaskFocus(() => document.querySelector<HTMLElement>('[data-task-list-heading]'), {
+          scroll: shouldScroll,
+        });
         return;
       }
 
-      requestTaskFocus(() =>
-        document.querySelector<HTMLElement>(`[data-task-row="${taskId}"] [data-task-open]`)
+      requestTaskFocus(
+        () => document.querySelector<HTMLElement>(`[data-task-row="${taskId}"] [data-task-open]`),
+        { scroll: shouldScroll }
       );
     },
     [
@@ -751,7 +756,7 @@ export function TaskWorkspace({
       finishRemovalDepartureAfterClose(taskId);
       return true;
     }
-    focusTask(taskId);
+    focusTask(taskId, false);
     return true;
   }, [
     focusCreateOpener,
@@ -1073,6 +1078,7 @@ export function TaskWorkspace({
         }
         detail={taskPanel ? <div className="h-full min-h-[360px] py-9">{taskPanel}</div> : null}
         isOpen={selection.kind !== 'none'}
+        anchorTaskId={selection.kind === 'valid' ? selection.id : null}
         listRatio={listRatio}
         onListRatioChange={onListRatioChange}
         getListScrollTop={getListScrollTop}
