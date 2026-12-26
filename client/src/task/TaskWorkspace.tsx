@@ -506,7 +506,7 @@ export function TaskWorkspace({
         return current;
       });
       const panelFocus = panelFocusRef.current;
-      if (!panelFocus || panelFocus.taskId !== taskId) return;
+      if (panelFocus?.taskId !== taskId) return;
       const activeElement = document.activeElement;
       if (activeElement !== document.body) return;
       if (panelFocus.target.isConnected && !panelFocus.target.matches(':disabled')) return;

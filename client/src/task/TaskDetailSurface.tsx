@@ -60,7 +60,7 @@ export function TaskDetailSurface({
       isAxiosError(taskQuery.error) && taskQuery.error.response?.status === 404
         ? 'unavailable'
         : 'error';
-  } else if (!taskQuery.data || taskQuery.data.deletedAt !== null) {
+  } else if (taskQuery.data?.deletedAt !== null) {
     panelDetailFocusStatus = 'unavailable';
   }
   const panelDetailFocusStatusRef = useRef<PanelDetailFocusStatusSnapshot | null>(null);
@@ -87,7 +87,7 @@ export function TaskDetailSurface({
     }
 
     const previous = panelDetailFocusStatusRef.current;
-    if (!previous || previous.taskId !== taskId) {
+    if (previous?.taskId !== taskId) {
       panelDetailFocusStatusRef.current = {
         taskId,
         status: panelDetailFocusStatus,

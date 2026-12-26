@@ -60,6 +60,22 @@ function remainsOnCurrentPage(
   );
 }
 
+function findStableFocusTarget(snapshot: SessionFocusSnapshot): HTMLElement | null {
+  if (snapshot.stableKey === null) return null;
+  const candidates = document.querySelectorAll<HTMLElement>('[data-session-focus-key]');
+  for (const candidate of candidates) {
+    if (candidate.dataset.sessionFocusKey !== snapshot.stableKey) continue;
+    if (
+      snapshot.noteId !== null &&
+      candidate.closest<HTMLElement>('[data-note-id]')?.dataset.noteId !== snapshot.noteId
+    ) {
+      continue;
+    }
+    if (isValidFocusTarget(candidate)) return candidate;
+  }
+  return null;
+}
+
 function resolveReturnFocusTarget(
   snapshot: SessionFocusSnapshot,
   pageFocus: PageFocusContextValue | null
@@ -68,22 +84,7 @@ function resolveReturnFocusTarget(
   let target = isValidFocusTarget(snapshot.element, undefined, targetOptions)
     ? snapshot.element
     : null;
-  if (!target && snapshot.stableKey !== null) {
-    const candidates = document.querySelectorAll<HTMLElement>('[data-session-focus-key]');
-    for (const candidate of candidates) {
-      if (candidate.dataset.sessionFocusKey !== snapshot.stableKey) continue;
-      if (
-        snapshot.noteId !== null &&
-        candidate.closest<HTMLElement>('[data-note-id]')?.dataset.noteId !== snapshot.noteId
-      ) {
-        continue;
-      }
-      if (isValidFocusTarget(candidate)) {
-        target = candidate;
-        break;
-      }
-    }
-  }
+  target ??= findStableFocusTarget(snapshot);
   if (!target && snapshot.wasInsideNavigationDrawer) {
     const navigationTrigger = document.querySelector<HTMLElement>('[aria-label="Open navigation"]');
     if (isValidFocusTarget(navigationTrigger)) target = navigationTrigger;
@@ -295,7 +296,8 @@ export function useSessionReturnFocus(): {
 
     const privateContent = privateContentRef.current;
     privateContent?.setAttribute('data-session-focus-settling', '');
-    if (privateContent) void privateContent.offsetHeight;
+    // Force the transition suppression to apply before checking focus target visibility.
+    privateContent?.getBoundingClientRect();
     try {
       const target = resolveReturnFocusTarget(snapshot, currentPageFocus);
       if (!target || !applyReturnFocus(snapshot, target)) return;

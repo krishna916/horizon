@@ -67,30 +67,37 @@ function findCollectionButton(): HTMLElement | null {
   return button && isValidFocusTarget(button) ? button : null;
 }
 
+function resolveCollectionFocusTarget(main: HTMLElement | null): HTMLElement | null {
+  const collectionButton = findCollectionButton();
+  if (!collectionButton || isFullyVisibleInMain(collectionButton, main)) return collectionButton;
+
+  const visibleNote = findVisibleNoteLink(main);
+  if (visibleNote) return visibleNote;
+
+  scrollTargetIntoViewIfNeeded(collectionButton, main, 'center');
+  return collectionButton;
+}
+
+function findPreferredNoteLink(preferredNoteId: string): HTMLElement | null {
+  const preferred = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-note-id] a[href]')
+  ).find(
+    (candidate) =>
+      candidate.closest<HTMLElement>('[data-note-id]')?.dataset.noteId === preferredNoteId
+  );
+  return preferred && isValidFocusTarget(preferred) ? preferred : null;
+}
+
 export function resolveNotesFocusTarget(
   preferredNoteId: string | null = null,
   preference: NotesFocusPreference = 'note'
 ): HTMLElement | null {
   const main = getNotesMain();
-  if (preference === 'collection') {
-    const collectionButton = findCollectionButton();
-    if (!collectionButton || isFullyVisibleInMain(collectionButton, main)) return collectionButton;
-
-    const visibleNote = findVisibleNoteLink(main);
-    if (visibleNote) return visibleNote;
-
-    scrollTargetIntoViewIfNeeded(collectionButton, main, 'center');
-    return collectionButton;
-  }
+  if (preference === 'collection') return resolveCollectionFocusTarget(main);
 
   if (preferredNoteId !== null) {
-    const preferred = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-note-id] a[href]')
-    ).find(
-      (candidate) =>
-        candidate.closest<HTMLElement>('[data-note-id]')?.dataset.noteId === preferredNoteId
-    );
-    if (preferred && isValidFocusTarget(preferred)) {
+    const preferred = findPreferredNoteLink(preferredNoteId);
+    if (preferred) {
       scrollTargetIntoViewIfNeeded(preferred, main);
       return preferred;
     }
