@@ -23,11 +23,7 @@ export interface TaskNoticeFocusContextValue {
     taskId: number,
     handler: TaskDeletedFocusHandler
   ) => () => void;
-  readonly notifyTaskDeleted: (
-    taskId: number,
-    options?: TaskDeletedFocusOptions,
-    fallback?: () => void
-  ) => void;
+  readonly notifyTaskDeleted: (taskId: number, options?: TaskDeletedFocusOptions) => void;
 }
 
 const TaskNoticeFocusContext = createContext<TaskNoticeFocusContextValue | null>(null);
@@ -58,10 +54,9 @@ export function TaskNoticeFocusProvider({ children }: { readonly children: React
   );
 
   const notifyTaskDeleted = useCallback(
-    (taskId: number, options: TaskDeletedFocusOptions = {}, fallback?: () => void): void => {
+    (taskId: number, options: TaskDeletedFocusOptions = {}): void => {
       const registration = taskDeletedHandlersRef.current.get(taskId);
-      if (registration?.handler(options)) return;
-      fallback?.();
+      registration?.handler(options);
     },
     []
   );

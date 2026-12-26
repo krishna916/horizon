@@ -645,6 +645,23 @@ async function expectInside(target: Locator, containerSelector: string, step: st
   expect(problem, `${step}: the focused control is visible`).toBe('inside');
 }
 
+/** Opens `other` while a delete is held, moves focus to Sort, then lets the delete finish. */
+async function openOtherTaskAndRelease(
+  page: Page,
+  other: CreatedTask,
+  sort: Locator,
+  held: { released: () => void }
+): Promise<void> {
+  await page.getByRole('button', { name: taskOpenerName(other), exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${other.id}$`));
+  await expect(
+    page.getByTestId('task-detail-pane').locator('[data-task-field-read="title"]')
+  ).toContainText(other.title);
+  await sort.focus();
+  await expect(sort).toBeFocused();
+  held.released();
+}
+
 test.describe('BUG-144.32 Retry of a failed move to Trash', { tag: ['@BUG-144.32'] }, () => {
   const splitViewCases = [
     { from: 'row', open: 'target' },
@@ -1075,6 +1092,122 @@ test.describe('BUG-144.32 Retry of a failed move to Trash', { tag: ['@BUG-144.32
       await expectUiInvariants(page, { step: `after a failed move to Trash at ${layout.name}` });
     });
   }
+
+  for (const from of ['row', 'header', 'confirm'] as const) {
+    test(`a slow delete retried from the ${from} does not close another Task opened meanwhile`, async ({
+      api,
+      page,
+    }) => {
+      const { newer, target } = await createTrashTasks(api);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(`/tasks?task=${target.id}`);
+      const pane = page.getByTestId('task-detail-pane');
+      await expect(pane.locator('[data-task-field-read="title"]')).toContainText(target.title);
+      const sort = page.getByRole('combobox', { name: 'Sort', exact: true });
+      const deleteUrl = `**/api/v1/tasks/${target.id}`;
+
+      if (from === 'confirm') {
+        await failRequests(page, deleteUrl, 'DELETE');
+        await pane.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+        const dialog = page.getByRole('alertdialog');
+        const confirm = dialog.getByRole('button', { name: 'Move to Trash', exact: true });
+        await confirm.click();
+        await expect(dialog.getByRole('alert')).toBeVisible();
+        const held = await holdRequest(page, deleteUrl, 0, 'DELETE');
+        try {
+          await confirm.click();
+          await held.seen;
+          await pressAndExpectFocus(
+            page,
+            'Escape',
+            pane.getByRole('button', { name: 'Move to Trash', exact: true }),
+            { step: 'after Escape while the confirmed delete is pending' }
+          );
+          await expect(dialog).toHaveCount(0);
+          await openOtherTaskAndRelease(page, newer, sort, held);
+        } finally {
+          held.released();
+        }
+      } else {
+        await failFirstMoveToTrash(page, target, 'row');
+        const held = await holdRequest(page, deleteUrl, 0, 'DELETE');
+        try {
+          await retryButton(page, target, from, pane).click();
+          await held.seen;
+          await openOtherTaskAndRelease(page, newer, sort, held);
+        } finally {
+          held.released();
+        }
+      }
+
+      await expect(page.locator(`[data-task-row="${target.id}"]`)).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${newer.id}$`));
+      await expect(pane.locator('[data-task-field-read="title"]')).toContainText(newer.title);
+      await expect(sort).toBeFocused();
+      await expect.poll(async () => (await api.getTask(target.id)).status).toBe(404);
+      await expectUiInvariants(page, { step: `after a slow ${from} delete finishes elsewhere` });
+    });
+  }
+
+  test('a slow delete retried on the full page does not close another Task opened meanwhile', async ({
+    api,
+    page,
+  }) => {
+    const { newer, target } = await createTrashTasks(api);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks/${target.id}`);
+    await expect(page.locator('[data-task-field-read="title"]')).toContainText(target.title);
+    await failFirstMoveToTrash(page, target, 'header');
+    const held = await holdRequest(page, `**/api/v1/tasks/${target.id}`, 0, 'DELETE');
+    try {
+      await retryButton(page, target, 'header').click();
+      await held.seen;
+      await page.getByRole('button', { name: 'Back to Tasks', exact: true }).click();
+      await expect(page).toHaveURL(/\/tasks$/);
+      const sort = page.getByRole('combobox', { name: 'Sort', exact: true });
+      await openOtherTaskAndRelease(page, newer, sort, held);
+    } finally {
+      held.released();
+    }
+    const pane = page.getByTestId('task-detail-pane');
+    await expect(page.locator(`[data-task-row="${target.id}"]`)).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${newer.id}$`));
+    await expect(pane.locator('[data-task-field-read="title"]')).toContainText(newer.title);
+    await expect(page.getByRole('combobox', { name: 'Sort', exact: true })).toBeFocused();
+    await expect.poll(async () => (await api.getTask(target.id)).status).toBe(404);
+    await expectUiInvariants(page, { step: 'after a slow full-page delete finishes elsewhere' });
+  });
+
+  test('Dismissing the "Couldn\'t confirm" notice clears the row error and Move to Trash works again', async ({
+    api,
+    page,
+  }) => {
+    const { target } = await createTrashTasks(api);
+    const requests = logTaskRequests(page, target);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const row = page.locator(`[data-task-row="${target.id}"]`);
+    await expect(row).toBeVisible();
+    await failFirstMoveToTrash(page, target, 'row');
+    await expect(row.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: `Dismiss ${target.key} notice`, exact: true }).click();
+    await expect(page.getByText(`Couldn't confirm moving ${target.key} to Trash`)).toHaveCount(0);
+    await expect(row.getByRole('alert')).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+    await expectUiInvariants(page, { step: 'after Dismissing the unconfirmed delete notice' });
+
+    await row.getByRole('button', { name: `More actions for ${target.key}`, exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
+    await page
+      .getByRole('alertdialog')
+      .getByRole('button', { name: 'Move to Trash', exact: true })
+      .click();
+    await expect(row).toHaveCount(0);
+    expect(requests.deletes()).toBe(2);
+    await expect.poll(async () => (await api.getTask(target.id)).status).toBe(404);
+    await expectUiInvariants(page, { step: 'after Move to Trash works again' });
+  });
 });
 
 test.fail(

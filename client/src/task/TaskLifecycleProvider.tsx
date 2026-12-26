@@ -387,10 +387,11 @@ export function TaskLifecycleProvider({
         if (notice.retrying) return;
         const key = operationKey(notice.userId, notice.taskId);
         retryIntentsRef.current.delete(key);
+        publishState(key, null);
       }
       publishNotices((current) => current.filter((item) => item.id !== noticeId));
     },
-    [publishNotices]
+    [publishNotices, publishState]
   );
 
   const stateFor = useCallback(

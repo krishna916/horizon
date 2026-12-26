@@ -827,9 +827,9 @@ export function TaskWorkspace({
     const currentPanel = document.querySelector<HTMLElement>(
       `[aria-label="${panelKind === 'create' ? 'Create task' : 'Task details'}"]`
     );
-    const isTaskPanel = panelKind === 'valid' || panelKind === 'invalid';
+    const isTrackedPanel = panelKind !== 'none';
     const focusStillOwned =
-      !isTaskPanel ||
+      !isTrackedPanel ||
       activeElement === document.body ||
       (activeElement instanceof Node && currentRow?.contains(activeElement)) ||
       (activeElement instanceof Node && currentPanel?.contains(activeElement)) ||
@@ -853,13 +853,14 @@ export function TaskWorkspace({
       finishRemovalDepartureAfterClose(taskId);
       return true;
     }
-    focusTask(taskId, false);
+    focusTask(taskId, panelLayoutIsOverlay === true);
     return true;
   }, [
     focusCreateOpener,
     finishRemovalDepartureAfterClose,
     focusTask,
     markRemovalDialogClosed,
+    panelLayoutIsOverlay,
     requestRemovalDeparture,
   ]);
 

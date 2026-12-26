@@ -54,7 +54,7 @@ export function TaskLifecycleActions({
 
   function notifyTaskDeleted(options?: TaskDeletedFocusOptions): void {
     if (taskNoticeFocus) {
-      taskNoticeFocus.notifyTaskDeleted(task.id, options, onDeleted);
+      taskNoticeFocus.notifyTaskDeleted(task.id, options);
       return;
     }
     onDeleted?.();

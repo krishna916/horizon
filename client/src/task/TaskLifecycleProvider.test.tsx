@@ -510,9 +510,11 @@ describe('TaskLifecycleProvider', () => {
     });
     const notice = harness.lifecycle().notices[0]!;
     expect(notice.kind).toBe('delete-unconfirmed');
+    expect(harness.lifecycle().stateFor(1, 23).error).not.toBeNull();
     await act(async () => harness.lifecycle().dismiss(notice.id));
 
     expect(harness.lifecycle().notices).toEqual([]);
+    expect(harness.lifecycle().stateFor(1, 23).error).toBeNull();
     expect(taskApi.restoreDeleted).not.toHaveBeenCalled();
   });
 

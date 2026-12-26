@@ -113,6 +113,16 @@ async function measureRowTopInPaneAfterTwoFrames(row: Locator): Promise<number> 
   });
 }
 
+/** Wheels the list pane to about its middle without moving focus (focusing Sort scrolls to the top). */
+async function scrollPaneToMiddleByWheel(page: Page): Promise<void> {
+  const pane = page.getByTestId('task-list-pane');
+  const box = await pane.boundingBox();
+  if (!box) throw new Error('The list pane has no box.');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 700);
+  await expect.poll(() => pane.evaluate((element) => element.scrollTop)).toBeGreaterThan(500);
+}
+
 async function firstFullyVisibleTaskOpener(page: Page): Promise<Locator> {
   const taskId = await page.locator('[data-testid="task-list-pane"]').evaluate((paneElement) => {
     const pane = paneElement as HTMLElement;
@@ -1066,28 +1076,105 @@ test(
   'BUG-144.29 browser Back keeps Sort focused and preserves the list position',
   { tag: ['@BUG-144.29'] },
   async ({ api, page }) => {
-    const task = await api.createTask({ title: uniqueTitle('Browser Back preserves Sort') });
+    const tasks: CreatedTask[] = [];
+    for (let index = 1; index <= 30; index += 1) {
+      tasks.push(await api.createTask({ title: uniqueTitle(`Browser Back Sort row ${index}`) }));
+    }
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto('/tasks');
-    const row = taskOpenButton(page, task);
-    await expect(row).toBeVisible();
+    const pane = page.getByTestId('task-list-pane');
+    await expect(page.locator('[data-task-section="Active"] [data-task-row]')).toHaveCount(30);
     await expectUiInvariants(page, {
-      step: 'after loading the Task for browser Back with Sort focused',
+      step: 'after loading thirty Tasks for browser Back with Sort focused',
       allowBodyFocus: true,
     });
+    await pane.evaluate((element) => {
+      element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    });
+    const row = await firstFullyVisibleTaskOpener(page);
     await row.focus();
     await press(page, 'Enter', row, row, 'after opening the Task before moving to Sort');
     await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
     const sort = page.getByRole('combobox', { name: 'Sort', exact: true });
     await shiftTabUntilFocused(page, sort, 'reaching Sort while the Task panel is open');
-    const pane = page.getByTestId('task-list-pane');
-    const listScrollTop = await pane.evaluate((element) => element.scrollTop);
+    await scrollPaneToMiddleByWheel(page);
+    const visibleRow = await firstFullyVisibleTaskOpener(page);
+    const visibleRowTop = await measureRowTopInPaneAfterTwoFrames(visibleRow);
 
     await page.goBack();
     await expect(page).toHaveURL(/\/tasks$/);
     await expect(sort).toBeFocused();
-    expect(await pane.evaluate((element) => element.scrollTop)).toBe(listScrollTop);
+    expectRowTopToStayWithinTwoPixels(
+      await measureRowTopInPaneAfterTwoFrames(visibleRow),
+      visibleRowTop,
+      'browser Back with Sort focused'
+    );
     await expectUiInvariants(page, { step: 'after browser Back with Sort focused' });
+  }
+);
+
+test(
+  'BUG-144.29 browser Back from Create keeps Sort focused and the list in place',
+  { tag: ['@BUG-144.29'] },
+  async ({ api, page }) => {
+    for (let index = 1; index <= 30; index += 1) {
+      await api.createTask({ title: uniqueTitle(`Create Back Sort row ${index}`) });
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const pane = page.getByTestId('task-list-pane');
+    await expect(page.locator('[data-task-section="Active"] [data-task-row]')).toHaveCount(30);
+    await pane.evaluate((element) => {
+      element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    });
+    const opener = page.locator('[data-task-create-opener]');
+    await opener.focus();
+    await press(
+      page,
+      'Enter',
+      page.getByRole('textbox', { name: 'Title', exact: true }),
+      opener,
+      'after opening Create before moving to Sort'
+    );
+    const sort = page.getByRole('combobox', { name: 'Sort', exact: true });
+    await sort.focus();
+    await expect(sort).toBeFocused();
+    await scrollPaneToMiddleByWheel(page);
+    const visibleRow = await firstFullyVisibleTaskOpener(page);
+    const visibleRowTop = await measureRowTopInPaneAfterTwoFrames(visibleRow);
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/tasks$/);
+    await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveCount(0);
+    await expect(sort).toBeFocused();
+    expectRowTopToStayWithinTwoPixels(
+      await measureRowTopInPaneAfterTwoFrames(visibleRow),
+      visibleRowTop,
+      'browser Back from Create with Sort focused'
+    );
+    await expectUiInvariants(page, { step: 'after browser Back from Create with Sort focused' });
+  }
+);
+
+test(
+  'BUG-144.27 closing a deep-linked oldest Task overlay at 390x800 focuses its visible row',
+  { tag: ['@BUG-144.27'] },
+  async ({ api, page }) => {
+    const tasks: CreatedTask[] = [];
+    for (let index = 1; index <= 25; index += 1) {
+      tasks.push(await api.createTask({ title: uniqueTitle(`Deep link close row ${index}`) }));
+    }
+    const oldest = tasks[0];
+    if (!oldest) throw new Error('The deep-link close test needs Tasks.');
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(`/tasks?task=${oldest.id}`);
+    await waitForTaskDetailOverlay(page);
+    const close = page.getByRole('button', { name: 'Close task details', exact: true });
+    await close.focus();
+    await expectUiInvariants(page, { step: 'after focusing Close on the deep-linked overlay' });
+    const row = taskOpenButton(page, oldest);
+    await press(page, 'Enter', row, close, 'after closing the deep-linked oldest Task overlay');
+    await expectFullyVisibleIn(row, '[data-testid="task-list-pane"]', 'deep-link close target');
   }
 );
 

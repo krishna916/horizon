@@ -2163,6 +2163,88 @@ describe('TaskWorkspace', () => {
     expect(sort).toHaveFocus();
   });
 
+  it('does not restore the Create opener when browser navigation follows focus moving to Sort', async () => {
+    listSpy.mockResolvedValue(response([task(1, 'Create close focus target')]) as never);
+    const { Wrapper } = createWrapper();
+    let changeSelection: ((next: TaskSelection) => void) | null = null;
+
+    function Harness() {
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'create' });
+      changeSelection = setSelection;
+      const close = () => setSelection({ kind: 'none' });
+      return <TaskWorkspace selection={selection} onClosePanel={close} onCancelCreate={close} />;
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('textbox', { name: 'Title' });
+    const sort = screen.getByRole('combobox', { name: 'Sort' });
+    sort.focus();
+
+    act(() => changeSelection?.({ kind: 'none' }));
+
+    expect(sort).toHaveFocus();
+  });
+
+  it.each([
+    { width: 390, scrolls: true },
+    { width: 1280, scrolls: false },
+  ])(
+    'scrolls the restored Task row only in the overlay layout at $width pixels',
+    async ({ width, scrolls }) => {
+      listSpy.mockResolvedValue(response([task(10, 'Restored row scroll target')]) as never);
+      vi.spyOn(taskApi, 'get').mockResolvedValue({
+        data: detail(10, 'Restored row scroll target'),
+      } as never);
+      TestResizeObserver.instances = [];
+      vi.stubGlobal('ResizeObserver', TestResizeObserver);
+      const { Wrapper } = createWrapper();
+      const scrollIntoView = vi.fn();
+
+      function Harness() {
+        const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
+        return (
+          <TaskWorkspace
+            selection={
+              selectedTaskId === null ? { kind: 'none' } : { kind: 'valid', id: selectedTaskId }
+            }
+            onSelectTask={setSelectedTaskId}
+            onClosePanel={() => setSelectedTaskId(null)}
+          />
+        );
+      }
+
+      render(<Harness />, { wrapper: Wrapper });
+      const opener = await screen.findByRole('button', {
+        name: /^Open Restored row scroll target\b/,
+      });
+      Object.defineProperty(opener, 'scrollIntoView', {
+        configurable: true,
+        value: scrollIntoView,
+      });
+      const resizeObserver = TestResizeObserver.instances.find(
+        (observer) => observer.target?.getAttribute('data-testid') === 'task-split-view'
+      );
+      if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+      act(() => resizeObserver.resize(width));
+      expect(screen.getByTestId('task-split-view')).toHaveAttribute(
+        'data-layout',
+        scrolls ? 'overlay' : 'split'
+      );
+
+      fireEvent.click(opener);
+      await screen.findByRole('button', { name: 'Task title: Restored row scroll target' });
+      scrollIntoView.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: 'Close task details' }));
+
+      await waitFor(() => expect(opener).toHaveFocus());
+      if (scrolls) {
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+      } else {
+        expect(scrollIntoView).not.toHaveBeenCalled();
+      }
+    }
+  );
+
   it('serializes a rapid reopen and complete while keeping focus on the Active checkbox', async () => {
     const active = task(1, 'Rapidly toggled task');
     const completedAt = todayString() + 'T10:00:00Z';
@@ -2750,6 +2832,41 @@ describe('TaskWorkspace', () => {
     expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument();
   });
 
+  it('closes the open Task when its row action confirms Trash', async () => {
+    let serverTasks = [task(1, 'Row delete target'), task(2, 'Row delete neighbour')];
+    listSpy.mockImplementation(async () => response(serverTasks) as never);
+    vi.spyOn(taskApi, 'softDelete').mockImplementation(async () => {
+      serverTasks = [task(2, 'Row delete neighbour')];
+      return { data: undefined } as never;
+    });
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+      return (
+        <TaskWorkspace
+          selection={selection}
+          onClosePanel={() => setSelection({ kind: 'none' })}
+          onDeleted={() => setSelection({ kind: 'none' })}
+        />
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    const moreActions = await screen.findByRole('button', { name: 'More actions for TASK-1' });
+    fireEvent.keyDown(moreActions, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledWith(1));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument()
+    );
+    expect(screen.getByRole('button', { name: /^Open Row delete neighbour\b/ })).toHaveFocus();
+  });
+
   it('hands focus to the neighbour once after trashing the open overlay Task', async () => {
     let serverTasks = [task(1, 'Overlay delete target'), task(2, 'Overlay delete neighbour')];
     listSpy.mockImplementation(async () => response(serverTasks) as never);
@@ -2812,6 +2929,62 @@ describe('TaskWorkspace', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(await screen.findByRole('button', { name: 'Close task details' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Task 1' })).toBeInTheDocument();
+  });
+
+  it('keeps a newly opened Task and the user focus after a previous Task delete Retry finishes', async () => {
+    listSpy.mockResolvedValue(
+      response([task(1, 'Slow delete Task'), task(2, 'Newly opened Task')]) as never
+    );
+    const retryRequest = deferred<AxiosResponse<void>>();
+    vi.spyOn(taskApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+    const { Wrapper } = createWrapper();
+    let changeSelection: ((next: TaskSelection) => void) | null = null;
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+      changeSelection = setSelection;
+      return (
+        <TaskNoticeFocusProvider>
+          <button
+            type="button"
+            onClick={() => void lifecycle.run(1, task(1, 'Slow delete Task'), 'delete')}
+          >
+            Start failed delete
+          </button>
+          <TaskWorkspace
+            selection={selection}
+            onClosePanel={() => setSelection({ kind: 'none' })}
+            onDeleted={() => setSelection({ kind: 'none' })}
+          />
+          <TaskLifecycleNoticeList />
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start failed delete' }));
+    await screen.findByRole('button', { name: 'Retry delete for TASK-1' });
+    const retries = await screen.findAllByRole('button', { name: /^Retry$/ });
+    const headerRetry = retries[1];
+    if (!headerRetry) throw new Error('The Task panel Retry button is missing.');
+    headerRetry.focus();
+    fireEvent.click(headerRetry);
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+
+    act(() => changeSelection?.({ kind: 'valid', id: 2 }));
+    await screen.findByRole('heading', { name: 'Task 2' });
+    const sort = screen.getByRole('combobox', { name: 'Sort' });
+    sort.focus();
+
+    await act(async () => retryRequest.resolve({ data: undefined } as never));
+
+    expect(sort).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Close task details' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Task 2' })).toBeInTheDocument();
   });
 
   // @covers BUG-144.32
