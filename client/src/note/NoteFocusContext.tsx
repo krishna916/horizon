@@ -7,18 +7,31 @@ export type NoteRemovalFocusHandler = (
   origin: Element | null
 ) => void;
 
+export type NoteNoticeFocusIntent =
+  | { readonly kind: 'page' }
+  | { readonly kind: 'restored-note'; readonly noteId: number; readonly waitForNote: boolean }
+  | { readonly kind: 'delete-retry'; readonly noteId: number };
+
+export type NoteNoticeFocusHandler = (
+  intent: NoteNoticeFocusIntent,
+  origin: Element | null
+) => void;
+
 export interface NoteFocusContextValue {
   readonly registerWorkspaceFocus: (handler: NoteRemovalFocusHandler) => () => void;
   readonly requestRemovalFocus: (
     candidateNoteIds: readonly number[],
     origin: Element | null
   ) => void;
+  readonly registerNoticeFocus: (handler: NoteNoticeFocusHandler) => () => void;
+  readonly requestNoticeFocus: (intent: NoteNoticeFocusIntent, origin: Element | null) => void;
 }
 
 const NoteFocusContext = createContext<NoteFocusContextValue | null>(null);
 
 export function NoteFocusProvider({ children }: { readonly children: ReactNode }) {
   const workspaceFocusRef = useRef<NoteRemovalFocusHandler | null>(null);
+  const noticeFocusRef = useRef<NoteNoticeFocusHandler | null>(null);
 
   const registerWorkspaceFocus = useCallback((handler: NoteRemovalFocusHandler) => {
     workspaceFocusRef.current = handler;
@@ -34,9 +47,28 @@ export function NoteFocusProvider({ children }: { readonly children: ReactNode }
     []
   );
 
+  const registerNoticeFocus = useCallback((handler: NoteNoticeFocusHandler) => {
+    noticeFocusRef.current = handler;
+    return () => {
+      if (noticeFocusRef.current === handler) noticeFocusRef.current = null;
+    };
+  }, []);
+
+  const requestNoticeFocus = useCallback(
+    (intent: NoteNoticeFocusIntent, origin: Element | null) => {
+      noticeFocusRef.current?.(intent, origin);
+    },
+    []
+  );
+
   const value = useMemo(
-    () => ({ registerWorkspaceFocus, requestRemovalFocus }),
-    [registerWorkspaceFocus, requestRemovalFocus]
+    () => ({
+      registerWorkspaceFocus,
+      requestRemovalFocus,
+      registerNoticeFocus,
+      requestNoticeFocus,
+    }),
+    [registerNoticeFocus, registerWorkspaceFocus, requestNoticeFocus, requestRemovalFocus]
   );
 
   return <NoteFocusContext.Provider value={value}>{children}</NoteFocusContext.Provider>;

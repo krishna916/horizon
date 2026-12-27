@@ -9,6 +9,7 @@ import { NotesBrowseProvider } from './NotesBrowseContext';
 import { NoteFocusProvider } from './NoteFocusContext';
 import { NotesWorkspacePage } from './NotesWorkspacePage';
 import { NoteLifecycleProvider } from './NoteLifecycleProvider';
+import { NoteLifecycleNoticeList } from './NoteLifecycleNoticeList';
 import { PageFocusContext } from '@/lib/PageFocusContext';
 import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 
@@ -114,6 +115,7 @@ function renderWorkspace(arrivalFrom?: string) {
           <NotesBrowseProvider userId={1}>
             <NoteLifecycleProvider ownerId={1}>
               <NoteFocusProvider>
+                <NoteLifecycleNoticeList />
                 <main className="overflow-y-auto">{children}</main>
               </NoteFocusProvider>
             </NoteLifecycleProvider>
@@ -229,6 +231,105 @@ describe('NotesWorkspacePage', () => {
     expect(titles[0]).toBe('Note 1');
     expect(titles[19]).toBe('Note 20');
     expect(titles[20]).toBe('Note 21');
+  });
+
+  it('keeps one Load more control through pending and focuses the first new Note on the final page', async () => {
+    const firstPage = Array.from({ length: 20 }, (_, index) => summary(index + 1));
+    let resolveNext!: (value: AxiosResponse<NoteListResponse>) => void;
+    const listSpy = vi
+      .spyOn(noteApi, 'list')
+      .mockResolvedValueOnce(page(firstPage, 0, true))
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveNext = resolve)) as never);
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 20/ });
+    const loadMore = screen.getByRole('button', { name: 'Load more notes' });
+    loadMore.focus();
+    fireEvent.click(loadMore);
+    fireEvent.click(loadMore);
+    await waitFor(() => expect(resolveNext).toBeTypeOf('function'));
+
+    const loading = screen.getByRole('button', { name: 'Loading more…' });
+    expect(loading).toBe(loadMore);
+    expect(loading).toHaveAttribute('aria-disabled', 'true');
+    expect((loading as HTMLButtonElement).disabled).toBe(false);
+    expect(listSpy).toHaveBeenCalledTimes(2);
+
+    await act(async () =>
+      resolveNext(
+        page(
+          Array.from({ length: 20 }, (_, index) => summary(index + 21)),
+          1,
+          false
+        )
+      )
+    );
+
+    const firstNewNote = await screen.findByRole('link', { name: /Note 21/ });
+    await waitFor(() => expect(firstNewNote).toHaveFocus());
+    expect(screen.queryByRole('button', { name: 'Loading more…' })).toBeNull();
+    expect(listSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('focuses the first newly loaded Note when more pages remain', async () => {
+    const firstPage = Array.from({ length: 20 }, (_, index) => summary(index + 1));
+    let resolveNext!: (value: AxiosResponse<NoteListResponse>) => void;
+    vi.spyOn(noteApi, 'list')
+      .mockResolvedValueOnce(page(firstPage, 0, true))
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveNext = resolve)) as never);
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 20/ });
+    const loadMore = screen.getByRole('button', { name: 'Load more notes' });
+    loadMore.focus();
+    fireEvent.click(loadMore);
+    await waitFor(() => expect(resolveNext).toBeTypeOf('function'));
+    await act(async () =>
+      resolveNext(
+        page(
+          Array.from({ length: 20 }, (_, index) => summary(index + 21)),
+          1,
+          true
+        )
+      )
+    );
+
+    const firstNewNote = await screen.findByRole('link', { name: /Note 21/ });
+    await waitFor(() => expect(firstNewNote).toHaveFocus());
+  });
+
+  it('does not move focus to a new Note when the user leaves Load more during the request', async () => {
+    let resolveNext!: (value: AxiosResponse<NoteListResponse>) => void;
+    vi.spyOn(noteApi, 'list')
+      .mockResolvedValueOnce(
+        page(
+          Array.from({ length: 20 }, (_, index) => summary(index + 1)),
+          0,
+          true
+        )
+      )
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveNext = resolve)) as never);
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 20/ });
+    const loadMore = screen.getByRole('button', { name: 'Load more notes' });
+    loadMore.focus();
+    fireEvent.click(loadMore);
+    await waitFor(() => expect(resolveNext).toBeTypeOf('function'));
+    const sort = screen.getByRole('combobox', { name: 'Sort notes' });
+    sort.focus();
+
+    await act(async () =>
+      resolveNext(
+        page(
+          Array.from({ length: 20 }, (_, index) => summary(index + 21)),
+          1,
+          false
+        )
+      )
+    );
+    await screen.findByRole('link', { name: /Note 21/ });
+    expect(sort).toHaveFocus();
   });
 
   it('does not steal focus when an archived Note leaves after the user moves on', async () => {
@@ -441,6 +542,135 @@ describe('NotesWorkspacePage', () => {
     expect(listSpy).toHaveBeenCalledTimes(3);
   });
 
+  it('focuses a restored Note after Undo when the active collection refetches it', async () => {
+    let listedNotes = [summary(1), summary(2), summary(3)];
+    vi.spyOn(noteApi, 'list').mockImplementation(async () => page(listedNotes, 0, false));
+    vi.spyOn(noteApi, 'archive').mockResolvedValue({
+      data: { ...summary(2), archivedAt: '2026-11-21T11:00:00Z', content: null },
+    } as never);
+    vi.spyOn(noteApi, 'restoreArchived').mockImplementation(
+      async () =>
+        ({
+          data: { ...summary(2), version: 3, content: null },
+        }) as never
+    );
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 3/ });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions for Note 2' }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
+    const undo = await screen.findByRole('button', { name: 'Undo Note 2 archive' });
+    listedNotes = [summary(1), summary(2), summary(3)];
+    undo.focus();
+    fireEvent.click(undo);
+
+    const restoredLink = await screen.findByRole('link', { name: /Note 2/ });
+    await waitFor(() => expect(restoredLink).toHaveFocus());
+  });
+
+  it('leaves focus on Sort when a held notice Undo succeeds after the user moved on', async () => {
+    let listedNotes = [summary(1), summary(2), summary(3)];
+    vi.spyOn(noteApi, 'list').mockImplementation(async () => page(listedNotes, 0, false));
+    vi.spyOn(noteApi, 'archive').mockResolvedValue({
+      data: { ...summary(2), archivedAt: '2026-11-21T11:00:00Z', content: null },
+    } as never);
+    let resolveUndo!: (response: AxiosResponse<NoteDetail>) => void;
+    const restoreArchived = vi
+      .spyOn(noteApi, 'restoreArchived')
+      .mockImplementation(() => new Promise((resolve) => (resolveUndo = resolve)) as never);
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 3/ });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions for Note 2' }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
+    const undo = await screen.findByRole('button', { name: 'Undo Note 2 archive' });
+    undo.focus();
+    fireEvent.click(undo);
+    await waitFor(() => expect(restoreArchived).toHaveBeenCalledOnce());
+
+    const sort = screen.getByRole('combobox', { name: 'Sort notes' });
+    sort.focus();
+    listedNotes = [summary(1), summary(2), summary(3)];
+    await act(async () =>
+      resolveUndo({ data: { ...summary(2), version: 3, content: null } as NoteDetail } as never)
+    );
+
+    await screen.findByRole('link', { name: /Note 2/ });
+    expect(sort).toHaveFocus();
+  });
+
+  it('dismisses to the next notice, then the previous visible notice', async () => {
+    vi.spyOn(noteApi, 'list').mockResolvedValue(
+      page([summary(1), summary(2), summary(3), summary(4)], 0, false)
+    );
+    vi.spyOn(noteApi, 'archive').mockImplementation(
+      async (id) =>
+        ({ data: { ...summary(id), archivedAt: '2026-11-21T11:00:00Z', content: null } }) as never
+    );
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 3/ });
+    for (const noteId of [2, 3, 4]) {
+      fireEvent.keyDown(screen.getByRole('button', { name: `More actions for Note ${noteId}` }), {
+        key: 'Enter',
+      });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
+      await screen.findByRole('button', { name: `Dismiss Note ${noteId} notice` });
+    }
+
+    const middleDismiss = screen.getByRole('button', { name: 'Dismiss Note 3 notice' });
+    middleDismiss.focus();
+    fireEvent.click(middleDismiss);
+    const nextDismiss = screen.getByRole('button', { name: 'Dismiss Note 4 notice' });
+    await waitFor(() => expect(nextDismiss).toHaveFocus());
+
+    nextDismiss.focus();
+    fireEvent.click(nextDismiss);
+    const previousDismiss = screen.getByRole('button', { name: 'Dismiss Note 2 notice' });
+    await waitFor(() => expect(previousDismiss).toHaveFocus());
+
+    previousDismiss.focus();
+    fireEvent.click(previousDismiss);
+    const heading = screen.getByRole('heading', { name: 'Notes', level: 1 });
+    await waitFor(() => expect(heading).toHaveFocus());
+  });
+
+  it('keeps Load more focused on failure and the same control becomes retry', async () => {
+    let rejectNext!: (reason?: unknown) => void;
+    const pending = new Promise<AxiosResponse<NoteListResponse>>((_, reject) => {
+      rejectNext = reject;
+    });
+    vi.spyOn(noteApi, 'list')
+      .mockResolvedValueOnce(
+        page(
+          Array.from({ length: 20 }, (_, index) => summary(index + 1)),
+          0,
+          true
+        )
+      )
+      .mockReturnValueOnce(pending as never);
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 20/ });
+    const loadMore = screen.getByRole('button', { name: 'Load more notes' });
+    loadMore.focus();
+    fireEvent.click(loadMore);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Loading more…' })).toBe(loadMore)
+    );
+
+    await act(async () => rejectNext(new Error('offline')));
+    const retry = await screen.findByRole('button', { name: 'Retry loading more notes' });
+    expect(retry).toBe(loadMore);
+    await waitFor(() => expect(retry).toHaveFocus());
+    expect(retry).toHaveAttribute('aria-disabled', 'false');
+    expect((retry as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('shows an accessible loading state, empty state, and retryable initial error', async () => {
     let resolveList!: (value: AxiosResponse<NoteListResponse>) => void;
     const listSpy = vi
@@ -462,6 +692,27 @@ describe('NotesWorkspacePage', () => {
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Untitled note' })).toBeInTheDocument()
     );
+  });
+
+  it('hands first-load Retry focus to the Notes target after success or the new Retry after failure', async () => {
+    const listSpy = vi
+      .spyOn(noteApi, 'list')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
+      .mockResolvedValueOnce(page([summary(1)], 0, false));
+    renderWorkspace();
+
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
+    const failedRetry = await screen.findByRole('button', { name: 'Retry' });
+    await waitFor(() => expect(failedRetry).toHaveFocus());
+
+    fireEvent.click(failedRetry);
+    await screen.findByRole('link', { name: /Note 1/ });
+    const heading = screen.getByRole('heading', { name: 'Notes', level: 1 });
+    await waitFor(() => expect(heading).toHaveFocus());
   });
 
   it('shows a Resume entry only to the verified draft owner without exposing draft text', async () => {

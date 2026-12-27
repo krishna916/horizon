@@ -64,7 +64,8 @@ interface NoteLifecycleContextValue {
   run: (
     ownerId: number,
     target: NoteLifecycleTarget,
-    operation: NoteLifecycleOperation
+    operation: NoteLifecycleOperation,
+    preserveNoticeId?: string
   ) => Promise<NoteLifecycleResult | null>;
   undo: (noticeId: string) => Promise<boolean>;
   registerEditor: (noteId: number, gateway: NoteEditorUndoGateway) => () => void;
@@ -276,7 +277,8 @@ export function NoteLifecycleProvider({
     async (
       requestedOwnerId: number,
       target: NoteLifecycleTarget,
-      operation: NoteLifecycleOperation
+      operation: NoteLifecycleOperation,
+      preserveNoticeId?: string
     ): Promise<NoteLifecycleResult | null> => {
       const key = operationKey(requestedOwnerId, target.id);
       if (requestedOwnerId !== ownerId || statesRef.current.get(key)?.recoveryRequired) return null;
@@ -288,7 +290,13 @@ export function NoteLifecycleProvider({
         pending: true,
         error: null,
       });
-      publishNotices((current) => current.filter((notice) => notice.noteId !== target.id));
+      publishNotices((current) =>
+        current
+          .filter((notice) => notice.noteId !== target.id || notice.id === preserveNoticeId)
+          .map((notice) =>
+            notice.id === preserveNoticeId ? { ...notice, pending: true, error: null } : notice
+          )
+      );
 
       try {
         if (operation === 'delete') {
@@ -310,7 +318,7 @@ export function NoteLifecycleProvider({
             recoveryRequired: false,
           });
           publishNotices((current) => [
-            ...current,
+            ...current.filter((notice) => notice.noteId !== target.id),
             {
               id: `notice-${++noticeSequenceRef.current}`,
               ownerId: requestedOwnerId,
@@ -402,6 +410,8 @@ export function NoteLifecycleProvider({
               },
             ];
           });
+        } else if (preserveNoticeId) {
+          publishNotices((current) => current.filter((notice) => notice.id !== preserveNoticeId));
         }
         return null;
       } finally {
@@ -626,7 +636,7 @@ export function NoteLifecycleProvider({
       if (!notice || notice.kind !== 'delete-unconfirmed') return false;
       const intent = retryIntentsRef.current.get(operationKey(ownerId, notice.noteId));
       if (!intent || intent.operation !== 'delete') return false;
-      const result = await run(ownerId, intent.target, 'delete');
+      const result = await run(ownerId, intent.target, 'delete', noticeId);
       if (result?.kind !== 'deleted')
         await recoverAfterDefinitiveDeleteRetry(ownerId, notice.noteId);
       if (result?.kind === 'deleted') {

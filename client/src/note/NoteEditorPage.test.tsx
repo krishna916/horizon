@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NoteEditorPage } from './NoteEditorPage';
+import { NoteFocusProvider, useNoteFocus } from './NoteFocusContext';
 import type { NoteDraft } from './noteDraft';
 import type { Attachment, NoteDetail } from './types';
 import { setCurrentOwnerRevision, setCurrentSessionEpoch } from '@/user/session/sessionRuntime';
@@ -307,6 +308,23 @@ describe('NoteEditorPage', () => {
     expect(screen.getByText('Not saved yet')).toBeInTheDocument();
   });
 
+  it('keeps the toolbar File button focused but blocks it during lifecycle work', () => {
+    const inputClick = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    const { rerender } = renderEditor();
+    const fileButton = screen.getByRole('button', { name: 'Attach file' });
+    fileButton.focus();
+    state.snapshot.lifecycleBusy = true;
+    rerender(
+      <NoteEditorPage routeNoteId={null} ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
+    );
+
+    expect(fileButton).toHaveAttribute('aria-disabled', 'true');
+    expect((fileButton as HTMLButtonElement).disabled).toBe(false);
+    expect(fileButton).toHaveFocus();
+    fireEvent.click(fileButton);
+    expect(inputClick).not.toHaveBeenCalled();
+  });
+
   it('focuses the title field for a New note page arrival', async () => {
     renderEditor(null, '/notes');
 
@@ -323,6 +341,46 @@ describe('NoteEditorPage', () => {
   it('focuses Back to Notes when loading an existing Note fails', async () => {
     state.noteQueryError = true;
     renderEditor(String(archivedNote.id), '/notes');
+
+    expect(await screen.findByRole('button', { name: 'Back to Notes' })).toHaveFocus();
+  });
+
+  it('returns editor notice Undo focus to Back to Notes', async () => {
+    state.note = { ...archivedNote, title: 'Editor Note' };
+    function NoticeFocusHarness() {
+      const noteFocus = useNoteFocus();
+      return (
+        <>
+          <button
+            type="button"
+            onClick={(event) =>
+              noteFocus?.requestNoticeFocus(
+                { kind: 'restored-note', noteId: archivedNote.id, waitForNote: false },
+                event.currentTarget
+              )
+            }
+          >
+            Undo notice
+          </button>
+          <NoteEditorPage
+            routeNoteId={String(archivedNote.id)}
+            ownerId={12}
+            onBack={state.onBack}
+            onCreated={vi.fn()}
+          />
+        </>
+      );
+    }
+
+    render(
+      <NoteFocusProvider>
+        <NoticeFocusHarness />
+      </NoteFocusProvider>
+    );
+
+    const undoNotice = screen.getByRole('button', { name: 'Undo notice' });
+    undoNotice.focus();
+    fireEvent.click(undoNotice);
 
     expect(await screen.findByRole('button', { name: 'Back to Notes' })).toHaveFocus();
   });

@@ -10,7 +10,7 @@ import {
 import { parseNoteId } from './noteNavigation';
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import { NoteEditorNavigationGuard } from './NoteEditorNavigationGuard';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNoteAutosave } from './useNoteAutosave';
 import { useNoteModal } from './useNoteModal';
 import { useNoteLifecycle } from './NoteLifecycleProvider';
@@ -25,6 +25,15 @@ import type { NoteDraftRecoveryEntry } from './NoteDraftRecoveryProvider';
 import { NoteImagesSection } from './images/NoteImagesSection';
 import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
+import { useNoteFocus } from './NoteFocusContext';
+import type { NoteNoticeFocusIntent } from './NoteFocusContext';
+
+function stillOwnsFocus(origin: Element | null): boolean {
+  return (
+    document.activeElement === origin ||
+    (document.activeElement === document.body && origin?.isConnected === false)
+  );
+}
 
 const blankDraft: NoteDraft = { title: '', content: null, tags: [] };
 
@@ -119,6 +128,8 @@ export function NoteEditorPage({
   readonly onCreated: (note: NoteDetail) => void;
 }) {
   const { phase, verifiedUserId, verifySession } = useAuthSession();
+  const noteFocus = useNoteFocus();
+  const { request } = useFocusHandoff();
   const recoveryContext = useNoteDraftRecovery();
   const id = routeNoteId === null ? null : parseNoteId(routeNoteId);
   const userId = phase === 'verified' ? (verifiedUserId ?? undefined) : undefined;
@@ -131,6 +142,19 @@ export function NoteEditorPage({
       routeNoteId === null ? '[data-note-focus-target="title"]' : '[data-note-focus-target="back"]'
     );
   }, [routeNoteId]);
+
+  const focusAfterNoticeAction = useCallback(
+    (intent: NoteNoticeFocusIntent, origin: Element | null) => {
+      if (!stillOwnsFocus(origin) || intent.kind === 'delete-retry') return;
+      request(() => document.querySelector<HTMLElement>('[data-note-focus-target="back"]'));
+    },
+    [request]
+  );
+  useLayoutEffect(
+    () => noteFocus?.registerNoticeFocus(focusAfterNoticeAction),
+    [focusAfterNoticeAction, noteFocus]
+  );
+
   usePageFocusTarget(
     editorRoute,
     resolvePageFocusTarget,
@@ -252,6 +276,7 @@ function ActiveNoteEditor({
   readonly onBack: (options?: { focusCollection?: boolean }) => void | Promise<void>;
   readonly onCreated: (note: NoteDetail) => void;
 }) {
+  const { phase: sessionPhase, verifiedUserId: sessionUserId } = useAuthSession();
   const [conflictChoice, setConflictChoice] = useState<'keep-local' | 'load-server' | null>(null);
   const [actionPending, setActionPending] = useState(false);
   const actionPendingRef = useRef(false);
@@ -320,13 +345,17 @@ function ActiveNoteEditor({
   const attachmentNoteId = persistedNoteIdNow() ?? lifecycleNote?.id ?? null;
   const attachmentListQuery = useNoteAttachmentList(ownerId, attachmentNoteId);
   const attachmentPolicyQuery = useNoteUploadPolicy(ownerId);
-  const filePickerDisabled =
+  const filePickerRulesUnavailable =
+    attachmentPolicyQuery.isError ||
+    (!attachmentPolicyQuery.isPending && !attachmentPolicyQuery.data?.data);
+  const filePickerPending =
     lifecycleBusy ||
     snapshot.attachmentMutationBusy ||
     snapshot.imageMutationBusy ||
-    attachmentPolicyQuery.isPending ||
-    attachmentPolicyQuery.isError ||
-    !attachmentPolicyQuery.data?.data;
+    sessionPhase !== 'verified' ||
+    sessionUserId !== ownerId ||
+    attachmentPolicyQuery.isPending;
+  const filePickerBlocked = filePickerPending || filePickerRulesUnavailable;
 
   useEffect(() => {
     const noteId = lifecycleNote?.id;
@@ -616,9 +645,13 @@ function ActiveNoteEditor({
                 variant="ghost"
                 aria-label="Attach file"
                 title="Attach file"
-                disabled={filePickerDisabled}
+                className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                disabled={filePickerRulesUnavailable}
+                aria-disabled={filePickerPending || undefined}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => {
+                  if (!filePickerBlocked) fileInputRef.current?.click();
+                }}
               >
                 <Paperclip aria-hidden="true" />
                 File
@@ -640,11 +673,11 @@ function ActiveNoteEditor({
           files={attachmentListQuery.data?.data.items ?? []}
           filesLoading={attachmentNoteId !== null && attachmentListQuery.isPending}
           filesError={attachmentListQuery.isError}
-          retryFiles={() => void attachmentListQuery.refetch()}
+          retryFiles={() => attachmentListQuery.refetch()}
           policy={attachmentPolicyQuery.data?.data ?? null}
           policyLoading={attachmentPolicyQuery.isPending}
           policyError={attachmentPolicyQuery.isError}
-          retryPolicy={() => void attachmentPolicyQuery.refetch()}
+          retryPolicy={() => attachmentPolicyQuery.refetch()}
           entries={attachments.entries}
           inputRef={fileInputRef}
           onFilesSelected={attachments.addFiles}

@@ -15,6 +15,7 @@ import { isValidFocusTarget } from '@/lib/focus';
 import { resolveNotesFocusTarget } from './notesFocusTarget';
 import type { PageArrival } from '@/lib/PageFocusContext';
 import { useNoteFocus } from './NoteFocusContext';
+import type { NoteNoticeFocusIntent } from './NoteFocusContext';
 
 const skeletonIds = Array.from({ length: 8 }, (_, index) => `note-skeleton-${index + 1}`);
 type NotesListQuery = ReturnType<typeof useNoteList>;
@@ -32,6 +33,19 @@ function findNoteLink(noteId: number): HTMLElement | null {
       return candidate;
   }
   return null;
+}
+
+function stillOwnsFocus(origin: Element | null): boolean {
+  return (
+    document.activeElement === origin ||
+    (document.activeElement === document.body && origin?.isConnected === false)
+  );
+}
+
+function findNoticeAction(noteId: number, action: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[data-note-notice-note-id="${noteId}"] [data-note-notice-action="${action}"]`
+  );
 }
 
 function recoveryHrefForId(recoveryId: string | null): '/notes/new' | '/notes/$id' | null {
@@ -259,6 +273,7 @@ function InitialLoadError({ onRetry }: { readonly onRetry: () => void }) {
       <p className="text-muted-foreground">We couldn’t load your notes. Please try again.</p>
       <button
         type="button"
+        data-note-list-retry
         onClick={onRetry}
         className="rounded-md border border-border px-3 py-1.5 font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
@@ -299,47 +314,54 @@ function NoteItems({
   );
 }
 
+function getLoadMoreLabel(isFetchNextPageError: boolean, isFetchingNextPage: boolean): string {
+  if (isFetchNextPageError) return 'Retry loading more notes';
+  if (isFetchingNextPage) return 'Loading more…';
+  return 'Load more notes';
+}
+
 function NoteResults({
   query,
   notes,
   collection,
   view,
+  onLoadMore,
+  onRetryInitialLoad,
 }: {
   readonly query: NotesListQuery;
   readonly notes: NoteSummary[];
   readonly collection: NoteCollection;
   readonly view: NoteViewMode;
+  readonly onLoadMore: (source: HTMLButtonElement) => void;
+  readonly onRetryInitialLoad: () => void;
 }) {
   if (query.isPending) return <LoadingSkeleton view={view} />;
-  if (query.isError && !query.data)
-    return <InitialLoadError onRetry={() => void query.refetch()} />;
+  if (query.isError && !query.data) return <InitialLoadError onRetry={onRetryInitialLoad} />;
   if (notes.length === 0) return <EmptyCollection collection={collection} />;
 
   return (
     <>
       <NoteItems notes={notes} view={view} />
-      {query.isFetchNextPageError && (
-        <div role="alert" className="mt-6 flex flex-wrap items-center gap-3 text-sm">
-          <p className="text-muted-foreground">We couldn’t load more notes. Please try again.</p>
-          <button
-            type="button"
-            onClick={() => void query.fetchNextPage()}
-            className="rounded-md border border-border px-3 py-1.5 font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            Retry loading more notes
-          </button>
-        </div>
-      )}
-      {query.hasNextPage && !query.isFetchNextPageError && (
-        <div className="mt-8 flex justify-center">
+      {(query.hasNextPage || query.isFetchingNextPage || query.isFetchNextPageError) && (
+        <div
+          role={query.isFetchNextPageError ? 'alert' : undefined}
+          className={
+            query.isFetchNextPageError
+              ? 'mt-6 flex flex-wrap items-center gap-3 text-sm'
+              : 'mt-8 flex justify-center'
+          }
+        >
+          {query.isFetchNextPageError && (
+            <p className="text-muted-foreground">We couldn’t load more notes. Please try again.</p>
+          )}
           <button
             type="button"
             data-session-focus-key="notes-load-more"
-            disabled={query.isFetchingNextPage}
-            onClick={() => void query.fetchNextPage()}
-            className="min-h-10 rounded-md border border-border px-4 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-60"
+            aria-disabled={query.isFetchingNextPage}
+            onClick={(event) => onLoadMore(event.currentTarget)}
+            className="min-h-10 rounded-md border border-border px-4 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-wait aria-disabled:opacity-60"
           >
-            {query.isFetchingNextPage ? 'Loading more…' : 'Load more notes'}
+            {getLoadMoreLabel(query.isFetchNextPageError, query.isFetchingNextPage)}
           </button>
         </div>
       )}
@@ -351,7 +373,6 @@ export function NotesWorkspacePage() {
   const { phase, verifiedUserId, verifySession } = useAuthSession();
   const recoveryContext = useNoteDraftRecovery();
   const noteFocus = useNoteFocus();
-  const { request } = useFocusHandoff();
   const { state, setCollection, setSort, setView, getScrollTop, rememberScroll } = useNotesBrowse();
   const userId = phase === 'verified' ? (verifiedUserId ?? undefined) : undefined;
   const query = useNoteList(userId, state.collection, state.sort);
@@ -359,6 +380,11 @@ export function NotesWorkspacePage() {
   const mainRef = useRef<HTMLElement | null>(null);
   const restoredRef = useRef(false);
   const browseKeyRef = useRef<string | null>(null);
+  const loadMorePendingRef = useRef(false);
+  const initialRetryPendingRef = useRef(false);
+  const initialRetryFailedRef = useRef(false);
+  const listFetchingRef = useRef(query.isFetching);
+  const [, setInitialRetryRevision] = useState(0);
   const notes = useMemo(
     () => query.data?.pages.flatMap((page) => page.data.items) ?? [],
     [query.data]
@@ -369,6 +395,11 @@ export function NotesWorkspacePage() {
     ? recovery.editorRoute.slice('/notes/'.length)
     : null;
   const recoveryHref = recoveryHrefForId(recoveryId);
+
+  useLayoutEffect(() => {
+    listFetchingRef.current = query.isFetching;
+  }, [query.isFetching]);
+  const { request } = useFocusHandoff();
 
   const focusAfterRemoval = useCallback(
     (candidateNoteIds: readonly number[], origin: Element | null) => {
@@ -394,10 +425,76 @@ export function NotesWorkspacePage() {
     [request]
   );
 
+  const focusAfterNoticeAction = useCallback(
+    (intent: NoteNoticeFocusIntent, origin: Element | null) => {
+      if (!stillOwnsFocus(origin)) return;
+      request(() => {
+        if (initialRetryPendingRef.current) return null;
+        if (intent.kind === 'delete-retry') {
+          return findNoticeAction(intent.noteId, 'undo') ?? resolveNotesFocusTarget();
+        }
+        if (intent.kind === 'restored-note') {
+          const restoredNote = findNoteLink(intent.noteId);
+          if (restoredNote) return restoredNote;
+          if (intent.waitForNote && listFetchingRef.current) return null;
+        }
+        return resolveNotesFocusTarget();
+      });
+    },
+    [request]
+  );
+
   useLayoutEffect(
     () => noteFocus?.registerWorkspaceFocus(focusAfterRemoval),
     [focusAfterRemoval, noteFocus]
   );
+
+  useLayoutEffect(
+    () => noteFocus?.registerNoticeFocus(focusAfterNoticeAction),
+    [focusAfterNoticeAction, noteFocus]
+  );
+
+  const loadMore = useCallback(
+    async (source: HTMLButtonElement) => {
+      if (loadMorePendingRef.current || query.isFetchingNextPage) return;
+      loadMorePendingRef.current = true;
+      const previouslyLoadedIds = new Set(notes.map((note) => note.id));
+      try {
+        const result = await query.fetchNextPage();
+        if (!result.data || result.isFetchNextPageError || !stillOwnsFocus(source)) return;
+        const lastPage = result.data.pages.at(-1);
+        if (!lastPage) return;
+        const firstNewNote = result.data.pages
+          .flatMap((loadedPage) => loadedPage.data.items)
+          .find((note) => !previouslyLoadedIds.has(note.id));
+        request(() => (firstNewNote && findNoteLink(firstNewNote.id)) ?? resolveNotesFocusTarget());
+      } finally {
+        loadMorePendingRef.current = false;
+      }
+    },
+    [notes, query, request]
+  );
+
+  const retryInitialLoad = useCallback(() => {
+    if (initialRetryPendingRef.current) return;
+    initialRetryPendingRef.current = true;
+    setInitialRetryRevision((current) => current + 1);
+    request(() => {
+      if (initialRetryPendingRef.current) return null;
+      if (initialRetryFailedRef.current)
+        return document.querySelector<HTMLElement>('[data-note-list-retry]');
+      return resolveNotesFocusTarget();
+    });
+    void query
+      .refetch()
+      .then((result) => {
+        initialRetryFailedRef.current = result.isError && !result.data;
+      })
+      .finally(() => {
+        initialRetryPendingRef.current = false;
+        setInitialRetryRevision((current) => current + 1);
+      });
+  }, [query, request]);
 
   useLayoutEffect(() => {
     const main = getMain(rootRef.current);
@@ -531,6 +628,8 @@ export function NotesWorkspacePage() {
             notes={notes}
             collection={state.collection}
             view={state.view}
+            onLoadMore={(source) => void loadMore(source)}
+            onRetryInitialLoad={retryInitialLoad}
           />
         </section>
       )}
