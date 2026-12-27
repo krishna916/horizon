@@ -759,7 +759,7 @@ function runLayerCase(layerCase: LayerCase) {
 
 test.describe('Shell layer matrix re-proving AC-100.6', { tag: ['@AC-100.6'] }, () => {
   for (const layerCase of CASES.filter((candidate) => candidate.reProvesAc1006)) {
-    if (layerCase.layer === 'Task guard') {
+    if (layerCase.layer === 'Task guard' && layerCase.action !== 'resize across 845px') {
       test(cellName(layerCase), { tag: ['@BUG-144.61'] }, async ({ api, page }) => {
         await runLayerCase(layerCase)({ api, page });
       });
@@ -771,7 +771,7 @@ test.describe('Shell layer matrix re-proving AC-100.6', { tag: ['@AC-100.6'] }, 
   }
 });
 
-test.describe('Task prompt backdrop focus', { tag: ['@BUG-143.1', '@BUG-144.61'] }, () => {
+test.describe('Task prompt backdrop focus', { tag: ['@BUG-143.1'] }, () => {
   const backdrop = CASES.find(
     (candidate) => candidate.layer === 'Task guard' && candidate.action === 'backdrop click'
   );

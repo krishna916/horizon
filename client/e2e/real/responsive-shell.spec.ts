@@ -1207,7 +1207,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
 
   test(
     'keeps the open drawer focused while a hidden-mode Task workspace crosses into overlay',
-    { tag: ['@AC-100.6', '@BUG-140.1', '@BUG-144.61'] },
+    { tag: ['@AC-100.6', '@BUG-140.1'] },
     async ({ api, page }) => {
       const title = uniqueTitle('Drawer transition Task');
       const task = await api.createTask({ title });
@@ -1265,7 +1265,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
   for (const closeAction of ['Escape', 'Close button', 'backdrop'] as const) {
     test(
       `BUG-140.1 closes the navigation drawer over a Task overlay with ${closeAction} and focuses the Task title`,
-      { tag: ['@BUG-140.1', '@BUG-144.61'] },
+      { tag: ['@BUG-140.1'] },
       async ({ api, page }) => {
         const title = uniqueTitle('Task overlay drawer focus');
         const task = await api.createTask({ title });
@@ -1941,7 +1941,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
 
 test(
   'Task draft prompt backdrop keeps Keep editing focused on a phone',
-  { tag: ['@BUG-143.1', '@BUG-144.61'] },
+  { tag: ['@BUG-143.1'] },
   async ({ api, page }) => {
     const title = uniqueTitle('Phone Task prompt backdrop');
     const task = await api.createTask({ title });
