@@ -20,6 +20,10 @@ export function saveLogoutFailure() {
   logoutFailure = LOGOUT_FAILURE_MESSAGE;
 }
 
+export function hasLogoutFailure(): boolean {
+  return logoutFailure !== null;
+}
+
 export function consumeLogoutFailure() {
   const failure = logoutFailure;
   logoutFailure = null;

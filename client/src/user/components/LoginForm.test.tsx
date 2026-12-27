@@ -2,10 +2,14 @@ import type React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LoginForm } from './LoginForm';
 import { useLoginUser } from '../hooks/useLoginUser';
+import { useSignOutPending } from '../hooks/useSignOutPending';
 import { vi, describe, beforeEach, it, expect } from 'vitest';
 
 // Mock the login hook
 vi.mock('../hooks/useLoginUser');
+vi.mock('../hooks/useSignOutPending', () => ({
+  useSignOutPending: vi.fn(),
+}));
 
 const mockMutateAsync = vi.fn();
 const mockNavigate = vi.fn();
@@ -31,6 +35,7 @@ vi.mock('@tanstack/react-router', () => {
 
 describe('LoginForm', () => {
   beforeEach(() => {
+    vi.mocked(useSignOutPending).mockReturnValue(false);
     vi.mocked(useLoginUser).mockReturnValue({
       mutateAsync: mockMutateAsync,
       isPending: false,
@@ -73,5 +78,28 @@ describe('LoginForm', () => {
       })
     );
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith({ to: '/' }));
+  });
+
+  it('keeps the focused heading mounted while sign-out is pending and restores the form after', () => {
+    vi.mocked(useSignOutPending).mockReturnValue(true);
+    const { rerender } = render(<LoginForm />);
+    const heading = screen.getByRole('heading', { name: 'Signing out…' });
+
+    heading.focus();
+    expect(heading).toHaveFocus();
+    expect(screen.queryByText('Sign in to continue.')).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('name@example.com')).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Enter your password')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sign In' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Create Account' })).not.toBeInTheDocument();
+
+    vi.mocked(useSignOutPending).mockReturnValue(false);
+    rerender(<LoginForm />);
+
+    const restoredHeading = screen.getByRole('heading', { name: 'Welcome back' });
+    expect(restoredHeading).toBe(heading);
+    expect(restoredHeading).toHaveFocus();
+    expect(screen.getByPlaceholderText('name@example.com')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Enter your password')).toBeInTheDocument();
   });
 });
