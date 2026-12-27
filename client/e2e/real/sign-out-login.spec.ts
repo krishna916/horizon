@@ -35,13 +35,38 @@ function welcomeHeading(page: Page) {
   return page.getByRole('heading', { name: 'Welcome back', exact: true });
 }
 
-async function expectNoLoginForm(page: Page, step: string): Promise<void> {
-  await expect(page.getByLabel('Email address'), step).toHaveCount(0);
-  await expect(page.getByRole('textbox', { name: 'Password' }), step).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Sign In', exact: true }), step).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Create Account', exact: true }), step).toHaveCount(
-    0
+const SIGN_OUT_VIEWPORTS = [
+  { width: 1280, height: 900 },
+  { width: 390, height: 800 },
+  { width: 1280, height: 360 },
+  { width: 390, height: 360 },
+] as const;
+
+/** While signing out the form stays laid out but a person can neither see nor reach it. */
+async function expectLoginFormUnreachable(page: Page, step: string): Promise<void> {
+  await expect(page.getByText('Sign in to continue.'), step).toBeHidden();
+  await expect(page.getByLabel('Email address'), step).toBeHidden();
+  await expect(page.getByRole('textbox', { name: 'Password' }), step).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Sign In', exact: true }), step).toBeHidden();
+  await expect(page.getByRole('link', { name: 'Create Account', exact: true }), step).toBeHidden();
+  const heading = signingOutHeading(page);
+  await heading.focus();
+  await expect(heading, step).toBeFocused();
+  await pressAndExpectFocus(page, 'Tab', page.getByRole('link', { name: 'Privacy', exact: true }), {
+    step: `${step}: Tab skips the hidden form`,
+  });
+  await heading.focus();
+  await expect(heading, step).toBeFocused();
+}
+
+async function headingTop(page: Page): Promise<number> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
   );
+  return page.getByRole('heading', { level: 1 }).evaluate((el) => el.getBoundingClientRect().top);
 }
 
 async function expectLoginForm(page: Page): Promise<void> {
@@ -104,14 +129,16 @@ test.describe('BUG-162 Login while a sign-out is still finishing', () => {
       const oldSession = await currentSessionValue(page, baseURL);
       expect(await sessionStatus(baseURL, oldSession)).toBe(200);
 
+      const heldTops = new Map<string, number>();
       const hold = await holdRequest(page, LOGOUT_PATTERN, 0, 'POST');
       try {
         await signOut.click();
         await hold.seen;
         await expect(page).toHaveURL(/\/login\/?$/);
         await expect(signingOutHeading(page)).toBeFocused();
-        await expectNoLoginForm(page, 'while the logout request is held at 1280x900');
+        await expectLoginFormUnreachable(page, 'while the logout request is held at 1280x900');
         await expectUiInvariants(page, { step: 'while signing out at 1280x900' });
+        heldTops.set('1280x900', await headingTop(page));
 
         await expectNoAxeViolations(page, {
           step: 'Signing out in the light colour scheme',
@@ -125,10 +152,14 @@ test.describe('BUG-162 Login while a sign-out is still finishing', () => {
         });
         await page.emulateMedia({ colorScheme: 'light' });
 
-        await page.setViewportSize({ width: 390, height: 360 });
-        await expect(signingOutHeading(page)).toBeFocused();
-        await expectNoLoginForm(page, 'while the logout request is held at 390x360');
-        await expectUiInvariants(page, { step: 'while signing out at 390x360' });
+        for (const size of SIGN_OUT_VIEWPORTS.slice(1)) {
+          await page.setViewportSize(size);
+          const label = `${size.width}x${size.height}`;
+          await expect(signingOutHeading(page)).toBeFocused();
+          await expectLoginFormUnreachable(page, `while the logout request is held at ${label}`);
+          await expectUiInvariants(page, { step: `while signing out at ${label}` });
+          heldTops.set(label, await headingTop(page));
+        }
         await page.setViewportSize({ width: 1280, height: 900 });
 
         const logoutResponse = page.waitForResponse(
@@ -147,6 +178,18 @@ test.describe('BUG-162 Login while a sign-out is still finishing', () => {
       await expectLoginForm(page);
       await expectUiInvariants(page, { step: 'after sign-out finished on Login' });
       expect(await sessionStatus(baseURL, oldSession)).toBe(401);
+      // The heading must not move when the form becomes usable.
+      for (const size of [SIGN_OUT_VIEWPORTS[0], SIGN_OUT_VIEWPORTS[3]]) {
+        await page.setViewportSize(size);
+        const label = `${size.width}x${size.height}`;
+        const before = heldTops.get(label);
+        if (before === undefined) throw new Error(`No heading position recorded at ${label}`);
+        expect(
+          Math.abs((await headingTop(page)) - before),
+          `heading top at ${label} while signing out vs after`
+        ).toBeLessThanOrEqual(1);
+      }
+      await page.setViewportSize({ width: 1280, height: 900 });
 
       await page.getByLabel('Email address').fill(owner.email);
       await page.getByRole('textbox', { name: 'Password' }).fill(owner.password);
@@ -279,4 +322,45 @@ test.describe('BUG-162 Login while a sign-out is still finishing', () => {
       }
     );
   }
+  test(
+    'signing in after a sign-out that failed on an expired session never shows Signing out or the old error',
+    { tag: ['@BUG-162.6'] },
+    async ({ page, owner, baseURL }) => {
+      if (!baseURL) throw new Error('The real e2e baseURL is required');
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto('/notes');
+      await expect(
+        page.getByRole('main').getByRole('heading', { name: 'Notes', exact: true })
+      ).toBeVisible();
+      await page.goto('/tasks');
+      await expect(
+        page.getByRole('main').getByRole('heading', { name: 'All Tasks', exact: true })
+      ).toBeVisible();
+
+      await expireSession(page.context(), baseURL);
+      await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+      await expect(page).toHaveURL(/\/login\/?$/);
+      await expect(welcomeHeading(page)).toBeVisible();
+      await expectLoginForm(page);
+      await expect(signingOutHeading(page)).toHaveCount(0);
+
+      // The session check that follows the login is held, so the page between sign-in and Home is visible.
+      const hold = await holdRequest(page, '**/api/v1/users/me', 0, 'GET');
+      try {
+        await page.getByLabel('Email address').fill(owner.email);
+        await page.getByRole('textbox', { name: 'Password' }).fill(owner.password);
+        await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+        await hold.seen;
+        await expect(signingOutHeading(page)).toHaveCount(0);
+        await expect(welcomeHeading(page)).toBeVisible();
+        await expect(page.getByRole('alert')).toHaveCount(0);
+      } finally {
+        hold.released();
+      }
+      await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+      expect(new URL(page.url()).pathname).toBe('/');
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      await expect(signingOutHeading(page)).toHaveCount(0);
+    }
+  );
 });

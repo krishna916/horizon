@@ -6,11 +6,19 @@ function signingOutHeading(page: Page) {
   return page.getByRole('heading', { name: 'Signing out…', exact: true });
 }
 
-async function expectNoLoginForm(page: Page): Promise<void> {
-  await expect(page.getByLabel('Email address')).toHaveCount(0);
-  await expect(page.getByRole('textbox', { name: 'Password' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Create Account', exact: true })).toHaveCount(0);
+/** While signing out the form stays laid out but a person can neither see nor reach it. */
+async function expectNoUsableLoginForm(page: Page): Promise<void> {
+  await expect(page.getByText('Sign in to continue.')).toBeHidden();
+  await expect(page.getByLabel('Email address')).toBeHidden();
+  await expect(page.getByRole('textbox', { name: 'Password' })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeHidden();
+  await expect(page.getByRole('link', { name: 'Create Account', exact: true })).toBeHidden();
+  const heading = signingOutHeading(page);
+  await heading.focus();
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Privacy', exact: true })).toBeFocused();
+  await heading.focus();
 }
 
 async function openSignedInPage(page: Page, session: MockSession): Promise<void> {
@@ -44,7 +52,7 @@ test(
     await expect.poll(() => logoutRequests).toBe(1);
     await paused.started;
     await expect(signingOutHeading(page)).toBeVisible();
-    await expectNoLoginForm(page);
+    await expectNoUsableLoginForm(page);
 
     session.releaseDeferredMe();
     await expect(page).toHaveURL(/\/tasks\/?$/);
@@ -78,7 +86,7 @@ test(
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect(page).toHaveURL(/\/login\/?$/);
     await expect(signingOutHeading(page)).toBeFocused();
-    await expectNoLoginForm(page);
+    await expectNoUsableLoginForm(page);
     // Still waiting: nothing was sent while the connection is down.
     expect(logoutRequests).toBe(0);
 
