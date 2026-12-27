@@ -794,15 +794,20 @@ test(
       0,
       'POST'
     );
+    const isFinalizeForNote = (request: Request) => {
+      const path = new URL(request.url()).pathname;
+      return (
+        request.method() === 'POST' &&
+        path.startsWith(`/api/v1/notes/${created.id}/images/`) &&
+        path.endsWith('/finalize')
+      );
+    };
+    const observedFinalizes: Request[] = [];
+    const recordFinalize = (request: Request) => {
+      if (isFinalizeForNote(request)) observedFinalizes.push(request);
+    };
+    page.on('request', recordFinalize);
     try {
-      const isFinalizeForNote = (request: Request) => {
-        const path = new URL(request.url()).pathname;
-        return (
-          request.method() === 'POST' &&
-          path.startsWith(`/api/v1/notes/${created.id}/images/`) &&
-          path.endsWith('/finalize')
-        );
-      };
       const firstFinalizeRequestPromise = page.waitForRequest(isFinalizeForNote);
       await editor.click();
       await expect(editor).toBeFocused();
@@ -826,11 +831,29 @@ test(
       const secondFinalizeResponsePromise = page.waitForResponse((response) =>
         isSecondFinalize(response.request())
       );
+      const secondUploadResponsePromise = page.waitForResponse((response) => {
+        const request = response.request();
+        const path = new URL(response.url()).pathname;
+        const contentPath = new RegExp(`^/api/v1/notes/${created.id}/images/([^/]+)/content$`).exec(
+          path
+        );
+        return (
+          request.method() === 'PUT' &&
+          contentPath?.[1] !== undefined &&
+          contentPath[1] !== firstImageId
+        );
+      });
       await input.setInputFiles({
         name: SECOND_PNG_IMAGE.name,
         mimeType: SECOND_PNG_IMAGE.mimeType,
         buffer: SECOND_PNG_IMAGE.buffer,
       });
+      // Releasing also removes request interception, so finish this content PUT first.
+      const secondUploadResponse = await secondUploadResponsePromise;
+      expect(secondUploadResponse.ok()).toBe(true);
+      expect(observedFinalizes.filter((request) => request !== firstFinalizeRequest)).toHaveLength(
+        0
+      );
       finalize.released();
       const secondFinalizeRequest = await secondFinalizeRequestPromise;
       const secondFinalizeResponse = await secondFinalizeResponsePromise;
@@ -876,6 +899,7 @@ test(
         allowBodyFocus: true,
       });
     } finally {
+      page.off('request', recordFinalize);
       finalize.released();
     }
   }
