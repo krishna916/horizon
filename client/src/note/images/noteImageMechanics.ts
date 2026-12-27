@@ -40,6 +40,8 @@ export interface NoteImageRemovalCandidate {
 
 export interface NoteImageMechanicsOptions {
   readonly onRemovalRequested?: (candidate: NoteImageRemovalCandidate) => void;
+  readonly onPlaceholderAction?: (placeholderElement: HTMLElement) => void;
+  readonly onFocusedPlaceholderActionRemoved?: (placeholderElement: HTMLElement) => void;
 }
 
 export interface NoteImageEditorAdapter {
@@ -254,7 +256,8 @@ export function createNoteImageMechanics(
           mappedDecorations,
           presentations,
           previous.nextOrder,
-          transaction.doc
+          transaction.doc,
+          options
         );
         for (const removedId of removedIds) {
           if (!result.relocatedIds.has(removedId)) presentations.delete(removedId);
@@ -287,7 +290,7 @@ export function createNoteImageMechanics(
         )) {
           const id = element.dataset.noteImagePlaceholder;
           const presentation = id ? presentations.get(id) : undefined;
-          if (presentation) refreshPlaceholderElement(element, presentation);
+          if (presentation) refreshPlaceholderElement(element, presentation, options);
         }
       };
       refreshWidgets();
@@ -594,17 +597,25 @@ function applyPlaceholderAction(
   decorations: DecorationSet,
   presentations: Map<string, NoteImagePlaceholderPresentation>,
   nextOrder: number,
-  document: ProseMirrorNode
+  document: ProseMirrorNode,
+  options: NoteImageMechanicsOptions
 ): PlaceholderActionResult {
   if (!action || action.type === 'clear-invalidated')
     return { decorations, nextOrder, relocatedIds: new Set() };
   if (action.type === 'add')
-    return addPlaceholderAction(action, decorations, presentations, nextOrder, document);
+    return addPlaceholderAction(action, decorations, presentations, nextOrder, document, options);
   if (action.type === 'remove')
     return removePlaceholderAction(action, decorations, presentations, nextOrder);
   if (action.type === 'commit')
-    return commitPlaceholderAction(action, decorations, presentations, nextOrder, document);
-  return updatePlaceholderAction(action, decorations, presentations, nextOrder, document);
+    return commitPlaceholderAction(
+      action,
+      decorations,
+      presentations,
+      nextOrder,
+      document,
+      options
+    );
+  return updatePlaceholderAction(action, decorations, presentations, nextOrder, document, options);
 }
 
 function addPlaceholderAction(
@@ -612,7 +623,8 @@ function addPlaceholderAction(
   decorations: DecorationSet,
   presentations: Map<string, NoteImagePlaceholderPresentation>,
   nextOrder: number,
-  document: ProseMirrorNode
+  document: ProseMirrorNode,
+  options: NoteImageMechanicsOptions
 ): PlaceholderActionResult {
   if (
     !Number.isInteger(action.position) ||
@@ -629,7 +641,13 @@ function addPlaceholderAction(
     cancelable: false,
   };
   presentations.set(action.id, presentation);
-  const decoration = placeholderDecoration(action.position, action.id, nextOrder, presentation);
+  const decoration = placeholderDecoration(
+    action.position,
+    action.id,
+    nextOrder,
+    presentation,
+    options
+  );
   return {
     decorations: decorations.add(document, [decoration]),
     nextOrder: nextOrder + 1,
@@ -655,7 +673,8 @@ function commitPlaceholderAction(
   decorations: DecorationSet,
   presentations: Map<string, NoteImagePlaceholderPresentation>,
   nextOrder: number,
-  document: ProseMirrorNode
+  document: ProseMirrorNode,
+  options: NoteImageMechanicsOptions
 ): PlaceholderActionResult {
   decorations = decorations.remove(
     decorations
@@ -681,7 +700,8 @@ function commitPlaceholderAction(
       relocation.position,
       relocation.id,
       relocation.order,
-      presentation
+      presentation,
+      options
     );
     decorations = decorations.add(document, [decoration]);
     relocatedIds.add(relocation.id);
@@ -694,7 +714,8 @@ function updatePlaceholderAction(
   decorations: DecorationSet,
   presentations: Map<string, NoteImagePlaceholderPresentation>,
   nextOrder: number,
-  document: ProseMirrorNode
+  document: ProseMirrorNode,
+  options: NoteImageMechanicsOptions
 ): PlaceholderActionResult {
   presentations.set(action.id, action.presentation);
   const current = decorations.find().find((decoration) => decoration.spec.id === action.id);
@@ -703,7 +724,8 @@ function updatePlaceholderAction(
       current.from,
       action.id,
       Number(current.spec.order),
-      action.presentation
+      action.presentation,
+      options
     );
     decorations = decorations.remove([current]).add(document, [replacement]);
   }
@@ -724,7 +746,8 @@ function placeholderDecoration(
   position: number,
   id: string,
   order: number,
-  presentation: NoteImagePlaceholderPresentation
+  presentation: NoteImagePlaceholderPresentation,
+  options: NoteImageMechanicsOptions
 ) {
   return Decoration.widget(
     position,
@@ -741,7 +764,7 @@ function placeholderDecoration(
       status.setAttribute('role', 'status');
       status.setAttribute('aria-live', 'polite');
       element.append(status);
-      refreshPlaceholderElement(element, presentation);
+      refreshPlaceholderElement(element, presentation, options);
       return element;
     },
     { id, order, key: id, side: 1 }
@@ -752,7 +775,8 @@ const placeholderActions = new WeakMap<HTMLButtonElement, () => void>();
 
 function refreshPlaceholderElement(
   element: HTMLElement,
-  presentation: NoteImagePlaceholderPresentation
+  presentation: NoteImagePlaceholderPresentation,
+  options: NoteImageMechanicsOptions
 ): void {
   element.setAttribute('aria-label', `Inline image upload: ${presentation.filename}`);
   const status = element.querySelector<HTMLElement>('[data-placeholder-status="true"]');
@@ -781,14 +805,18 @@ function refreshPlaceholderElement(
     'retry',
     'Retry image upload',
     presentation.retryable ? presentation.onRetry : undefined,
-    status
+    status,
+    options.onPlaceholderAction,
+    options.onFocusedPlaceholderActionRemoved
   );
   updatePlaceholderButton(
     element,
     'cancel',
     'Cancel image upload',
     presentation.cancelable ? presentation.onCancel : undefined,
-    status
+    status,
+    options.onPlaceholderAction,
+    options.onFocusedPlaceholderActionRemoved
   );
 }
 
@@ -797,7 +825,9 @@ function updatePlaceholderButton(
   actionName: 'retry' | 'cancel',
   label: string,
   action: (() => void) | undefined,
-  status: HTMLElement
+  status: HTMLElement,
+  onAction?: (placeholderElement: HTMLElement) => void,
+  onFocusedActionRemoved?: (placeholderElement: HTMLElement) => void
 ): void {
   let button = element.querySelector<HTMLButtonElement>(
     `[data-placeholder-action="${actionName}"]`
@@ -805,8 +835,11 @@ function updatePlaceholderButton(
   if (!action) {
     if (button) {
       const wasFocused = document.activeElement === button;
+      if (wasFocused) {
+        if (onFocusedActionRemoved) onFocusedActionRemoved(element);
+      }
       button.remove();
-      if (wasFocused) status.focus();
+      if (wasFocused && !onFocusedActionRemoved) status.focus();
     }
     return;
   }
@@ -823,6 +856,7 @@ function updatePlaceholderButton(
     button.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
+      onAction?.(element);
       placeholderActions.get(button!)?.();
     });
     element.append(button);

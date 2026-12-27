@@ -26,6 +26,7 @@ import { isSafeRichTextHref } from './richTextDocument';
 interface RichTextToolbarProps {
   readonly editor: Editor;
   readonly disabled: boolean;
+  readonly locked?: boolean;
   readonly ariaLabel: string;
   readonly toolbarEnd?: ReactNode;
   readonly onChooseImage?: () => void;
@@ -34,6 +35,7 @@ interface RichTextToolbarProps {
 export function RichTextToolbar({
   editor,
   disabled,
+  locked = false,
   ariaLabel,
   toolbarEnd,
   onChooseImage,
@@ -61,6 +63,7 @@ export function RichTextToolbar({
   const linkActive = toolbarState.link;
 
   function openLinkDialog() {
+    if (disabled || locked) return;
     setHref(String(editor.getAttributes('link').href ?? ''));
     setLinkError(null);
     setLinkDialogOpen(true);
@@ -71,6 +74,7 @@ export function RichTextToolbar({
   }, [linkDialogOpen]);
 
   function applyLink() {
+    if (disabled || locked) return;
     const normalizedHref = href.trim();
     if (!isSafeRichTextHref(normalizedHref)) {
       setLinkError('Enter an absolute http, https, or mailto URL.');
@@ -85,6 +89,7 @@ export function RichTextToolbar({
   }
 
   function removeLink() {
+    if (disabled || locked) return;
     editor.chain().focus().unsetLink().run();
     setLinkDialogOpen(false);
   }
@@ -106,8 +111,13 @@ export function RichTextToolbar({
         aria-pressed={active}
         title={label}
         disabled={disabled || unavailable}
+        aria-disabled={locked || undefined}
+        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         onMouseDown={(event) => event.preventDefault()}
-        onClick={action}
+        onClick={() => {
+          if (disabled || locked || unavailable) return;
+          action();
+        }}
       >
         {icon}
       </Button>
@@ -224,6 +234,8 @@ export function RichTextToolbar({
             id="rich-text-link-url"
             type="text"
             value={href}
+            readOnly={locked}
+            aria-disabled={locked || undefined}
             aria-invalid={linkError !== null}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
@@ -232,6 +244,7 @@ export function RichTextToolbar({
               }
             }}
             onChange={(event) => {
+              if (disabled || locked) return;
               setHref(event.currentTarget.value);
               setLinkError(null);
             }}
@@ -245,6 +258,9 @@ export function RichTextToolbar({
             <Button
               type="button"
               size="sm"
+              disabled={disabled}
+              aria-disabled={locked || undefined}
+              className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
               onMouseDown={(event) => event.preventDefault()}
               onClick={applyLink}
             >
@@ -255,6 +271,9 @@ export function RichTextToolbar({
                 type="button"
                 size="sm"
                 variant="outline"
+                disabled={disabled}
+                aria-disabled={locked || undefined}
+                className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={removeLink}
               >
@@ -265,6 +284,9 @@ export function RichTextToolbar({
               type="button"
               size="sm"
               variant="ghost"
+              disabled={disabled}
+              aria-disabled={locked || undefined}
+              className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setLinkDialogOpen(false)}
             >

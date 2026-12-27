@@ -342,6 +342,7 @@ export function useNoteAutosave({
     const attachmentEntries = attachmentSnapshotNow();
     const imageEntries = imageSnapshotNow();
     return {
+      phase: latest.phase,
       writeInFlight: latest.writeInFlight,
       outcomeUncertain: latest.outcomeUncertain,
       hasUnsavedChanges: latest.hasUnsavedChanges,

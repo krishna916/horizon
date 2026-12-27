@@ -33,7 +33,11 @@ const NOTE_CONTENT: RichTextDocument = {
 
 function noteImageOptions(
   overrides: Partial<{
-    onImageFiles: (files: readonly File[], position: number) => void;
+    onImageFiles: (
+      files: readonly File[],
+      position: number,
+      adapter: NoteImageEditorAdapter
+    ) => void;
     onConfirmRemoval: (
       candidate: NoteImageRemovalCandidate,
       adapter: NoteImageEditorAdapter
@@ -157,6 +161,64 @@ describe('Note-only inline image editor', () => {
       expect.objectContaining({ buildInsertionCandidate: expect.any(Function) })
     );
   });
+
+  it.each([
+    ['Retry image upload', 'onRetry'],
+    ['Cancel image upload', 'onCancel'],
+  ] as const)(
+    'hands placeholder %s to the editor body when it disappears',
+    async (label, action) => {
+      const file = new File(['upload bytes'], 'upload.png', { type: 'image/png' });
+      const actionRan = vi.fn();
+      const onImageFiles = vi.fn(
+        (_files: readonly File[], position: number, adapter: NoteImageEditorAdapter) => {
+          adapter.insertPlaceholder('upload-1', position);
+          adapter.updatePlaceholder('upload-1', {
+            filename: 'upload.png',
+            phase: 'Upload failed',
+            progress: 0,
+            error: 'Retry available.',
+            retryable: true,
+            cancelable: true,
+            onRetry:
+              action === 'onRetry'
+                ? () => {
+                    actionRan(action);
+                    adapter.removePlaceholder('upload-1');
+                  }
+                : undefined,
+            onCancel:
+              action === 'onCancel'
+                ? () => {
+                    actionRan(action);
+                    adapter.removePlaceholder('upload-1');
+                  }
+                : undefined,
+          });
+        }
+      );
+      render(
+        <RichTextEditor
+          value={null}
+          onChange={vi.fn()}
+          ariaLabel="Note content"
+          noteImages={noteImageOptions({ onImageFiles })}
+        />
+      );
+      const editor = await screen.findByRole('textbox', { name: 'Note content editor' });
+      fireEvent.change(screen.getByLabelText('Choose inline images'), {
+        target: { files: [file] },
+      });
+      const actionButton = await screen.findByRole('button', { name: label });
+      actionButton.focus();
+
+      fireEvent.click(actionButton);
+
+      await waitFor(() => expect(editor).toHaveFocus());
+      expect(editor.querySelector('[data-note-image-placeholder]')).toBeNull();
+      expect(actionRan).toHaveBeenCalledWith(action);
+    }
+  );
 
   it('admits a supported image filename when the browser reports an empty MIME type', () => {
     const onImageFiles = vi.fn();

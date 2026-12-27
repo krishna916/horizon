@@ -1,6 +1,7 @@
 import { isAxiosError } from 'axios';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { RichTextEditor } from '@/components/rich-text/RichTextEditor';
+import { resolveRichTextEditorBody } from '@/components/rich-text/resolveRichTextEditorBody';
 import { TagSelector } from '@/tag/TagSelector';
 import {
   useNoteAttachments as useNoteAttachmentList,
@@ -11,6 +12,7 @@ import { parseNoteId } from './noteNavigation';
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import { NoteEditorNavigationGuard } from './NoteEditorNavigationGuard';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { FocusEvent as ReactFocusEvent } from 'react';
 import { useNoteAutosave } from './useNoteAutosave';
 import { useNoteModal } from './useNoteModal';
 import { useNoteLifecycle } from './NoteLifecycleProvider';
@@ -27,6 +29,7 @@ import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { useNoteFocus } from './NoteFocusContext';
 import type { NoteNoticeFocusIntent } from './NoteFocusContext';
+import { focusTargetSafely } from '@/lib/focus';
 
 function stillOwnsFocus(origin: Element | null): boolean {
   return (
@@ -282,6 +285,13 @@ function ActiveNoteEditor({
   const actionPendingRef = useRef(false);
   const [lifecycleRetryError, setLifecycleRetryError] = useState<string | null>(null);
   const [localLifecycleNote, setLocalLifecycleNote] = useState(initialNote);
+  const [conflictConfirmPending, setConflictConfirmPending] = useState(false);
+  const [restoreConflictOpener, setRestoreConflictOpener] = useState(true);
+  const conflictConfirmPendingRef = useRef(false);
+  const conflictConfirmOriginRef = useRef<HTMLButtonElement | null>(null);
+  const conflictUserMovedRef = useRef(false);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const editorScopeRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const {
     snapshot,
@@ -465,14 +475,86 @@ function ActiveNoteEditor({
   }
 
   function updateTitle(title: string) {
+    if (lifecycleBusy || snapshot.imageMutationBusy) return;
     edit({ ...snapshot.draft, title });
+  }
+
+  function retrySave() {
+    requestFocus(() => titleRef.current);
+    void retry();
   }
 
   function updateContent(content: NoteDraft['content']) {
     edit({ ...snapshot.draft, content });
   }
 
-  const conflictDialogRef = useNoteModal(conflictChoice !== null, () => setConflictChoice(null));
+  const conflictDialogVisible =
+    conflictChoice !== null &&
+    (snapshot.phase === 'conflict' || snapshot.resolvingConflict || conflictConfirmPending);
+  const closeConflictDialog = useCallback(() => {
+    if (conflictConfirmPendingRef.current) return;
+    setConflictChoice(null);
+  }, []);
+  const restoreConflictFocus = useCallback(() => {
+    focusTargetSafely(titleRef.current, undefined, { allowAriaDisabled: true });
+  }, []);
+  const conflictDialogRef = useNoteModal(
+    conflictDialogVisible,
+    closeConflictDialog,
+    restoreConflictFocus,
+    false,
+    restoreConflictOpener
+  );
+
+  function openConflictDialog(choice: 'keep-local' | 'load-server') {
+    setRestoreConflictOpener(true);
+    conflictConfirmOriginRef.current = null;
+    conflictUserMovedRef.current = false;
+    setConflictChoice(choice);
+  }
+
+  async function confirmConflictChoice(source: HTMLButtonElement) {
+    const choice = conflictChoice;
+    if (
+      !choice ||
+      conflictConfirmPendingRef.current ||
+      snapshot.resolvingConflict ||
+      (choice === 'keep-local' && snapshot.imageMutationConflictNeedsServer)
+    )
+      return;
+    conflictConfirmPendingRef.current = true;
+    conflictConfirmOriginRef.current = source;
+    conflictUserMovedRef.current = false;
+    setConflictConfirmPending(true);
+    setRestoreConflictOpener(false);
+    try {
+      await resolveConflict(choice);
+      if (getNavigationSaveStateNow().phase === 'conflict') {
+        setRestoreConflictOpener(true);
+        if (
+          !conflictUserMovedRef.current &&
+          source.isConnected &&
+          document.activeElement !== source
+        ) {
+          requestFocus(() => source);
+        }
+      } else {
+        setConflictChoice(null);
+      }
+    } finally {
+      conflictConfirmPendingRef.current = false;
+      conflictConfirmOriginRef.current = null;
+      setConflictConfirmPending(false);
+    }
+  }
+
+  function trackConflictFocus(event: ReactFocusEvent<HTMLDialogElement>) {
+    const origin = conflictConfirmOriginRef.current;
+    const target = event.nativeEvent.target;
+    if (origin && target instanceof HTMLButtonElement && target !== origin) {
+      conflictUserMovedRef.current = true;
+    }
+  }
 
   return (
     <NoteEditorNavigationGuard
@@ -497,7 +579,10 @@ function ActiveNoteEditor({
       retryImages={images.retryAll}
       abandonFailedImages={images.abandonFailed}
     >
-      <article className="mx-auto w-full max-w-[808px] px-5 pb-16 pt-4 sm:px-8 sm:pt-6">
+      <article
+        ref={editorScopeRef}
+        className="mx-auto w-full max-w-[808px] px-5 pb-16 pt-4 sm:px-8 sm:pt-6"
+      >
         <div className="sticky top-0 z-10 -mx-5 mb-8 flex min-h-12 items-center justify-between gap-4 border-b border-border/70 bg-background/95 px-5 py-2 backdrop-blur sm:-mx-8 sm:px-8">
           <button
             type="button"
@@ -514,7 +599,7 @@ function ActiveNoteEditor({
               {statusText(snapshot)}
             </span>
             {snapshot.phase === 'failed' && (
-              <button type="button" onClick={() => void retry()} className="font-medium underline">
+              <button type="button" onClick={retrySave} className="font-medium underline">
                 Retry
               </button>
             )}
@@ -551,13 +636,15 @@ function ActiveNoteEditor({
 
         <div className="mx-auto w-full max-w-[736px]">
           <input
+            ref={titleRef}
             aria-label="Note title"
             data-note-focus-target="title"
             value={snapshot.draft.title}
             onChange={(event) => updateTitle(event.target.value)}
             placeholder="Untitled note"
             maxLength={255}
-            disabled={lifecycleBusy || snapshot.imageMutationBusy}
+            readOnly={lifecycleBusy || snapshot.imageMutationBusy}
+            aria-disabled={lifecycleBusy || snapshot.imageMutationBusy || undefined}
             className="w-full border-0 bg-transparent p-0 text-3xl font-medium leading-tight tracking-tight text-foreground outline-none placeholder:text-muted-foreground/55 focus-visible:ring-0 sm:text-4xl"
           />
           <div
@@ -590,7 +677,8 @@ function ActiveNoteEditor({
               onChange={(tags) => edit({ ...snapshot.draft, tags })}
               userId={ownerId}
               knownTags={snapshot.knownTags}
-              disabled={lifecycleBusy || snapshot.imageMutationBusy}
+              disabled={lifecycleBusy}
+              locked={snapshot.imageMutationBusy}
               createLabel="add"
             />
             {snapshot.tagValidationError && (
@@ -614,7 +702,7 @@ function ActiveNoteEditor({
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => setConflictChoice('keep-local')}
+                  onClick={() => openConflictDialog('keep-local')}
                   disabled={snapshot.imageMutationConflictNeedsServer}
                   className="rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-muted"
                 >
@@ -622,7 +710,7 @@ function ActiveNoteEditor({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setConflictChoice('load-server')}
+                  onClick={() => openConflictDialog('load-server')}
                   className="rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-muted"
                 >
                   Load latest version
@@ -635,7 +723,8 @@ function ActiveNoteEditor({
             value={snapshot.draft.content}
             onChange={updateContent}
             ariaLabel="Note content"
-            disabled={lifecycleBusy || snapshot.imageMutationBusy}
+            disabled={lifecycleBusy}
+            locked={snapshot.imageMutationBusy}
             externalReplacementKey={snapshot.replacementRevision}
             noteImages={images.noteImages}
             toolbarEnd={
@@ -665,6 +754,7 @@ function ActiveNoteEditor({
             onReselect={images.reselect}
             onReselectFile={images.reselectFile}
             disabled={lifecycleBusy}
+            onFocusEditor={() => resolveRichTextEditorBody(editorScopeRef.current)}
           />
         </div>
 
@@ -687,10 +777,11 @@ function ActiveNoteEditor({
           disabled={lifecycleBusy}
         />
 
-        {conflictChoice && (
+        {conflictChoice && conflictDialogVisible && (
           <div className="fixed inset-0 z-30 grid place-items-center bg-black/30 p-4">
             <dialog
               ref={conflictDialogRef}
+              onFocusCapture={trackConflictFocus}
               aria-modal="true"
               aria-labelledby="conflict-confirm-title"
               className="relative m-0 w-full max-w-md rounded-xl border border-border bg-background p-6 shadow-xl"
@@ -708,22 +799,19 @@ function ActiveNoteEditor({
               <div className="mt-5 flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setConflictChoice(null)}
+                  aria-disabled={conflictConfirmPending || snapshot.resolvingConflict || undefined}
+                  onClick={closeConflictDialog}
                   className="rounded-md px-3 py-2 text-sm hover:bg-muted"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    const choice = conflictChoice;
-                    setConflictChoice(null);
-                    void resolveConflict(choice);
-                  }}
+                  onClick={(event) => void confirmConflictChoice(event.currentTarget)}
                   disabled={
-                    snapshot.resolvingConflict ||
-                    (conflictChoice === 'keep-local' && snapshot.imageMutationConflictNeedsServer)
+                    conflictChoice === 'keep-local' && snapshot.imageMutationConflictNeedsServer
                   }
+                  aria-disabled={conflictConfirmPending || snapshot.resolvingConflict || undefined}
                   className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
                 >
                   Confirm

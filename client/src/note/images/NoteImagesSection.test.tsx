@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { NoteImageEntry, NoteImagePhase } from './NoteImageCoordinator';
 import { NoteImagesSection } from './NoteImagesSection';
@@ -129,7 +129,174 @@ describe('NoteImagesSection', () => {
   it('disables available actions when the save lane is locked', () => {
     renderSection([entry({ phase: 'failed', retryable: true })], true);
 
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Retry' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', false);
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveProperty('disabled', false);
+  });
+
+  it('hands a disappearing image action to the editor body', () => {
+    const editorBody = document.createElement('div');
+    editorBody.setAttribute('contenteditable', 'true');
+    editorBody.setAttribute('role', 'textbox');
+    editorBody.setAttribute('aria-label', 'Note content editor');
+    document.body.append(editorBody);
+    const actions = {
+      onRetry: vi.fn(),
+      onCancel: vi.fn(),
+      onReselect: vi.fn(),
+      onReselectFile: vi.fn(),
+    };
+    render(
+      <NoteImagesSection
+        entries={[entry({ phase: 'failed', retryable: true })]}
+        {...actions}
+        onFocusEditor={() => editorBody}
+      />
+    );
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    retry.focus();
+
+    fireEvent.click(retry);
+
+    expect(actions.onRetry).toHaveBeenCalledWith('image-1');
+    expect(editorBody).toHaveFocus();
+    editorBody.remove();
+  });
+
+  it('moves a focused image control into the editor when it becomes blocked', () => {
+    const editorBody = document.createElement('div');
+    editorBody.setAttribute('contenteditable', 'true');
+    editorBody.setAttribute('role', 'textbox');
+    editorBody.setAttribute('aria-label', 'Note content editor');
+    document.body.append(editorBody);
+    const actions = {
+      onRetry: vi.fn(),
+      onCancel: vi.fn(),
+      onReselect: vi.fn(),
+      onReselectFile: vi.fn(),
+    };
+    const rendered = render(
+      <NoteImagesSection
+        entries={[entry({ phase: 'failed', retryable: true })]}
+        {...actions}
+        onFocusEditor={() => editorBody}
+      />
+    );
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    retry.focus();
+
+    rendered.rerender(
+      <NoteImagesSection
+        entries={[entry({ phase: 'failed', retryable: true })]}
+        {...actions}
+        disabled
+        onFocusEditor={() => editorBody}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Retry' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', false);
+    expect(editorBody).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(actions.onRetry).not.toHaveBeenCalled();
+    editorBody.remove();
+  });
+
+  it('returns a blocked file-reselect control to the editor and ignores activation', () => {
+    const editorBody = document.createElement('div');
+    editorBody.setAttribute('contenteditable', 'true');
+    editorBody.setAttribute('role', 'textbox');
+    document.body.append(editorBody);
+    const actions = {
+      onRetry: vi.fn(),
+      onCancel: vi.fn(),
+      onReselect: vi.fn(),
+      onReselectFile: vi.fn(),
+    };
+    render(
+      <NoteImagesSection
+        entries={[entry({ phase: 'needs-file', requiresFile: true })]}
+        disabled
+        onFocusEditor={() => editorBody}
+        {...actions}
+      />
+    );
+    const input = screen.getByLabelText('Select photo.png again');
+    act(() => input.focus());
+    expect(editorBody).toHaveFocus();
+    fireEvent.click(input);
+    fireEvent.change(input, {
+      target: { files: [new File(['image bytes'], 'photo.png', { type: 'image/png' })] },
+    });
+
+    expect(actions.onReselectFile).not.toHaveBeenCalled();
+    expect(editorBody).toHaveFocus();
+    editorBody.remove();
+  });
+
+  it('hands a focused control to the editor if its image entry disappears', () => {
+    const editorBody = document.createElement('div');
+    editorBody.setAttribute('contenteditable', 'true');
+    editorBody.setAttribute('role', 'textbox');
+    document.body.append(editorBody);
+    const actions = {
+      onRetry: vi.fn(),
+      onCancel: vi.fn(),
+      onReselect: vi.fn(),
+      onReselectFile: vi.fn(),
+    };
+    const rendered = render(
+      <NoteImagesSection
+        entries={[entry({ phase: 'failed', retryable: true })]}
+        onFocusEditor={() => editorBody}
+        {...actions}
+      />
+    );
+    act(() => screen.getByRole('button', { name: 'Retry' }).focus());
+
+    rendered.rerender(
+      <NoteImagesSection entries={[]} onFocusEditor={() => editorBody} {...actions} />
+    );
+
+    expect(editorBody).toHaveFocus();
+    editorBody.remove();
+  });
+
+  it('does not hand focus to the editor after the user moves away before removal', () => {
+    const editorBody = document.createElement('div');
+    editorBody.setAttribute('contenteditable', 'true');
+    editorBody.setAttribute('role', 'textbox');
+    document.body.append(editorBody);
+    const actions = {
+      onRetry: vi.fn(),
+      onCancel: vi.fn(),
+      onReselect: vi.fn(),
+      onReselectFile: vi.fn(),
+    };
+    const rendered = render(
+      <>
+        <button type="button">Elsewhere</button>
+        <NoteImagesSection
+          entries={[entry({ phase: 'failed', retryable: true })]}
+          onFocusEditor={() => editorBody}
+          {...actions}
+        />
+      </>
+    );
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+    act(() => retry.focus());
+    act(() => elsewhere.focus());
+
+    rendered.rerender(
+      <>
+        <button type="button">Elsewhere</button>
+        <NoteImagesSection entries={[]} onFocusEditor={() => editorBody} {...actions} />
+      </>
+    );
+
+    expect(elsewhere).toHaveFocus();
+    editorBody.remove();
   });
 });

@@ -32,6 +32,7 @@ const state = vi.hoisted(() => ({
     outcomeUncertain: false,
     resolvingConflict: false,
     lifecycleBusy: false,
+    imageMutationBusy: false,
   },
   prepareLifecycleMutation: vi.fn(async () => null as { id: number; version: number } | null),
   completeLifecycleMutation: vi.fn(),
@@ -63,6 +64,7 @@ const state = vi.hoisted(() => ({
   discardDraft: vi.fn(),
   canLeaveNow: vi.fn(() => true),
   getNavigationSaveStateNow: vi.fn(() => ({
+    phase: state.snapshot.phase,
     writeInFlight: false,
     outcomeUncertain: false,
     hasUnsavedChanges: false,
@@ -164,13 +166,15 @@ vi.mock('@/components/rich-text/RichTextEditor', () => ({
   RichTextEditor: ({
     ariaLabel,
     disabled,
+    locked,
     toolbarEnd,
   }: {
     ariaLabel: string;
     disabled?: boolean;
+    locked?: boolean;
     toolbarEnd?: import('react').ReactNode;
   }) => (
-    <div aria-label={ariaLabel} aria-disabled={disabled}>
+    <div aria-label={ariaLabel} aria-disabled={disabled} data-editor-locked={locked}>
       {toolbarEnd}
     </div>
   ),
@@ -183,6 +187,7 @@ vi.mock('@/tag/TagSelector', () => ({
     knownTags,
     createLabel,
     disabled,
+    locked,
   }: {
     value: Array<{ id: number } | { name: string }>;
     onChange: (value: Array<{ id: number } | { name: string }>) => void;
@@ -190,8 +195,14 @@ vi.mock('@/tag/TagSelector', () => ({
     knownTags: Array<{ id: number; name: string }>;
     createLabel: string;
     disabled?: boolean;
+    locked?: boolean;
   }) => (
-    <div aria-label="Note Tags" data-user-id={userId} aria-disabled={disabled}>
+    <div
+      aria-label="Note Tags"
+      data-user-id={userId}
+      aria-disabled={disabled}
+      data-editor-locked={locked}
+    >
       {value.map((tag) =>
         'name' in tag
           ? tag.name
@@ -278,6 +289,7 @@ describe('NoteEditorPage', () => {
       outcomeUncertain: false,
       resolvingConflict: false,
       lifecycleBusy: false,
+      imageMutationBusy: false,
     };
     state.onBack.mockReset();
     state.prepareLifecycleMutation.mockReset().mockResolvedValue(null);
@@ -323,6 +335,61 @@ describe('NoteEditorPage', () => {
     expect(fileButton).toHaveFocus();
     fireEvent.click(fileButton);
     expect(inputClick).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Note title focus and caret while the image commit lock blocks edits', () => {
+    state.snapshot = { ...state.snapshot, draft: { title: 'Keep this title', content, tags: [] } };
+    const rendered = renderEditor();
+    const title = screen.getByRole('textbox', { name: 'Note title' }) as HTMLInputElement;
+    title.focus();
+    title.setSelectionRange(5, 5);
+
+    state.snapshot = { ...state.snapshot, imageMutationBusy: true };
+    rendered.rerender(
+      <NoteEditorPage routeNoteId={null} ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
+    );
+
+    expect(title).toHaveAttribute('aria-disabled', 'true');
+    expect(title).toHaveProperty('readOnly', true);
+    expect(title).toHaveProperty('disabled', false);
+    expect(title.selectionStart).toBe(5);
+    expect(screen.getByLabelText('Note Tags')).toHaveAttribute('data-editor-locked', 'true');
+    expect(screen.getByLabelText('Note content')).toHaveAttribute('data-editor-locked', 'true');
+
+    fireEvent.change(title, { target: { value: 'Rejected edit' } });
+
+    expect(state.edit).not.toHaveBeenCalled();
+    expect(title).toHaveValue('Keep this title');
+    expect(title).toHaveFocus();
+  });
+
+  it('moves Save Retry to the Note title and does not return to Retry after another failure', async () => {
+    state.snapshot = {
+      ...state.snapshot,
+      draft: { title: 'Retry this save', content },
+      phase: 'failed',
+      hasUnsavedChanges: true,
+    };
+    const rendered = renderEditor();
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    const title = screen.getByRole('textbox', { name: 'Note title' });
+    state.retry.mockImplementationOnce(() => {
+      state.snapshot = { ...state.snapshot, phase: 'saving' };
+      rendered.rerender(
+        <NoteEditorPage routeNoteId={null} ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
+      );
+    });
+
+    retry.focus();
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(title).toHaveFocus());
+    state.snapshot = { ...state.snapshot, phase: 'failed' };
+    rendered.rerender(
+      <NoteEditorPage routeNoteId={null} ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
+    );
+
+    expect(title).toHaveFocus();
   });
 
   it('focuses the title field for a New note page arrival', async () => {
@@ -733,6 +800,7 @@ describe('NoteEditorPage', () => {
       outcomeUncertain: false,
       resolvingConflict: false,
       lifecycleBusy: false,
+      imageMutationBusy: false,
     };
     renderEditor('6');
 
@@ -946,13 +1014,23 @@ describe('NoteEditorPage', () => {
     renderEditor('6');
 
     fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Note title' })).toBeDisabled());
+    await waitFor(() => {
+      const title = screen.getByRole('textbox', { name: 'Note title' }) as HTMLInputElement;
+      expect(title).toHaveAttribute('aria-disabled', 'true');
+      expect(title).toHaveProperty('readOnly', true);
+      expect(title).toHaveProperty('disabled', false);
+    });
     expect(screen.getByLabelText('Note Tags')).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByLabelText('Note content')).toHaveAttribute('aria-disabled', 'true');
 
     releasePreparation({ id: 6, version: 3 });
     await waitFor(() => expect(state.lifecycleRun).toHaveBeenCalledOnce());
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Note title' })).toBeEnabled());
+    await waitFor(() => {
+      const title = screen.getByRole('textbox', { name: 'Note title' }) as HTMLInputElement;
+      expect(title).not.toHaveAttribute('aria-disabled', 'true');
+      expect(title).toHaveProperty('readOnly', false);
+      expect(title).toHaveProperty('disabled', false);
+    });
   });
 
   // @covers AC-73.5
@@ -1054,7 +1132,7 @@ describe('NoteEditorPage', () => {
     expect(screen.getByLabelText('Note Tags')).not.toHaveTextContent('Tag 42');
   });
 
-  it('requires confirmation before either conflict choice is applied', () => {
+  it('requires confirmation before either conflict choice is applied', async () => {
     state.note = archivedNote;
     state.snapshot = {
       draft: { title: 'Local', content },
@@ -1069,14 +1147,105 @@ describe('NoteEditorPage', () => {
       outcomeUncertain: false,
       resolvingConflict: false,
       lifecycleBusy: false,
+      imageMutationBusy: false,
     };
     renderEditor('6');
 
     fireEvent.click(screen.getByRole('button', { name: 'Load latest version' }));
     expect(state.resolveConflict).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toHaveTextContent('replaces your current draft');
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    });
     expect(state.resolveConflict).toHaveBeenCalledWith('load-server');
+  });
+
+  it('returns a successful conflict confirmation to the Note title', async () => {
+    state.note = archivedNote;
+    state.snapshot = {
+      ...state.snapshot,
+      draft: { title: 'Local', content },
+      phase: 'conflict',
+      hasUnsavedChanges: true,
+      persisted: { id: 6, version: 2 },
+    };
+    const rendered = renderEditor('6');
+    state.resolveConflict.mockImplementationOnce(async () => {
+      state.snapshot = { ...state.snapshot, phase: 'saved' };
+      rendered.rerender(
+        <NoteEditorPage routeNoteId="6" ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
+      );
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Keep my version' }));
+    const confirm = screen.getByRole('button', { name: 'Confirm' });
+    confirm.focus();
+
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveFocus();
+  });
+
+  it('returns a failed conflict confirmation to the Note title when the choice dialog closes', async () => {
+    state.note = archivedNote;
+    state.snapshot = {
+      ...state.snapshot,
+      draft: { title: 'Local', content },
+      phase: 'conflict',
+      hasUnsavedChanges: true,
+      persisted: { id: 6, version: 2 },
+    };
+    const rendered = renderEditor('6');
+    state.resolveConflict.mockImplementationOnce(async () => {
+      state.snapshot = { ...state.snapshot, phase: 'failed' };
+      rendered.rerender(
+        <NoteEditorPage routeNoteId="6" ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
+      );
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Keep my version' }));
+    const confirm = screen.getByRole('button', { name: 'Confirm' });
+    confirm.focus();
+
+    await act(async () => {
+      fireEvent.click(confirm);
+    });
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveFocus();
+  });
+
+  it('keeps a repeated conflict on the pressed confirmation choice without double resolving', async () => {
+    state.note = archivedNote;
+    state.snapshot = {
+      ...state.snapshot,
+      draft: { title: 'Local', content },
+      phase: 'conflict',
+      hasUnsavedChanges: true,
+      persisted: { id: 6, version: 2 },
+    };
+    let finishResolution!: () => void;
+    state.resolveConflict.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishResolution = resolve))
+    );
+    renderEditor('6');
+    fireEvent.click(screen.getByRole('button', { name: 'Keep my version' }));
+    const confirm = screen.getByRole('button', { name: 'Confirm' });
+    confirm.focus();
+
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    expect(state.resolveConflict).toHaveBeenCalledOnce();
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    expect(confirm).toHaveProperty('disabled', false);
+    expect(confirm).toHaveFocus();
+    await act(async () => {
+      state.snapshot = { ...state.snapshot, phase: 'conflict', resolvingConflict: false };
+      finishResolution();
+    });
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm' })).toHaveFocus();
   });
 
   it('keeps the same editor mounted during same-owner session verification', () => {
