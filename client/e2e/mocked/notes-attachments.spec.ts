@@ -69,7 +69,7 @@ async function installAttachmentApi(page: Page) {
     })
   );
 
-  await page.route(/\/api\/v1\/notes(?:\/.*)?$/, async (route: Route) => {
+  await page.route(/\/api\/v1\/notes(?:\/.*)?(?:\?.*)?$/, async (route: Route) => {
     const request = route.request();
     const method = request.method();
     const url = new URL(request.url());
