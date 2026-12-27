@@ -32,10 +32,12 @@ function TaskLifecyclePendingMessage({
   operation,
 }: TaskLifecyclePendingMessageProps) {
   if (!pending && !hasError) return null;
+  const operationText = operation === 'archive' ? 'Archiving task…' : 'Restoring task…';
+  const message = pending ? operationText : null;
 
   return (
     <div className="sr-only" aria-live="polite">
-      {pending ? (operation === 'archive' ? 'Archiving task…' : 'Restoring task…') : null}
+      {message}
     </div>
   );
 }
