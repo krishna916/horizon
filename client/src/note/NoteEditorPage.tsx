@@ -12,7 +12,6 @@ import { parseNoteId } from './noteNavigation';
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import { NoteEditorNavigationGuard } from './NoteEditorNavigationGuard';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { FocusEvent as ReactFocusEvent } from 'react';
 import { useNoteAutosave } from './useNoteAutosave';
 import { useNoteModal } from './useNoteModal';
 import { useNoteLifecycle } from './NoteLifecycleProvider';
@@ -281,15 +280,14 @@ function ActiveNoteEditor({
 }) {
   const { phase: sessionPhase, verifiedUserId: sessionUserId } = useAuthSession();
   const [conflictChoice, setConflictChoice] = useState<'keep-local' | 'load-server' | null>(null);
+  const [conflictResolutionError, setConflictResolutionError] = useState<string | null>(null);
   const [actionPending, setActionPending] = useState(false);
   const actionPendingRef = useRef(false);
   const [lifecycleRetryError, setLifecycleRetryError] = useState<string | null>(null);
   const [localLifecycleNote, setLocalLifecycleNote] = useState(initialNote);
   const [conflictConfirmPending, setConflictConfirmPending] = useState(false);
-  const [restoreConflictOpener, setRestoreConflictOpener] = useState(true);
   const conflictConfirmPendingRef = useRef(false);
-  const conflictConfirmOriginRef = useRef<HTMLButtonElement | null>(null);
-  const conflictUserMovedRef = useRef(false);
+  const conflictChoiceOriginRef = useRef<HTMLButtonElement | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const editorScopeRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -490,69 +488,93 @@ function ActiveNoteEditor({
 
   const conflictDialogVisible =
     conflictChoice !== null &&
-    (snapshot.phase === 'conflict' || snapshot.resolvingConflict || conflictConfirmPending);
+    (sessionPhase === 'verifying' ||
+      snapshot.phase === 'conflict' ||
+      snapshot.resolvingConflict ||
+      conflictConfirmPending);
+
+  const [observedConflictState, setObservedConflictState] = useState({
+    sessionPhase,
+    savePhase: snapshot.phase,
+    resolvingConflict: snapshot.resolvingConflict,
+  });
+  if (
+    observedConflictState.sessionPhase !== sessionPhase ||
+    observedConflictState.savePhase !== snapshot.phase ||
+    observedConflictState.resolvingConflict !== snapshot.resolvingConflict
+  ) {
+    setObservedConflictState({
+      sessionPhase,
+      savePhase: snapshot.phase,
+      resolvingConflict: snapshot.resolvingConflict,
+    });
+    if (
+      conflictChoice !== null &&
+      sessionPhase !== 'verifying' &&
+      !conflictConfirmPending &&
+      snapshot.phase !== 'conflict' &&
+      !snapshot.resolvingConflict
+    ) {
+      setConflictChoice(null);
+    }
+  }
   const closeConflictDialog = useCallback(() => {
     if (conflictConfirmPendingRef.current) return;
     setConflictChoice(null);
   }, []);
   const restoreConflictFocus = useCallback(() => {
-    focusTargetSafely(titleRef.current, undefined, { allowAriaDisabled: true });
+    const source = conflictChoiceOriginRef.current;
+    focusTargetSafely(source?.isConnected ? source : titleRef.current, undefined, {
+      allowAriaDisabled: true,
+    });
+    conflictChoiceOriginRef.current = null;
   }, []);
   const conflictDialogRef = useNoteModal(
     conflictDialogVisible,
     closeConflictDialog,
     restoreConflictFocus,
     false,
-    restoreConflictOpener
+    false
   );
 
-  function openConflictDialog(choice: 'keep-local' | 'load-server') {
-    setRestoreConflictOpener(true);
-    conflictConfirmOriginRef.current = null;
-    conflictUserMovedRef.current = false;
+  function openConflictDialog(choice: 'keep-local' | 'load-server', source: HTMLButtonElement) {
+    setConflictResolutionError(null);
+    conflictChoiceOriginRef.current = source;
     setConflictChoice(choice);
   }
 
-  async function confirmConflictChoice(source: HTMLButtonElement) {
+  async function confirmConflictChoice() {
     const choice = conflictChoice;
     if (
       !choice ||
+      sessionPhase !== 'verified' ||
       conflictConfirmPendingRef.current ||
       snapshot.resolvingConflict ||
       (choice === 'keep-local' && snapshot.imageMutationConflictNeedsServer)
     )
       return;
     conflictConfirmPendingRef.current = true;
-    conflictConfirmOriginRef.current = source;
-    conflictUserMovedRef.current = false;
     setConflictConfirmPending(true);
-    setRestoreConflictOpener(false);
+    setConflictResolutionError(null);
     try {
       await resolveConflict(choice);
-      if (getNavigationSaveStateNow().phase === 'conflict') {
-        setRestoreConflictOpener(true);
-        if (
-          !conflictUserMovedRef.current &&
-          source.isConnected &&
-          document.activeElement !== source
-        ) {
-          requestFocus(() => source);
-        }
-      } else {
-        setConflictChoice(null);
-      }
+      const latestSaveState = getNavigationSaveStateNow();
+      setConflictResolutionError(
+        latestSaveState.phase === 'conflict' && !latestSaveState.requestIdError
+          ? "Couldn't load the latest version. Try again."
+          : null
+      );
+    } catch {
+      const latestSaveState = getNavigationSaveStateNow();
+      setConflictResolutionError(
+        latestSaveState.phase === 'conflict' && !latestSaveState.requestIdError
+          ? "Couldn't load the latest version. Try again."
+          : null
+      );
     } finally {
+      setConflictChoice(null);
       conflictConfirmPendingRef.current = false;
-      conflictConfirmOriginRef.current = null;
       setConflictConfirmPending(false);
-    }
-  }
-
-  function trackConflictFocus(event: ReactFocusEvent<HTMLDialogElement>) {
-    const origin = conflictConfirmOriginRef.current;
-    const target = event.nativeEvent.target;
-    if (origin && target instanceof HTMLButtonElement && target !== origin) {
-      conflictUserMovedRef.current = true;
     }
   }
 
@@ -658,7 +680,12 @@ function ActiveNoteEditor({
                 {lifecycleNote.archivedAt && snapshot.persisted && (
                   <button
                     type="button"
-                    aria-disabled={lifecycleActionBlocked || lifecycleActionPending || undefined}
+                    aria-disabled={
+                      lifecycleActionBlocked ||
+                      lifecycleBusy ||
+                      snapshot.attachmentMutationBusy ||
+                      undefined
+                    }
                     onClick={() => void runSmallRestore()}
                     className="ml-2 underline aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                   >
@@ -702,7 +729,7 @@ function ActiveNoteEditor({
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => openConflictDialog('keep-local')}
+                  onClick={(event) => openConflictDialog('keep-local', event.currentTarget)}
                   disabled={snapshot.imageMutationConflictNeedsServer}
                   className="rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-muted"
                 >
@@ -710,12 +737,17 @@ function ActiveNoteEditor({
                 </button>
                 <button
                   type="button"
-                  onClick={() => openConflictDialog('load-server')}
+                  onClick={(event) => openConflictDialog('load-server', event.currentTarget)}
                   className="rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-muted"
                 >
                   Load latest version
                 </button>
               </div>
+              {conflictResolutionError && (
+                <p role="alert" className="mt-2 text-sm text-destructive">
+                  {conflictResolutionError}
+                </p>
+              )}
             </section>
           )}
 
@@ -781,7 +813,6 @@ function ActiveNoteEditor({
           <div className="fixed inset-0 z-30 grid place-items-center bg-black/30 p-4">
             <dialog
               ref={conflictDialogRef}
-              onFocusCapture={trackConflictFocus}
               aria-modal="true"
               aria-labelledby="conflict-confirm-title"
               className="relative m-0 w-full max-w-md rounded-xl border border-border bg-background p-6 shadow-xl"
@@ -807,11 +838,16 @@ function ActiveNoteEditor({
                 </button>
                 <button
                   type="button"
-                  onClick={(event) => void confirmConflictChoice(event.currentTarget)}
+                  onClick={() => void confirmConflictChoice()}
                   disabled={
                     conflictChoice === 'keep-local' && snapshot.imageMutationConflictNeedsServer
                   }
-                  aria-disabled={conflictConfirmPending || snapshot.resolvingConflict || undefined}
+                  aria-disabled={
+                    sessionPhase !== 'verified' ||
+                    conflictConfirmPending ||
+                    snapshot.resolvingConflict ||
+                    undefined
+                  }
                   className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
                 >
                   Confirm

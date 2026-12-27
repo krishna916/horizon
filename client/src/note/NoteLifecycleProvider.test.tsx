@@ -33,7 +33,12 @@ const detail = (version: number, archivedAt: string | null): NoteDetail => ({
   content: null,
 });
 
-function setup(gateway?: NoteEditorUndoGateway, showActions = false, holdEditorActions = false) {
+function setup(
+  gateway?: NoteEditorUndoGateway,
+  showActions = false,
+  holdEditorActions = false,
+  showArchivedActions = false
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -117,6 +122,7 @@ function setup(gateway?: NoteEditorUndoGateway, showActions = false, holdEditorA
         >
           Undo again
         </button>
+        <span data-testid="note-7-pending">{String(lifecycle.stateFor(1, 7).pending)}</span>
         <span>{lifecycle.stateFor(1, 7).error}</span>
         <span>{lifecycle.stateFor(1, 8).error}</span>
         <button onClick={() => lifecycle.stateFor(1, 7).retry()}>Retry state 7</button>
@@ -125,6 +131,13 @@ function setup(gateway?: NoteEditorUndoGateway, showActions = false, holdEditorA
           <>
             <NoteLifecycleActions target={summary} placement="card" label="Planning card" />
             <NoteLifecycleActions target={summary} placement="list" label="Planning list" />
+            {showArchivedActions && (
+              <NoteLifecycleActions
+                target={{ ...summary, archivedAt: '2026-11-20T10:00:00Z' }}
+                placement="list"
+                label="Planning archived list"
+              />
+            )}
             <div data-testid="editor-lifecycle-actions">
               <NoteLifecycleActions
                 target={summary}
@@ -188,6 +201,38 @@ describe('NoteLifecycleProvider', () => {
     expect(archive).toHaveBeenCalledOnce();
 
     await act(async () => pendingArchive.resolve({ data: detail(5, '2026-11-22T10:00:00Z') }));
+  });
+
+  it.each([
+    { operation: 'archive' as const, menuLabel: 'Archive', triggerLabel: 'Archive' },
+    { operation: 'restore' as const, menuLabel: 'Restore', triggerLabel: 'Restore archived' },
+  ])('keeps the already-open menu $menuLabel action inert when a save starts', async (scenario) => {
+    const pendingRequest = deferred<{ data: NoteDetail }>();
+    const request =
+      scenario.operation === 'archive'
+        ? vi.spyOn(noteApi, 'archive').mockReturnValueOnce(pendingRequest.promise as never)
+        : vi.spyOn(noteApi, 'restoreArchived').mockReturnValueOnce(pendingRequest.promise as never);
+    setup(undefined, true, false, true);
+
+    const menu = screen.getByRole('button', {
+      name:
+        scenario.operation === 'archive'
+          ? 'More actions for Planning list'
+          : 'More actions for Planning archived list',
+    });
+    const triggerAction = screen.getAllByRole('button', {
+      name: new RegExp(`^${scenario.triggerLabel}$`),
+    })[0]!;
+    fireEvent.keyDown(menu, { key: 'Enter' });
+    fireEvent.click(menu);
+    const action = screen.getByRole('menuitem', { name: scenario.menuLabel });
+    fireEvent.click(triggerAction);
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+
+    fireEvent.click(action);
+    expect(request).toHaveBeenCalledOnce();
+
+    await act(async () => pendingRequest.resolve({ data: detail(5, null) }));
   });
 
   // @covers AC-73.5
@@ -500,6 +545,31 @@ describe('NoteLifecycleProvider', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo again' }));
     await waitFor(() => expect(restore).toHaveBeenCalledTimes(1));
     await act(async () => restoreDeferred.resolve({ data: detail(9, null) } as never));
+  });
+
+  it('settles a preserved Delete Retry when the session epoch changes in flight', async () => {
+    const pendingRetry = deferred<{ data: { id: number; version: number } }>();
+    const remove = vi
+      .spyOn(noteApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockReturnValueOnce(pendingRetry.promise as never)
+      .mockRejectedValueOnce(new Error('timeout'));
+    setup();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await screen.findByText('delete-unconfirmed');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry delete' }));
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
+    setCurrentSessionEpoch(1);
+    await act(async () => pendingRetry.resolve({ data: { id: 7, version: 5 } }));
+
+    await waitFor(() => expect(screen.getByTestId('note-7-pending')).toHaveTextContent('false'));
+    expect(screen.getByText('delete-unconfirmed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry delete' }));
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getByTestId('note-7-pending')).toHaveTextContent('false'));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText('delete-unconfirmed')).not.toBeInTheDocument();
   });
 
   it('keeps a newer session lock when an old Undo settles late', async () => {

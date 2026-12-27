@@ -179,6 +179,14 @@ export function NoteLifecycleProvider({
     []
   );
 
+  const isSameOwnerRevision = useCallback(
+    (expectedOwner: number, expectedRevision: number) =>
+      mountedRef.current &&
+      ownerIdRef.current === expectedOwner &&
+      getCurrentOwnerRevision() === expectedRevision,
+    []
+  );
+
   const acquire = useCallback(
     (key: string, expectedOwner: number) => {
       const ownerRevision = getCurrentOwnerRevision();
@@ -227,6 +235,69 @@ export function NoteLifecycleProvider({
     statesRef.current = next;
     setStates(next);
   }, []);
+
+  const settleInterruptedDelete = useCallback(
+    (
+      requestedOwnerId: number,
+      ownerRevision: number,
+      target: NoteLifecycleTarget,
+      preserveNoticeId?: string
+    ) => {
+      if (!isSameOwnerRevision(requestedOwnerId, ownerRevision)) return;
+      const key = operationKey(requestedOwnerId, target.id);
+      const error = responseError('delete');
+      retryIntentsRef.current.set(key, { target, operation: 'delete' });
+      publishState(key, {
+        pending: false,
+        error,
+        outcomeUnknown: true,
+        retryOperation: 'delete',
+        retryTarget: target,
+        failureKind: 'unknown',
+        recoveryRequired: false,
+      });
+
+      let preserved = false;
+      publishNotices((current) => {
+        const next = current.map((notice) => {
+          if (
+            notice.id !== preserveNoticeId &&
+            !(
+              notice.ownerId === requestedOwnerId &&
+              notice.noteId === target.id &&
+              notice.kind === 'delete-unconfirmed'
+            )
+          )
+            return notice;
+          preserved = true;
+          return {
+            ...notice,
+            kind: 'delete-unconfirmed' as const,
+            version: null,
+            pending: false,
+            error,
+            canRetry: true,
+          };
+        });
+        if (preserved) return next;
+        return [
+          ...next,
+          {
+            id: `notice-${++noticeSequenceRef.current}`,
+            ownerId: requestedOwnerId,
+            noteId: target.id,
+            operation: 'delete',
+            archivedBefore: target.archivedAt !== null,
+            version: null,
+            kind: 'delete-unconfirmed',
+            error,
+            pending: false,
+          },
+        ];
+      });
+    },
+    [isSameOwnerRevision, publishNotices, publishState]
+  );
 
   const reconcile = useCallback(
     async (
@@ -416,12 +487,16 @@ export function NoteLifecycleProvider({
         return null;
       } finally {
         release(key, token);
-        if (isCurrent(requestedOwnerId, ownerRevision, sessionEpoch))
+        if (isCurrent(requestedOwnerId, ownerRevision, sessionEpoch)) {
           publishState(key, {
             ...statesRef.current.get(key),
             pending: false,
             error: statesRef.current.get(key)?.error ?? null,
           });
+        } else {
+          if (operation === 'delete')
+            settleInterruptedDelete(requestedOwnerId, ownerRevision, target, preserveNoticeId);
+        }
       }
     },
     [
@@ -434,6 +509,7 @@ export function NoteLifecycleProvider({
       queryClient,
       reconcile,
       release,
+      settleInterruptedDelete,
     ]
   );
 
@@ -542,11 +618,12 @@ export function NoteLifecycleProvider({
           // Keep the coordinator held across session transitions; its own session guard pauses writes.
         }
         release(key, token);
-        if (isCurrent(ownerId, ownerRevision, sessionEpoch))
+        if (isCurrent(ownerId, ownerRevision, sessionEpoch)) {
           publishState(key, {
             pending: false,
             error: statesRef.current.get(key)?.error ?? null,
           });
+        }
       }
     },
     [acquire, imageResources, isCurrent, ownerId, publishNotices, publishState, reconcile, release]

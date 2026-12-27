@@ -462,6 +462,62 @@ describe('NoteFilesSection', () => {
     });
   });
 
+  it('hands removal focus off when Cancel owns focus as the dialog closes', async () => {
+    let resolveRemoval!: (removed: boolean) => void;
+    const pendingRemoval = new Promise<boolean>((resolve) => {
+      resolveRemoval = resolve;
+    });
+    const rendered = renderFiles({ onRemove: vi.fn(() => pendingRemoval) });
+
+    const opener = screen.getByRole('button', { name: 'Remove itinerary.pdf' });
+    opener.focus();
+    fireEvent.click(opener);
+    const remove = screen.getByRole('button', { name: 'Remove file' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    remove.focus();
+    fireEvent.click(remove);
+    await waitFor(() => expect(rendered.props.onRemove).toHaveBeenCalledOnce());
+    fireEvent.keyDown(remove, { key: 'Tab', shiftKey: true });
+    cancel.focus();
+
+    await act(async () => resolveRemoval(true));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
+  });
+
+  it('falls back to attachment rules when file loading succeeds but rules remain unavailable', async () => {
+    let updateToSuccess = () => {};
+    const retryFiles = vi.fn(async () => updateToSuccess());
+    const rendered = renderFiles({ filesError: true, policyError: true, retryFiles });
+    updateToSuccess = () =>
+      rendered.rerender(
+        <NoteFilesSection {...rendered.props} filesError={false} filesLoading={false} />
+      );
+    const retry = screen.getByRole('button', { name: 'Retry loading files' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(retryFiles).toHaveBeenCalledOnce());
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Retry attachment rules' })).toHaveFocus()
+    );
+  });
+
+  it('hands removal focus to attachment rules when the only file leaves and rules are unavailable', async () => {
+    renderFiles({ files: [attachment], policyError: true, onRemove: vi.fn(async () => true) });
+
+    const remove = screen.getByRole('button', { name: 'Remove itinerary.pdf' });
+    remove.focus();
+    fireEvent.click(remove);
+    const confirm = screen.getByRole('button', { name: 'Remove file' });
+    confirm.focus();
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Retry attachment rules' })).toHaveFocus()
+    );
+  });
+
   it('keeps the removal dialog open while confirmation is in flight', async () => {
     let resolveRemoval!: (removed: boolean) => void;
     const pendingRemoval = new Promise<boolean>((resolve) => {
@@ -560,6 +616,25 @@ describe('NoteFilesSection', () => {
 
     await waitFor(() => expect(onRemove).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
+  });
+
+  it('falls back to the Files heading when attachment rules disable Attach files without a retry control', async () => {
+    renderFiles({
+      files: [attachment],
+      policy: null,
+      policyLoading: false,
+      policyError: false,
+      onRemove: vi.fn(async () => true),
+    });
+
+    const remove = screen.getByRole('button', { name: 'Remove itinerary.pdf' });
+    remove.focus();
+    fireEvent.click(remove);
+    const confirm = screen.getByRole('button', { name: 'Remove file' });
+    confirm.focus();
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Files 1' })).toHaveFocus());
   });
 
   it('does not steal focus after a held file removal succeeds', async () => {

@@ -77,6 +77,7 @@ export function NoteLifecycleActions({
   const archived = target.archivedAt !== null;
   const operation = archived ? 'restore' : 'archive';
   const pending = state.pending || localPending || pendingByCaller;
+  const deletePending = state.pending || localPending;
   const requestPending = state.pending || localPending || requestPendingByCaller;
   const blocked = state.recoveryRequired || disabledByCaller;
   const canRetryUnconfirmedEditorDelete =
@@ -89,7 +90,7 @@ export function NoteLifecycleActions({
   const buttonPendingClass = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
 
   function beginDeleteDialog() {
-    if (blocked || pending || actionPendingRef.current) return;
+    if (blocked || actionPendingRef.current) return;
     focusDestinationRef.current = captureCandidateNoteIds(triggerRef.current);
     deleteOriginRef.current = null;
     deleteSucceededRef.current = false;
@@ -187,7 +188,7 @@ export function NoteLifecycleActions({
   }
 
   function cancelDelete() {
-    if (blocked || pending || actionPendingRef.current) return;
+    if (deletePending || actionPendingRef.current) return;
     changeDeleteOpen(false);
   }
 
@@ -360,7 +361,7 @@ export function NoteLifecycleActions({
                 {state.error}
               </p>
             )}
-            {requestPending && (
+            {deletePending && (
               <output className="mt-3 block text-sm text-muted-foreground">
                 Moving note to Trash…
               </output>
@@ -369,7 +370,7 @@ export function NoteLifecycleActions({
               <Button
                 type="button"
                 variant="outline"
-                aria-disabled={pending || blocked || undefined}
+                aria-disabled={deletePending || undefined}
                 className={buttonPendingClass}
                 onClick={cancelDelete}
               >
@@ -382,7 +383,7 @@ export function NoteLifecycleActions({
                 className={buttonPendingClass}
                 onClick={() => void confirmDelete()}
               >
-                {requestPending ? 'Moving…' : 'Move to Trash'}
+                {deletePending ? 'Moving…' : 'Move to Trash'}
               </Button>
             </div>
           </Dialog.Content>

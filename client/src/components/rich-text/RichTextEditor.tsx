@@ -449,7 +449,7 @@ export function RichTextEditor({
   }
 
   function handleImageFilesSelected(event: ChangeEvent<HTMLInputElement>) {
-    if (disabled || locked) {
+    if (disabled) {
       event.currentTarget.value = '';
       return;
     }

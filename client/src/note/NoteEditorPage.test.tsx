@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NoteEditorPage } from './NoteEditorPage';
 import { NoteFocusProvider, useNoteFocus } from './NoteFocusContext';
+import { NoteSaveCoordinator } from './NoteSaveCoordinator';
 import type { NoteDraft } from './noteDraft';
 import type { Attachment, NoteDetail } from './types';
 import { setCurrentOwnerRevision, setCurrentSessionEpoch } from '@/user/session/sessionRuntime';
@@ -69,6 +70,7 @@ const state = vi.hoisted(() => ({
     outcomeUncertain: false,
     hasUnsavedChanges: false,
     persistedNoteId: null,
+    requestIdError: state.snapshot.requestIdError,
     attachmentMutationBusy: false,
     attachmentOutcomeUnknown: false,
     hasUnresolvedAttachments: false,
@@ -295,6 +297,7 @@ describe('NoteEditorPage', () => {
     state.prepareLifecycleMutation.mockReset().mockResolvedValue(null);
     state.lifecycleCheckStatus.mockReset();
     state.lifecycleRun.mockReset().mockResolvedValue(null);
+    state.resolveConflict.mockReset();
     state.lifecycleState = {
       pending: false,
       error: null,
@@ -546,6 +549,68 @@ describe('NoteEditorPage', () => {
     expect(state.prepareLifecycleMutation).not.toHaveBeenCalled();
   });
 
+  it('opens the Trash dialog from an open menu during autosave and guards its buttons', () => {
+    state.note = { ...archivedNote, title: 'Pending trash', archivedAt: null };
+    state.snapshot = {
+      ...state.snapshot,
+      persisted: { id: archivedNote.id, version: 2 },
+    };
+    const view = renderEditor(String(archivedNote.id));
+    const trigger = screen.getByRole('button', { name: 'More actions for Pending trash' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(trigger);
+    const moveToTrash = screen.getByRole('menuitem', { name: 'Move to Trash' });
+
+    state.snapshot = { ...state.snapshot, phase: 'saving' };
+    view.rerender(
+      <NoteEditorPage
+        routeNoteId={String(archivedNote.id)}
+        ownerId={12}
+        onBack={state.onBack}
+        onCreated={vi.fn()}
+      />
+    );
+    fireEvent.click(moveToTrash);
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    const confirm = screen.getByRole('button', { name: 'Move to Trash' });
+    expect(cancel).not.toHaveAttribute('aria-disabled');
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    expect(cancel).toHaveProperty('disabled', false);
+    expect(confirm).toHaveProperty('disabled', false);
+    expect(screen.queryByText('Moving note to Trash…')).not.toBeInTheDocument();
+    fireEvent.click(confirm);
+    expect(state.prepareLifecycleMutation).not.toHaveBeenCalled();
+    expect(state.lifecycleRun).not.toHaveBeenCalled();
+    fireEvent.click(cancel);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('keeps Trash Cancel guarded only after the confirmed delete starts', async () => {
+    state.note = { ...archivedNote, title: 'Held delete', archivedAt: null };
+    state.snapshot = { ...state.snapshot, persisted: { id: archivedNote.id, version: 2 } };
+    let resolvePreparation!: (target: { id: number; version: number } | null) => void;
+    state.prepareLifecycleMutation.mockImplementationOnce(
+      () => new Promise((resolve) => (resolvePreparation = resolve))
+    );
+    renderEditor(String(archivedNote.id));
+    const moreActions = screen.getByRole('button', { name: 'More actions for Held delete' });
+    fireEvent.keyDown(moreActions, { key: 'Enter' });
+    fireEvent.click(moreActions);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }));
+    await waitFor(() => expect(state.prepareLifecycleMutation).toHaveBeenCalledOnce());
+
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    expect(cancel).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(cancel);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+
+    await act(async () => resolvePreparation(null));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  });
+
   it('sends one lifecycle request when Archive is activated twice while preparation is held', async () => {
     state.note = { ...archivedNote, title: 'Held archive', archivedAt: null };
     state.snapshot = { ...state.snapshot, persisted: { id: archivedNote.id, version: 2 } };
@@ -658,14 +723,16 @@ describe('NoteEditorPage', () => {
 
       const cancel = screen.getByRole('button', { name: 'Cancel' });
       const confirm = screen.getByRole('button', { name: 'Move to Trash' });
-      for (const button of [cancel, confirm]) {
-        expect(button).toHaveAttribute('aria-disabled', 'true');
-        expect((button as HTMLButtonElement).disabled).toBe(false);
-        fireEvent.click(button);
-      }
+      expect(cancel).not.toHaveAttribute('aria-disabled');
+      expect((cancel as HTMLButtonElement).disabled).toBe(false);
+      expect(confirm).toHaveAttribute('aria-disabled', 'true');
+      expect((confirm as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(confirm);
       expect(screen.getByRole('alertdialog')).toBeInTheDocument();
       expect(state.prepareLifecycleMutation).not.toHaveBeenCalled();
       expect(state.lifecycleRun).not.toHaveBeenCalled();
+      fireEvent.click(cancel);
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     }
   );
 
@@ -721,6 +788,31 @@ describe('NoteEditorPage', () => {
     expect((checkStatus as HTMLButtonElement).disabled).toBe(false);
     await act(async () => resolveCheck(true));
     await waitFor(() => expect(checkStatus).not.toHaveAttribute('aria-disabled', 'true'));
+  });
+
+  it('keeps small Restore available while a plain autosave finishes', async () => {
+    state.note = archivedNote;
+    state.snapshot = {
+      ...state.snapshot,
+      phase: 'saving',
+      writeInFlight: true,
+      persisted: { id: archivedNote.id, version: 2 },
+    };
+    state.prepareLifecycleMutation.mockResolvedValueOnce({ id: archivedNote.id, version: 2 });
+    state.lifecycleRun.mockResolvedValueOnce({
+      kind: 'note',
+      note: { ...archivedNote, version: 3, archivedAt: null },
+    });
+    renderEditor(String(archivedNote.id));
+
+    const restore = screen.getByRole('button', { name: /^Restore$/ });
+    expect(restore).not.toHaveAttribute('aria-disabled');
+    expect((restore as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.keyDown(restore, { key: 'Enter' });
+    fireEvent.click(restore);
+
+    await waitFor(() => expect(state.prepareLifecycleMutation).toHaveBeenCalledOnce());
+    await waitFor(() => expect(state.lifecycleRun).toHaveBeenCalledOnce());
   });
 
   it('moves focus from the small Restore control to More actions when Restore removes it', async () => {
@@ -1186,7 +1278,7 @@ describe('NoteEditorPage', () => {
     expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveFocus();
   });
 
-  it('returns a failed conflict confirmation to the Note title when the choice dialog closes', async () => {
+  it('keeps the conflict dialog through session verification, then clears a stale choice', async () => {
     state.note = archivedNote;
     state.snapshot = {
       ...state.snapshot,
@@ -1196,22 +1288,96 @@ describe('NoteEditorPage', () => {
       persisted: { id: 6, version: 2 },
     };
     const rendered = renderEditor('6');
-    state.resolveConflict.mockImplementationOnce(async () => {
-      state.snapshot = { ...state.snapshot, phase: 'failed' };
-      rendered.rerender(
-        <NoteEditorPage routeNoteId="6" ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
-      );
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Keep my version' }));
-    const confirm = screen.getByRole('button', { name: 'Confirm' });
-    confirm.focus();
+    const keepMyVersion = screen.getByRole('button', { name: 'Keep my version' });
+    keepMyVersion.focus();
+    fireEvent.click(keepMyVersion);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
 
-    await act(async () => {
-      fireEvent.click(confirm);
-    });
+    state.session = {
+      phase: 'verifying',
+      verifiedUserId: null,
+      ownerRevision: 0,
+      epoch: 0,
+      verifySession: vi.fn(),
+    };
+    state.snapshot = { ...state.snapshot, phase: 'clean' };
+    rendered.rerender(
+      <NoteEditorPage routeNoteId="6" ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
+    );
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    const confirmDuringCheck = screen.getByRole('button', { name: 'Confirm' });
+    expect(confirmDuringCheck).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(confirmDuringCheck);
+    expect(state.resolveConflict).not.toHaveBeenCalled();
 
+    state.session = {
+      phase: 'retryable-error',
+      verifiedUserId: 12,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    state.snapshot = { ...state.snapshot, phase: 'failed', requestIdError: 'Save failed.' };
+    rendered.rerender(
+      <NoteEditorPage routeNoteId="6" ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
+    );
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveFocus();
+    expect(screen.getByRole('alert')).toHaveTextContent('Save failed.');
+
+    state.session = {
+      phase: 'verified',
+      verifiedUserId: 12,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    state.snapshot = { ...state.snapshot, phase: 'conflict', requestIdError: null };
+    rendered.rerender(
+      <NoteEditorPage routeNoteId="6" ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['Load latest version', 'Load the latest version?'],
+    ['Keep my version', 'Keep your version?'],
+  ])('closes a failed %s conflict confirmation and returns focus to its choice', async (choice) => {
+    state.note = archivedNote;
+    const localDraft: NoteDraft = { title: 'Local', content, tags: [] };
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: localDraft,
+      initialNote: archivedNote,
+      recovery: { persistedVersion: { id: archivedNote.id, version: archivedNote.version - 1 } },
+      transport: {
+        create: vi.fn(),
+        update: vi.fn(),
+        get: vi.fn().mockRejectedValue({ response: { status: 500 } }),
+      },
+      onChange: (snapshot) => {
+        state.snapshot = snapshot;
+      },
+    });
+    state.snapshot = coordinator.snapshot();
+    state.resolveConflict.mockImplementationOnce((selectedChoice) =>
+      coordinator.resolveConflict(selectedChoice)
+    );
+    renderEditor(String(archivedNote.id));
+    const pressedChoice = screen.getByRole('button', { name: choice });
+    pressedChoice.focus();
+    fireEvent.click(pressedChoice);
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      choice === 'Load latest version' ? 'Load the latest version?' : 'Keep your version?'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(pressedChoice).toHaveFocus();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "Couldn't load the latest version. Try again."
+    );
+    expect(coordinator.snapshot()).toMatchObject({ phase: 'conflict', requestIdError: null });
+    coordinator.dispose();
   });
 
   it('keeps a repeated conflict on the pressed confirmation choice without double resolving', async () => {
@@ -1228,7 +1394,9 @@ describe('NoteEditorPage', () => {
       () => new Promise<void>((resolve) => (finishResolution = resolve))
     );
     renderEditor('6');
-    fireEvent.click(screen.getByRole('button', { name: 'Keep my version' }));
+    const choice = screen.getByRole('button', { name: 'Keep my version' });
+    choice.focus();
+    fireEvent.click(choice);
     const confirm = screen.getByRole('button', { name: 'Confirm' });
     confirm.focus();
 
@@ -1244,8 +1412,11 @@ describe('NoteEditorPage', () => {
       finishResolution();
     });
 
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Confirm' })).toHaveFocus();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(choice).toHaveFocus();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "Couldn't load the latest version. Try again."
+    );
   });
 
   it('keeps the same editor mounted during same-owner session verification', () => {

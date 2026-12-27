@@ -250,6 +250,7 @@ export function NoteFilesSection({
   const attachButtonRef = useRef<HTMLButtonElement | null>(null);
   const policyRetryButtonRef = useRef<HTMLButtonElement | null>(null);
   const filesRetryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const filesHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const policyRetryPendingRef = useRef(false);
   const filesRetryPendingRef = useRef(false);
   const policyRetryFailedRef = useRef(policyError);
@@ -410,6 +411,21 @@ export function NoteFilesSection({
   const pickerRulesUnavailable = policyError || (!policyLoading && !policy);
   const pickerPending = disabled || !sessionVerified || policyLoading;
   const pickerBlocked = pickerPending || pickerRulesUnavailable;
+
+  function resolveAttachFilesTarget(): HTMLElement | null {
+    const attachButton = attachButtonRef.current;
+    if (attachButton?.disabled) return policyRetryButtonRef.current ?? filesHeadingRef.current;
+    return attachButton ?? filesHeadingRef.current;
+  }
+
+  function shouldHandoffRemoval(source: HTMLButtonElement): boolean {
+    const active = document.activeElement;
+    return (
+      active === document.body ||
+      active === source ||
+      (active instanceof Node && source.closest('dialog')?.contains(active) === true)
+    );
+  }
   const currentDownloadError =
     downloadError &&
     downloadError.noteId === noteId &&
@@ -530,7 +546,7 @@ export function NoteFilesSection({
         const preview = findAttachmentPreview(fileId);
         if (preview) return preview;
       }
-      return attachButtonRef.current;
+      return resolveAttachFilesTarget();
     });
   }
 
@@ -543,7 +559,7 @@ export function NoteFilesSection({
       onAbandon(target.entry.id);
       removalFocusIntentRef.current = {
         candidateFileIds: [],
-        shouldHandoff: document.activeElement === source,
+        shouldHandoff: shouldHandoffRemoval(source),
       };
       setRemoveTarget(null);
       return true;
@@ -553,7 +569,7 @@ export function NoteFilesSection({
     if (removed) {
       removalFocusIntentRef.current = {
         candidateFileIds,
-        shouldHandoff: document.activeElement === source,
+        shouldHandoff: shouldHandoffRemoval(source),
       };
       setRemoveTarget(null);
     }
@@ -567,7 +583,9 @@ export function NoteFilesSection({
     setPolicyRetryPending(true);
     request(() => {
       if (policyRetryPendingRef.current) return null;
-      return policyRetryFailedRef.current ? policyRetryButtonRef.current : attachButtonRef.current;
+      return policyRetryFailedRef.current
+        ? (policyRetryButtonRef.current ?? filesHeadingRef.current)
+        : resolveAttachFilesTarget();
     });
     try {
       const result = await retryPolicy();
@@ -588,7 +606,9 @@ export function NoteFilesSection({
     setFilesRetryPending(true);
     request(() => {
       if (filesRetryPendingRef.current) return null;
-      return filesRetryFailedRef.current ? filesRetryButtonRef.current : attachButtonRef.current;
+      return filesRetryFailedRef.current
+        ? (filesRetryButtonRef.current ?? filesHeadingRef.current)
+        : resolveAttachFilesTarget();
     });
     try {
       const result = await retryFiles();
@@ -605,7 +625,7 @@ export function NoteFilesSection({
     if (!entry.retryable || retryingUploadEntriesRef.current.has(entry.id)) return;
     retryingUploadEntriesRef.current.set(entry.id, entry);
     setRetryingUploadIds(new Set(retryingUploadEntriesRef.current.keys()));
-    request(() => attachButtonRef.current);
+    request(resolveAttachFilesTarget);
     onRetry(entry.id);
   }
 
@@ -736,6 +756,7 @@ export function NoteFilesSection({
       />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2
+          ref={filesHeadingRef}
           tabIndex={-1}
           className="flex items-center gap-2 text-base font-semibold text-foreground"
         >

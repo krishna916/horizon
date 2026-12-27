@@ -162,6 +162,31 @@ describe('Note-only inline image editor', () => {
     );
   });
 
+  it('queues a second picked image while the first image mutation holds the editor lock', async () => {
+    const onImageFiles = vi.fn();
+    const secondFile = new File(['second image'], 'second.png', { type: 'image/png' });
+    render(
+      <RichTextEditor
+        value={NOTE_CONTENT}
+        onChange={vi.fn()}
+        ariaLabel="Note content"
+        locked
+        noteImages={noteImageOptions({ onImageFiles })}
+      />
+    );
+
+    await screen.findByLabelText('Choose inline images');
+    fireEvent.change(screen.getByLabelText('Choose inline images'), {
+      target: { files: [secondFile] },
+    });
+
+    expect(onImageFiles).toHaveBeenCalledWith(
+      [secondFile],
+      expect.any(Number),
+      expect.objectContaining({ buildInsertionCandidate: expect.any(Function) })
+    );
+  });
+
   it.each([
     ['Retry image upload', 'onRetry'],
     ['Cancel image upload', 'onCancel'],
