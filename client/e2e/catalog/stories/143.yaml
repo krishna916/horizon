@@ -1,0 +1,7 @@
+issue: 143
+title: '[Bug] Clicking a Task draft prompt backdrop loses focus'
+snapshotAt: 2026-12-27
+criteria:
+  - id: BUG-143.1
+    text: 'Clicking the Task draft prompt backdrop leaves the prompt open and keeps focus on Keep editing.'
+    level: e2e

@@ -1,0 +1,7 @@
+issue: 140
+title: '[Bug] Navigation drawer steals focus from the Task overlay'
+snapshotAt: 2026-12-27
+criteria:
+  - id: BUG-140.1
+    text: 'Closing the navigation drawer over an open Task overlay by Escape, its Close button, or backdrop returns focus to the Task title and leaves the overlay open.'
+    level: e2e

@@ -179,3 +179,15 @@ criteria:
   - id: BUG-144.60
     text: 'An archived Note small Restore is not aria-disabled during a plain autosave.'
     level: any
+  - id: BUG-144.61
+    text: 'Keep editing, Escape and Stay here return to the field being edited.'
+    level: any
+  - id: BUG-144.62
+    text: 'Save/Discard and continue land where the plain action lands, and a failed Save and continue keeps focus on that button.'
+    level: any
+  - id: BUG-144.63
+    text: 'A failed session check over an open Task, Trash, completion or Note dialog leaves Retry usable and brings the dialog back.'
+    level: any
+  - id: BUG-144.64
+    text: 'A held field Save keeps focus on Save and then moves to the read control, and a failed one returns to the field.'
+    level: any

@@ -1387,7 +1387,7 @@ for (const viewport of [
 ] as const) {
   test(
     `keeps focus through Task creation at ${viewport.width}x${viewport.height}`,
-    { tag: ['@BUG-144.14'] },
+    { tag: ['@BUG-144.14', '@BUG-144.61'] },
     async ({ owner, page }) => {
       void owner;
       await page.setViewportSize(viewport);

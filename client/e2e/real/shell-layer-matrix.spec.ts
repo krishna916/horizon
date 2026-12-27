@@ -759,14 +759,34 @@ function runLayerCase(layerCase: LayerCase) {
 
 test.describe('Shell layer matrix re-proving AC-100.6', { tag: ['@AC-100.6'] }, () => {
   for (const layerCase of CASES.filter((candidate) => candidate.reProvesAc1006)) {
-    test(cellName(layerCase), async ({ api, page }) => {
-      await runLayerCase(layerCase)({ api, page });
-    });
+    if (layerCase.layer === 'Task guard') {
+      test(cellName(layerCase), { tag: ['@BUG-144.61'] }, async ({ api, page }) => {
+        await runLayerCase(layerCase)({ api, page });
+      });
+    } else {
+      test(cellName(layerCase), async ({ api, page }) => {
+        await runLayerCase(layerCase)({ api, page });
+      });
+    }
   }
 });
 
+test.describe('Task prompt backdrop focus', { tag: ['@BUG-143.1', '@BUG-144.61'] }, () => {
+  const backdrop = CASES.find(
+    (candidate) => candidate.layer === 'Task guard' && candidate.action === 'backdrop click'
+  );
+  if (!backdrop) throw new Error('Task guard backdrop scenario is missing from the layer matrix');
+  test(cellName(backdrop), async ({ api, page }) => {
+    await runLayerCase(backdrop)({ api, page });
+  });
+});
+
 test.describe('Additional shell layer matrix cells', () => {
-  for (const layerCase of CASES.filter((candidate) => !candidate.reProvesAc1006)) {
+  for (const layerCase of CASES.filter(
+    (candidate) =>
+      !candidate.reProvesAc1006 &&
+      !(candidate.layer === 'Task guard' && candidate.action === 'backdrop click')
+  )) {
     const cell = cellName(layerCase);
     if (layerCase.knownDefect) {
       test.fail(cell, async ({ api, page }) => {
