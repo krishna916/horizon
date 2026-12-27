@@ -82,7 +82,8 @@ export function TaskCreateChecklist({
                 type="date"
                 aria-label={`Checklist item ${index + 1} due date`}
                 value={item.dueDate ?? ''}
-                disabled={disabled}
+                disabled={disabled && !readOnly}
+                readOnly={readOnly}
                 onChange={(event) =>
                   updateItem(item.localId, { dueDate: event.currentTarget.value || null })
                 }

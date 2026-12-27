@@ -175,6 +175,7 @@ test('panelAndDedicatedPageCompletionUsesSameControl', async ({ page }) => {
   );
   await panel.getByRole('button', { name: 'Open full page' }).click();
   await expect(page).toHaveURL(/\/tasks\/1$/);
+  await expect(page.getByRole('button', { name: 'Back to Tasks' })).toBeVisible();
   await page.getByRole('checkbox', { name: 'Reopen TASK-1' }).click();
   await expect(page.getByRole('checkbox', { name: 'Complete TASK-1' })).toHaveAttribute(
     'aria-checked',

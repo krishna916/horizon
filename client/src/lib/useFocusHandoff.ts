@@ -2,13 +2,17 @@ import { useCallback, useLayoutEffect, useReducer, useRef } from 'react';
 import { findOpenModal, focusTargetSafely } from './focus';
 
 export interface FocusHandoff {
-  readonly request: (resolveTarget: () => HTMLElement | null) => void;
+  readonly request: (
+    resolveTarget: () => HTMLElement | null,
+    options?: { readonly scroll?: boolean }
+  ) => void;
   readonly cancel: () => void;
 }
 
 interface PendingFocusHandoff {
   readonly resolveTarget: () => HTMLElement | null;
   readonly origin: Element | null;
+  readonly scroll: boolean;
 }
 
 export function useFocusHandoff(): FocusHandoff {
@@ -24,9 +28,13 @@ export function useFocusHandoff(): FocusHandoff {
   }, []);
 
   const request = useCallback(
-    (resolveTarget: () => HTMLElement | null) => {
+    (resolveTarget: () => HTMLElement | null, options?: { readonly scroll?: boolean }) => {
       clearPending();
-      pendingRef.current = { resolveTarget, origin: document.activeElement };
+      pendingRef.current = {
+        resolveTarget,
+        origin: document.activeElement,
+        scroll: options?.scroll !== false,
+      };
       forceCommit();
     },
     [clearPending, forceCommit]
@@ -69,7 +77,7 @@ export function useFocusHandoff(): FocusHandoff {
     const focused = target && focusTargetSafely(target, undefined, { allowAriaDisabled: true });
     focusingTarget = false;
     if (target && focused) {
-      if (typeof target.scrollIntoView === 'function') {
+      if (pending.scroll && typeof target.scrollIntoView === 'function') {
         target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       }
       clearPending(pending);

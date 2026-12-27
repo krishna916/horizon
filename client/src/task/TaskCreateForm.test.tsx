@@ -29,9 +29,14 @@ const createdTask: TaskDetail = {
 function renderForm(props: Partial<React.ComponentProps<typeof TaskCreateForm>> = {}) {
   const onCreated = vi.fn();
   const onDirtyChange = vi.fn();
+  const onSubmittingChange = vi.fn();
   const onCancel = vi.fn();
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  queryClient.setQueryData(['me'], {
+    id: props.userId ?? 1,
+    email: `user-${props.userId ?? 1}@example.com`,
   });
   let currentProps = props;
   const renderTree = () => (
@@ -41,7 +46,7 @@ function renderForm(props: Partial<React.ComponentProps<typeof TaskCreateForm>> 
           userId={1}
           onCreated={onCreated}
           onDirtyChange={onDirtyChange}
-          onSubmittingChange={vi.fn()}
+          onSubmittingChange={onSubmittingChange}
           onCancel={onCancel}
           {...currentProps}
         />
@@ -57,7 +62,9 @@ function renderForm(props: Partial<React.ComponentProps<typeof TaskCreateForm>> 
     },
     onCreated,
     onDirtyChange,
+    onSubmittingChange,
     onCancel,
+    queryClient,
   };
 }
 
@@ -209,6 +216,213 @@ describe('TaskCreateForm', () => {
     expect(createTask).toHaveBeenCalledTimes(1);
 
     await act(async () => request.resolve(createdTask));
+  });
+
+  it('holds a submitted Create until the same owner is confirmed and sends once', async () => {
+    const view = renderForm();
+    const createRequest = deferred<TaskDetail>();
+    createTask.mockReturnValueOnce(createRequest.promise);
+    const check = deferred<{ id: number; email: string }>();
+    let checkPromise!: Promise<{ id: number; email: string }>;
+    act(() => {
+      checkPromise = view.queryClient.fetchQuery({
+        queryKey: ['me'],
+        queryFn: () => check.promise,
+        staleTime: 0,
+      });
+    });
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Wait for confirmation' } });
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    const creating = await screen.findByRole('button', { name: 'Creating…' });
+    expect(creating).toHaveAttribute('aria-disabled', 'true');
+    expect(createTask).not.toHaveBeenCalled();
+
+    await act(async () => {
+      check.resolve({ id: 1, email: '1@example.com' });
+      await checkPromise;
+    });
+    await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
+    expect(createTask.mock.calls[0]?.[0]).toEqual({ title: 'Wait for confirmation' });
+    await act(async () => createRequest.resolve(createdTask));
+  });
+
+  // @covers BUG-144.26
+  it('keeps Create and checklist draft dates read-only while Task 1 holds Create', async () => {
+    const createRequest = deferred<TaskDetail>();
+    createTask.mockReturnValueOnce(createRequest.promise);
+    const view = renderForm();
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Create with held dates' } });
+    const dueDate = screen.getByLabelText('Due date (optional)');
+    fireEvent.change(dueDate, { target: { value: '2026-12-29' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add checklist draft item' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Checklist item 1 title' }), {
+      target: { value: 'Draft checklist date' },
+    });
+    const checklistDueDate = screen.getByLabelText('Checklist item 1 due date');
+    fireEvent.change(checklistDueDate, { target: { value: '2026-12-30' } });
+
+    const check = deferred<{ id: number; email: string }>();
+    let checkPromise!: Promise<{ id: number; email: string }>;
+    act(() => {
+      checkPromise = view.queryClient.fetchQuery({
+        queryKey: ['me'],
+        queryFn: () => check.promise,
+        staleTime: 0,
+      });
+    });
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+
+    const creating = await screen.findByRole('button', { name: 'Creating…' });
+    expect(dueDate).toHaveAttribute('readonly');
+    expect(dueDate).not.toBeDisabled();
+    expect(checklistDueDate).toHaveAttribute('readonly');
+    expect(checklistDueDate).not.toBeDisabled();
+    expect(createTask).not.toHaveBeenCalled();
+
+    expect(creating).toHaveAttribute('aria-disabled', 'true');
+
+    await act(async () => {
+      check.resolve({ id: 1, email: '1@example.com' });
+      await checkPromise;
+    });
+    await waitFor(() => expect(createTask).toHaveBeenCalledOnce());
+    await act(async () => createRequest.resolve(createdTask));
+  });
+
+  // @covers BUG-144.26
+  it.each([
+    { field: 'Create due date', checklist: false },
+    { field: 'checklist draft due date', checklist: true },
+  ])('keeps the $field focused after a 409', async ({ checklist }) => {
+    createTask.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 409, data: { detail: 'The create request was rejected.' } },
+    });
+    renderForm();
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Create with rejected date' } });
+    let date = screen.getByLabelText('Due date (optional)');
+    let expectedDate = '2026-12-29';
+    if (checklist) {
+      fireEvent.click(screen.getByRole('button', { name: 'Add checklist draft item' }));
+      fireEvent.change(screen.getByRole('textbox', { name: 'Checklist item 1 title' }), {
+        target: { value: 'Draft with rejected date' },
+      });
+      date = screen.getByLabelText('Checklist item 1 due date');
+      expectedDate = '2026-12-30';
+    }
+    fireEvent.change(date, { target: { value: expectedDate } });
+    date.focus();
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+
+    fireEvent.submit(form);
+
+    await screen.findByRole('alert');
+    await waitFor(() => expect(date).toHaveFocus());
+    expect(date).toHaveValue(expectedDate);
+    expect(date).not.toBeDisabled();
+    expect(date).not.toHaveAttribute('readonly');
+  });
+
+  // @covers BUG-144.26
+  it('disables date fields during ambiguous creation recovery', async () => {
+    createTask.mockRejectedValueOnce(new Error('response lost'));
+    renderForm();
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Recover a create with dates' } });
+    const dueDate = screen.getByLabelText('Due date (optional)');
+    fireEvent.change(dueDate, { target: { value: '2026-12-29' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add checklist draft item' }));
+    const checklistDueDate = screen.getByLabelText('Checklist item 1 due date');
+    fireEvent.change(checklistDueDate, { target: { value: '2026-12-30' } });
+
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+
+    await screen.findByRole('button', { name: 'Retry creation' });
+    expect(dueDate).toBeDisabled();
+    expect(dueDate).not.toHaveAttribute('readonly');
+    expect(checklistDueDate).toBeDisabled();
+    expect(checklistDueDate).not.toHaveAttribute('readonly');
+  });
+
+  it('holds Retry creation until the owner is confirmed', async () => {
+    const retryRequest = deferred<TaskDetail>();
+    createTask
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+    const view = renderForm();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), {
+      target: { value: 'Wait before retry' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    const retry = await screen.findByRole('button', { name: 'Retry creation' });
+    const check = deferred<{ id: number; email: string }>();
+    let checkPromise!: Promise<{ id: number; email: string }>;
+    act(() => {
+      checkPromise = view.queryClient.fetchQuery({
+        queryKey: ['me'],
+        queryFn: () => check.promise,
+        staleTime: 0,
+      });
+    });
+
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(await screen.findByRole('button', { name: 'Retrying…' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(createTask).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      check.resolve({ id: 1, email: '1@example.com' });
+      await checkPromise;
+    });
+    await waitFor(() => expect(createTask).toHaveBeenCalledTimes(2));
+    await act(async () => retryRequest.resolve(createdTask));
+  });
+
+  it('clears a held Create when the verified cache owner changes', async () => {
+    const view = renderForm();
+    const check = deferred<{ id: number; email: string }>();
+    let checkPromise!: Promise<{ id: number; email: string }>;
+    act(() => {
+      checkPromise = view.queryClient.fetchQuery({
+        queryKey: ['me'],
+        queryFn: () => check.promise,
+        staleTime: 0,
+      });
+    });
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Private draft' } });
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+    await screen.findByRole('button', { name: 'Creating…' });
+
+    view.rerenderForm({ userId: 2 });
+    await act(async () => {
+      check.resolve({ id: 2, email: '2@example.com' });
+      await checkPromise;
+    });
+
+    await waitFor(() => {
+      expect(createTask).not.toHaveBeenCalled();
+      expect(screen.getByRole('textbox', { name: 'Title' })).toHaveValue('');
+      expect(view.onDirtyChange).toHaveBeenLastCalledWith(false);
+      expect(view.onSubmittingChange).toHaveBeenLastCalledWith(false);
+    });
   });
 
   it('keeps the Create button focused while a button submission is pending', async () => {
@@ -674,6 +888,7 @@ describe('TaskCreateForm', () => {
       />
     );
     const queryClient = new QueryClient();
+    queryClient.setQueryData(['me'], { id: 1, email: 'user-1@example.com' });
     const view = render(
       <QueryClientProvider client={queryClient}>{renderForUser(1)}</QueryClientProvider>
     );
@@ -684,6 +899,7 @@ describe('TaskCreateForm', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
 
+    act(() => queryClient.setQueryData(['me'], { id: 2, email: 'user-2@example.com' }));
     view.rerender(
       <QueryClientProvider client={queryClient}>{renderForUser(2)}</QueryClientProvider>
     );

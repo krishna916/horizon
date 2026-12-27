@@ -50,6 +50,21 @@ const detail = (id: number, title: string, completedAt: string | null = null): T
   checklist: [],
 });
 
+function makeTaskRowsFullyVisible() {
+  const listPane = document.querySelector<HTMLElement>('[data-testid="task-list-pane"]');
+  if (!listPane) throw new Error('Task list pane is not mounted.');
+  Object.defineProperty(listPane, 'clientHeight', { configurable: true, value: 600 });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    if (this === listPane) return new DOMRect(0, 0, 640, 600);
+    if (this.matches('[data-task-row]')) {
+      return new DOMRect(0, 24 - listPane.scrollTop, 600, 48);
+    }
+    return new DOMRect();
+  });
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((res) => {
@@ -85,6 +100,8 @@ function createWrapper() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  const currentUser = mockUseCurrentUser().data as { id: number; email: string } | undefined;
+  if (currentUser) queryClient.setQueryData(['me'], currentUser);
   function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
@@ -443,6 +460,67 @@ describe('TaskWorkspace', () => {
     expect(within(panel).getByRole('button', { name: 'Retry session' })).toBeInTheDocument();
   });
 
+  it('clears the held Create registration when session verification fails', async () => {
+    listSpy.mockResolvedValue(response([]));
+    const { Wrapper, queryClient } = createWrapper();
+    const createRequest = deferred<AxiosResponse<TaskDetail>>();
+    const createSpy = vi.spyOn(taskApi, 'create').mockReturnValue(createRequest.promise);
+    queryClient.setQueryData(['me'], { id: 1, email: 'user-1@example.com' });
+    let rejectCheck!: (error: Error) => void;
+    const checkPromise = queryClient
+      .fetchQuery({
+        queryKey: ['me'],
+        queryFn: () =>
+          new Promise<{ id: number; email: string }>((_resolve, reject) => {
+            rejectCheck = reject;
+          }),
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    const onDirtyChange = vi.fn();
+    const onSubmittingChange = vi.fn();
+    const view = render(
+      <TaskWorkspace
+        selection={{ kind: 'create' }}
+        onCreationDirtyChange={onDirtyChange}
+        onCreationSubmittingChange={onSubmittingChange}
+      />,
+      { wrapper: Wrapper }
+    );
+    const title = await screen.findByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Held private draft' } });
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+    await screen.findByRole('button', { name: 'Creating…' });
+
+    mockUseCurrentUser.mockReturnValue({
+      data: undefined,
+      isPending: false,
+      isFetching: false,
+      isError: true,
+      refetch: vi.fn(),
+    });
+    view.rerender(
+      <TaskWorkspace
+        selection={{ kind: 'create' }}
+        onCreationDirtyChange={onDirtyChange}
+        onCreationSubmittingChange={onSubmittingChange}
+      />
+    );
+    const panel = screen.getByRole('region', { name: 'Create task' });
+    expect(within(panel).getByRole('button', { name: 'Retry session' })).toBeInTheDocument();
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+    expect(onSubmittingChange).toHaveBeenLastCalledWith(false);
+
+    await act(async () => rejectCheck(new Error('session check failed')));
+    await checkPromise;
+    expect(createSpy).not.toHaveBeenCalled();
+    await act(async () =>
+      createRequest.resolve({ data: detail(51, 'Unexpected create') } as never)
+    );
+  });
+
   it('resets drafts on account change and ignores an old account create response', async () => {
     listSpy.mockResolvedValue(response([]));
     const createSpy = vi.spyOn(taskApi, 'create');
@@ -475,6 +553,7 @@ describe('TaskWorkspace', () => {
     const accountOneRequestKey = createSpy.mock.calls[0]?.[1];
 
     authenticateAs(2);
+    act(() => queryClient.setQueryData(['me'], { id: 2, email: 'user-2@example.com' }));
     view.rerender(
       <TaskWorkspace
         selection={{ kind: 'create' }}
@@ -2036,7 +2115,7 @@ describe('TaskWorkspace', () => {
     expect(document.activeElement).not.toBe(document.body);
   });
 
-  it('falls back to the All Tasks heading when reopening removes the last Completed row', async () => {
+  it('focuses the first visible row when reopening removes the last Completed row', async () => {
     const completedAt = todayString() + 'T10:00:00Z';
     listSpy.mockResolvedValue(response([task(1, 'Only completed row', { completedAt })]) as never);
     vi.spyOn(taskApi, 'reopen').mockResolvedValue({
@@ -2046,13 +2125,125 @@ describe('TaskWorkspace', () => {
 
     render(<TaskWorkspace />, { wrapper: Wrapper });
     const checkbox = await screen.findByRole('checkbox', { name: 'Reopen TASK-1' });
+    makeTaskRowsFullyVisible();
     checkbox.focus();
     fireEvent.click(checkbox);
 
     await waitFor(() => expect(taskApi.reopen).toHaveBeenCalledWith(1));
     expect(screen.queryByRole('heading', { name: 'Completed' })).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus();
+    await waitFor(() => {
+      expect(document.querySelector('[data-task-row="1"] [data-task-open]')).toHaveFocus();
+    });
   });
+
+  it('does not restore the row when browser navigation closes the panel after focus moved to Sort', async () => {
+    listSpy.mockResolvedValue(response([task(1, 'Panel close focus target')]) as never);
+    const { Wrapper } = createWrapper();
+    let changeSelection: ((next: TaskSelection) => void) | null = null;
+
+    function Harness() {
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+      changeSelection = setSelection;
+      return (
+        <TaskWorkspace
+          selection={selection}
+          onSelectTask={() => {}}
+          onClosePanel={() => setSelection({ kind: 'none' })}
+        />
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Checklist' });
+    const sort = screen.getByRole('combobox', { name: 'Sort' });
+    sort.focus();
+
+    act(() => changeSelection?.({ kind: 'none' }));
+
+    expect(sort).toHaveFocus();
+  });
+
+  it('does not restore the Create opener when browser navigation follows focus moving to Sort', async () => {
+    listSpy.mockResolvedValue(response([task(1, 'Create close focus target')]) as never);
+    const { Wrapper } = createWrapper();
+    let changeSelection: ((next: TaskSelection) => void) | null = null;
+
+    function Harness() {
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'create' });
+      changeSelection = setSelection;
+      const close = () => setSelection({ kind: 'none' });
+      return <TaskWorkspace selection={selection} onClosePanel={close} onCancelCreate={close} />;
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('textbox', { name: 'Title' });
+    const sort = screen.getByRole('combobox', { name: 'Sort' });
+    sort.focus();
+
+    act(() => changeSelection?.({ kind: 'none' }));
+
+    expect(sort).toHaveFocus();
+  });
+
+  it.each([
+    { width: 390, scrolls: true },
+    { width: 1280, scrolls: false },
+  ])(
+    'scrolls the restored Task row only in the overlay layout at $width pixels',
+    async ({ width, scrolls }) => {
+      listSpy.mockResolvedValue(response([task(10, 'Restored row scroll target')]) as never);
+      vi.spyOn(taskApi, 'get').mockResolvedValue({
+        data: detail(10, 'Restored row scroll target'),
+      } as never);
+      TestResizeObserver.instances = [];
+      vi.stubGlobal('ResizeObserver', TestResizeObserver);
+      const { Wrapper } = createWrapper();
+      const scrollIntoView = vi.fn();
+
+      function Harness() {
+        const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
+        return (
+          <TaskWorkspace
+            selection={
+              selectedTaskId === null ? { kind: 'none' } : { kind: 'valid', id: selectedTaskId }
+            }
+            onSelectTask={setSelectedTaskId}
+            onClosePanel={() => setSelectedTaskId(null)}
+          />
+        );
+      }
+
+      render(<Harness />, { wrapper: Wrapper });
+      const opener = await screen.findByRole('button', {
+        name: /^Open Restored row scroll target\b/,
+      });
+      Object.defineProperty(opener, 'scrollIntoView', {
+        configurable: true,
+        value: scrollIntoView,
+      });
+      const resizeObserver = TestResizeObserver.instances.find(
+        (observer) => observer.target?.getAttribute('data-testid') === 'task-split-view'
+      );
+      if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+      act(() => resizeObserver.resize(width));
+      expect(screen.getByTestId('task-split-view')).toHaveAttribute(
+        'data-layout',
+        scrolls ? 'overlay' : 'split'
+      );
+
+      fireEvent.click(opener);
+      await screen.findByRole('button', { name: 'Task title: Restored row scroll target' });
+      scrollIntoView.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: 'Close task details' }));
+
+      await waitFor(() => expect(opener).toHaveFocus());
+      if (scrolls) {
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+      } else {
+        expect(scrollIntoView).not.toHaveBeenCalled();
+      }
+    }
+  );
 
   it('serializes a rapid reopen and complete while keeping focus on the Active checkbox', async () => {
     const active = task(1, 'Rapidly toggled task');
@@ -2417,7 +2608,7 @@ describe('TaskWorkspace', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus());
   });
 
-  it('focuses the All Tasks heading when the restored Task is hidden by a visibility filter', async () => {
+  it('focuses the first visible row when the restored Task is hidden by a visibility filter', async () => {
     listSpy.mockResolvedValue(
       response([task(1, 'Hidden restored Task'), task(2, 'Visible Task')]) as never
     );
@@ -2454,12 +2645,15 @@ describe('TaskWorkspace', () => {
       </StrictMode>,
       { wrapper: Wrapper }
     );
+    makeTaskRowsFullyVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Trash notice Task' }));
     const undo = await screen.findByRole('button', { name: 'Undo TASK-1 delete' });
     undo.focus();
     fireEvent.click(undo);
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'All Tasks' })).toHaveFocus());
+    await waitFor(() => {
+      expect(document.querySelector('[data-task-row="2"] [data-task-open]')).toHaveFocus();
+    });
     expect(
       screen.queryByRole('button', { name: /^Open Hidden restored Task\b/ })
     ).not.toBeInTheDocument();
@@ -2638,6 +2832,41 @@ describe('TaskWorkspace', () => {
     expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument();
   });
 
+  it('closes the open Task when its row action confirms Trash', async () => {
+    let serverTasks = [task(1, 'Row delete target'), task(2, 'Row delete neighbour')];
+    listSpy.mockImplementation(async () => response(serverTasks) as never);
+    vi.spyOn(taskApi, 'softDelete').mockImplementation(async () => {
+      serverTasks = [task(2, 'Row delete neighbour')];
+      return { data: undefined } as never;
+    });
+    const { Wrapper } = createWrapper();
+
+    function Harness() {
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+      return (
+        <TaskWorkspace
+          selection={selection}
+          onClosePanel={() => setSelection({ kind: 'none' })}
+          onDeleted={() => setSelection({ kind: 'none' })}
+        />
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    const moreActions = await screen.findByRole('button', { name: 'More actions for TASK-1' });
+    fireEvent.keyDown(moreActions, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledWith(1));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument()
+    );
+    expect(screen.getByRole('button', { name: /^Open Row delete neighbour\b/ })).toHaveFocus();
+  });
+
   it('hands focus to the neighbour once after trashing the open overlay Task', async () => {
     let serverTasks = [task(1, 'Overlay delete target'), task(2, 'Overlay delete neighbour')];
     listSpy.mockImplementation(async () => response(serverTasks) as never);
@@ -2700,5 +2929,317 @@ describe('TaskWorkspace', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     expect(await screen.findByRole('button', { name: 'Close task details' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Task 1' })).toBeInTheDocument();
+  });
+
+  it('keeps a newly opened Task and the user focus after a previous Task delete Retry finishes', async () => {
+    listSpy.mockResolvedValue(
+      response([task(1, 'Slow delete Task'), task(2, 'Newly opened Task')]) as never
+    );
+    const retryRequest = deferred<AxiosResponse<void>>();
+    vi.spyOn(taskApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+    const { Wrapper } = createWrapper();
+    let changeSelection: ((next: TaskSelection) => void) | null = null;
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+      changeSelection = setSelection;
+      return (
+        <TaskNoticeFocusProvider>
+          <button
+            type="button"
+            onClick={() => void lifecycle.run(1, task(1, 'Slow delete Task'), 'delete')}
+          >
+            Start failed delete
+          </button>
+          <TaskWorkspace
+            selection={selection}
+            onClosePanel={() => setSelection({ kind: 'none' })}
+            onDeleted={() => setSelection({ kind: 'none' })}
+          />
+          <TaskLifecycleNoticeList />
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start failed delete' }));
+    await screen.findByRole('button', { name: 'Retry delete for TASK-1' });
+    const retries = await screen.findAllByRole('button', { name: /^Retry$/ });
+    const headerRetry = retries[1];
+    if (!headerRetry) throw new Error('The Task panel Retry button is missing.');
+    headerRetry.focus();
+    fireEvent.click(headerRetry);
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+
+    act(() => changeSelection?.({ kind: 'valid', id: 2 }));
+    await screen.findByRole('heading', { name: 'Task 2' });
+    const sort = screen.getByRole('combobox', { name: 'Sort' });
+    sort.focus();
+
+    await act(async () => retryRequest.resolve({ data: undefined } as never));
+
+    expect(sort).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Close task details' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Task 2' })).toBeInTheDocument();
+  });
+
+  // @covers BUG-144.32
+  it.each([
+    ['row', 0],
+    ['header', 1],
+  ] as const)(
+    'closes the selected Task after a successful delete %s Retry',
+    async (placement, index) => {
+      listSpy.mockResolvedValue(
+        response([task(1, 'Retry delete target'), task(2, 'Retry delete neighbour')]) as never
+      );
+      const deleteSpy = vi
+        .spyOn(taskApi, 'softDelete')
+        .mockRejectedValueOnce(new Error('response lost'))
+        .mockResolvedValueOnce({ data: undefined } as never);
+      const { Wrapper } = createWrapper();
+      let closeCalls = 0;
+
+      function Harness() {
+        const lifecycle = useTaskLifecycle();
+        const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+        return (
+          <TaskNoticeFocusProvider>
+            <button
+              type="button"
+              onClick={() => void lifecycle.run(1, task(1, 'Retry delete target'), 'delete')}
+            >
+              Start failed delete
+            </button>
+            <TaskWorkspace
+              selection={selection}
+              onClosePanel={() => {
+                closeCalls += 1;
+                setSelection({ kind: 'none' });
+              }}
+            />
+            <TaskLifecycleNoticeList />
+          </TaskNoticeFocusProvider>
+        );
+      }
+
+      render(<Harness />, { wrapper: Wrapper });
+      await screen.findByRole('heading', { name: 'Task 1' });
+      fireEvent.click(screen.getByRole('button', { name: 'Start failed delete' }));
+      await screen.findByRole('button', { name: 'Retry delete for TASK-1' });
+      const retries = await screen.findAllByRole('button', { name: /^Retry$/ });
+      const retry = retries[index];
+      if (!retry) throw new Error(`The ${placement} Retry button is missing.`);
+      retry.focus();
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+
+      await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+      const neighbour = screen.getByRole('button', {
+        name: /^Open Retry delete neighbour TASK-2\b/,
+      });
+      await waitFor(() => expect(neighbour).toHaveFocus());
+      expect(closeCalls).toBe(1);
+      expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument();
+    }
+  );
+
+  // @covers BUG-144.32
+  it('keeps another selected Task open after a different row delete Retry succeeds', async () => {
+    listSpy
+      .mockResolvedValueOnce(
+        response([task(1, 'Other selected Task'), task(2, 'Retry delete target')]) as never
+      )
+      .mockResolvedValue(response([task(1, 'Other selected Task')]) as never);
+    const deleteSpy = vi
+      .spyOn(taskApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce({ data: undefined } as never);
+    const { Wrapper } = createWrapper();
+    const onClosePanel = vi.fn();
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      return (
+        <TaskNoticeFocusProvider>
+          <button
+            type="button"
+            onClick={() => void lifecycle.run(1, task(2, 'Retry delete target'), 'delete')}
+          >
+            Start other failed delete
+          </button>
+          <TaskWorkspace selection={{ kind: 'valid', id: 1 }} onClosePanel={onClosePanel} />
+          <TaskLifecycleNoticeList />
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start other failed delete' }));
+    const row = document.querySelector<HTMLElement>('[data-task-row="2"]');
+    if (!row) throw new Error('The Task being deleted is missing from the list.');
+    const retry = await within(row).findByRole('button', { name: /^Retry$/ });
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(row).not.toBeInTheDocument());
+    expect(onClosePanel).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Task 1' })).toBeInTheDocument();
+  });
+
+  // @covers BUG-144.32
+  it('keeps another selected Task open after notice Retry deletes a different Task', async () => {
+    listSpy
+      .mockResolvedValueOnce(
+        response([task(1, 'Selected Task stays open'), task(2, 'Notice delete target')]) as never
+      )
+      .mockResolvedValue(response([task(1, 'Selected Task stays open')]) as never);
+    const deleteSpy = vi
+      .spyOn(taskApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce({ data: undefined } as never);
+    const { Wrapper } = createWrapper();
+    const onClosePanel = vi.fn();
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      return (
+        <TaskNoticeFocusProvider>
+          <button
+            type="button"
+            onClick={() => void lifecycle.run(1, task(2, 'Notice delete target'), 'delete')}
+          >
+            Start notice delete for another Task
+          </button>
+          <TaskWorkspace selection={{ kind: 'valid', id: 1 }} onClosePanel={onClosePanel} />
+          <TaskLifecycleNoticeList />
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start notice delete for another Task' }));
+    const failedNoticeRetry = await screen.findByRole('button', {
+      name: 'Retry delete for TASK-2',
+    });
+    failedNoticeRetry.focus();
+    fireEvent.click(failedNoticeRetry);
+    fireEvent.click(failedNoticeRetry);
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+    await screen.findByRole('button', { name: 'Undo TASK-2 delete' });
+
+    expect(onClosePanel).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: 'Task 1' })).toBeInTheDocument();
+  });
+
+  // @covers BUG-144.32
+  it("keeps the user's focus when notice Retry closes the selected Task after they move on", async () => {
+    listSpy.mockResolvedValue(response([task(1, 'Notice retry selected Task')]) as never);
+    const retryRequest = deferred<AxiosResponse<void>>();
+    const deleteSpy = vi
+      .spyOn(taskApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockReturnValueOnce(retryRequest.promise);
+    const { Wrapper } = createWrapper();
+    const onClosePanel = vi.fn();
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+      return (
+        <TaskNoticeFocusProvider>
+          <button
+            type="button"
+            onClick={() => void lifecycle.run(1, task(1, 'Notice retry selected Task'), 'delete')}
+          >
+            Start selected notice delete
+          </button>
+          <TaskWorkspace
+            selection={selection}
+            onClosePanel={() => {
+              onClosePanel();
+              setSelection({ kind: 'none' });
+            }}
+          />
+          <TaskLifecycleNoticeList />
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start selected notice delete' }));
+    const retry = await screen.findByRole('button', { name: 'Retry delete for TASK-1' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+
+    const sort = screen.getByRole('combobox', { name: 'Sort' });
+    sort.focus();
+    await act(async () => retryRequest.resolve({ data: undefined } as never));
+
+    await waitFor(() => expect(onClosePanel).toHaveBeenCalledOnce());
+    expect(sort).toHaveFocus();
+    expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument();
+    expect(deleteSpy).toHaveBeenCalledTimes(2);
+  });
+
+  // @covers BUG-144.32
+  it('closes the selected Task and focuses the new Undo after notice Retry succeeds', async () => {
+    listSpy.mockResolvedValue(
+      response([task(1, 'Notice Retry target'), task(2, 'Notice Retry neighbour')]) as never
+    );
+    const deleteSpy = vi
+      .spyOn(taskApi, 'softDelete')
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce({ data: undefined } as never);
+    const { Wrapper } = createWrapper();
+    let closeCalls = 0;
+
+    function Harness() {
+      const lifecycle = useTaskLifecycle();
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'valid', id: 1 });
+      return (
+        <TaskNoticeFocusProvider>
+          <button
+            type="button"
+            onClick={() => void lifecycle.run(1, task(1, 'Notice Retry target'), 'delete')}
+          >
+            Start notice delete
+          </button>
+          <TaskWorkspace
+            selection={selection}
+            onClosePanel={() => {
+              closeCalls += 1;
+              setSelection({ kind: 'none' });
+            }}
+          />
+          <TaskLifecycleNoticeList />
+        </TaskNoticeFocusProvider>
+      );
+    }
+
+    render(<Harness />, { wrapper: Wrapper });
+    await screen.findByRole('heading', { name: 'Task 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start notice delete' }));
+    const retry = await screen.findByRole('button', { name: 'Retry delete for TASK-1' });
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(2));
+    const undo = await screen.findByRole('button', { name: 'Undo TASK-1 delete' });
+    await waitFor(() => expect(undo).toHaveFocus());
+    expect(closeCalls).toBe(1);
+    expect(screen.queryByRole('button', { name: 'Close task details' })).not.toBeInTheDocument();
   });
 });

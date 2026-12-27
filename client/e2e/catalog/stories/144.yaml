@@ -68,3 +68,33 @@ criteria:
   - id: BUG-144.22
     text: 'Rapid browser Back across the Task page and panel keeps focus on the Task row after the same-path list arrival.'
     level: e2e
+  - id: BUG-144.23
+    text: 'Create waits for the session check, saves once for the same user, and saves nothing and clears the form when the user changed.'
+    level: e2e
+  - id: BUG-144.24
+    text: 'An expired session hides the previous Tasks after one failed check.'
+    level: e2e
+  - id: BUG-144.25
+    text: 'Complete Anyway focuses the checkbox immediately while completion saves, and does not steal focus after the user moves on.'
+    level: any
+  - id: BUG-144.26
+    text: 'Create form and checklist draft due dates stay focused and unchanged while saving and after a 409.'
+    level: any
+  - id: BUG-144.27
+    text: 'Opening and closing a Task or Create panel keeps the relevant row at the same place on screen in split view, and closing a deep-linked overlay Task focuses its visible row.'
+    level: e2e
+  - id: BUG-144.28
+    text: 'Dismissing the last notice, and closing a panel after its Task leaves the list, keep focus on the first fully visible Task without scrolling.'
+    level: e2e
+  - id: BUG-144.29
+    text: 'Closing a Task or Create panel by browser Back preserves focus and list position after the user moves to Sort.'
+    level: e2e
+  - id: BUG-144.30
+    text: 'A held list action does not scroll the list back after the user wheels its activated control out of view.'
+    level: any
+  - id: BUG-144.31
+    text: 'After a failed Undo or Retry, the focused button stays fully visible in the Task updates area.'
+    level: any
+  - id: BUG-144.32
+    text: 'Retrying a failed move to Trash closes the deleted Task if it is open, and moves focus to the neighbouring Task, or to Undo when retried from the notice.'
+    level: any

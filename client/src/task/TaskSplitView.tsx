@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom';
 import { findOpenModal, focusFirstInScope, focusTargetSafely } from '@/lib/focus';
 import { useShellNavigation } from '@/lib/ShellNavigationContext';
+import { TaskListAnchor } from './TaskListAnchor';
 import { useTaskDraftGuard } from './TaskDraftNavigationGuard';
 import { TaskOverlay } from './TaskOverlay';
 
@@ -16,6 +17,7 @@ interface TaskSplitViewProps {
   readonly list: ReactNode;
   readonly detail: ReactNode;
   readonly isOpen: boolean;
+  readonly anchorTaskId?: number | null;
   readonly listRatio: number;
   readonly onListRatioChange: (ratio: number) => void;
   readonly getListScrollTop?: () => number;
@@ -55,6 +57,66 @@ interface LayoutTransitionSnapshot {
   readonly contentEditableSelection: ContentEditableSelection | null;
   readonly scrollPositions: ScrollPosition[];
   readonly previousDetailSlot: HTMLElement | null;
+}
+
+interface MutableRefValue<T> {
+  current: T;
+}
+
+interface WorkspaceWidthContext {
+  readonly onOverlayWidthChange?: (isOverlay: boolean) => void;
+  readonly previousMeasuredWidthRef: MutableRefValue<number | null>;
+  readonly taskDraftGuardTokenRef: MutableRefValue<object | null>;
+  readonly setTaskGuardTransitionToken: (token: object | null) => void;
+  readonly isOpenRef: MutableRefValue<boolean>;
+  readonly detailHostRef: MutableRefValue<HTMLDivElement | null>;
+  readonly workspaceRef: MutableRefValue<HTMLDivElement | null>;
+  readonly lastDetailFocusRef: MutableRefValue<HTMLElement | null>;
+  readonly transitionIdRef: MutableRefValue<number>;
+  readonly layoutTransitionRef: MutableRefValue<LayoutTransitionSnapshot | null>;
+  readonly setLayoutTransition: (snapshot: LayoutTransitionSnapshot) => void;
+  readonly setWorkspaceWidth: (width: number) => void;
+}
+
+function isOverlayWidth(width: number): boolean {
+  return width > 0 && width < OVERLAY_BELOW_PX;
+}
+
+function handleWorkspaceWidthEntry(
+  width: number | undefined,
+  context: WorkspaceWidthContext
+): void {
+  if (width === undefined) return;
+
+  context.onOverlayWidthChange?.(isOverlayWidth(width));
+
+  const previousWidth = context.previousMeasuredWidthRef.current;
+  context.previousMeasuredWidthRef.current = width;
+  const crossedOverlayBoundary =
+    previousWidth !== null && isOverlayWidth(previousWidth) !== isOverlayWidth(width);
+  if (crossedOverlayBoundary) {
+    const guardToken = isOverlayWidth(width) ? context.taskDraftGuardTokenRef.current : null;
+    context.setTaskGuardTransitionToken(guardToken);
+  }
+
+  const detailHost = context.detailHostRef.current;
+  const workspace = context.workspaceRef.current;
+  if (crossedOverlayBoundary && context.isOpenRef.current && detailHost && workspace) {
+    const activeElement = document.activeElement;
+    const activeGuard =
+      activeElement instanceof HTMLElement &&
+      activeElement.closest('[role="alertdialog"][data-state="open"]') !== null;
+    const snapshot = captureLayoutTransition(
+      ++context.transitionIdRef.current,
+      detailHost,
+      workspace,
+      activeGuard ? context.lastDetailFocusRef.current : undefined
+    );
+    context.layoutTransitionRef.current = snapshot;
+    context.setLayoutTransition(snapshot);
+  }
+
+  context.setWorkspaceWidth(width);
 }
 
 function isScrollContainer(element: HTMLElement): boolean {
@@ -176,10 +238,19 @@ function keepFocusedListControlVisible(
   }
 }
 
+function isPartlyVisibleInListPane(listPane: HTMLElement, element: HTMLElement): boolean {
+  const paneRect = listPane.getBoundingClientRect();
+  const paneTop = paneRect.top + listPane.clientTop;
+  const paneBottom = paneTop + listPane.clientHeight;
+  const elementRect = element.getBoundingClientRect();
+  return elementRect.bottom > paneTop && elementRect.top < paneBottom;
+}
+
 export function TaskSplitView({
   list,
   detail,
   isOpen,
+  anchorTaskId = null,
   listRatio,
   onListRatioChange,
   getListScrollTop,
@@ -199,6 +270,7 @@ export function TaskSplitView({
   const [taskGuardTransitionToken, setTaskGuardTransitionToken] = useState<object | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const listPaneRef = useRef<HTMLDivElement>(null);
+  const focusedListControlRef = useRef<{ element: HTMLElement; isVisible: boolean } | null>(null);
   const separatorRef = useRef<HTMLDivElement>(null);
   const dragPointerRef = useRef<number | null>(null);
   const inlineDetailSlotRef = useRef<HTMLDivElement | null>(null);
@@ -223,6 +295,26 @@ export function TaskSplitView({
   const detailHostRef = useRef(detailHost);
   const isOpenRef = useRef(isOpen);
   const previousIsOpenRef = useRef(isOpen);
+
+  const refreshFocusedListControl = useCallback((target: EventTarget | null) => {
+    const listPane = listPaneRef.current;
+    if (!(target instanceof HTMLElement) || !listPane?.contains(target)) {
+      focusedListControlRef.current = null;
+      return;
+    }
+    focusedListControlRef.current = {
+      element: target,
+      isVisible: isPartlyVisibleInListPane(listPane, target),
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleDocumentFocusIn = (event: FocusEvent) => {
+      refreshFocusedListControl(event.target);
+    };
+    document.addEventListener('focusin', handleDocumentFocusIn);
+    return () => document.removeEventListener('focusin', handleDocumentFocusIn);
+  }, [refreshFocusedListControl]);
 
   useLayoutEffect(() => {
     const listPane = listPaneRef.current;
@@ -282,44 +374,33 @@ export function TaskSplitView({
       const activeElement = document.activeElement;
       const listPane = listPaneRef.current;
       const listPaneResized = entries.some((entry) => entry.target === listPane);
-      if (listPaneResized) keepFocusedListControlVisible(listPane, activeElement);
+      const trackedFocus = focusedListControlRef.current;
+      if (listPaneResized && trackedFocus?.element === activeElement && trackedFocus.isVisible) {
+        keepFocusedListControlVisible(listPane, activeElement);
+      }
 
       const workspaceWidthEntry = entries.find((entry) => entry.target === workspace);
-      const width = workspaceWidthEntry?.contentRect.width;
-      if (width === undefined) return;
-      onOverlayWidthChange?.(width > 0 && width < OVERLAY_BELOW_PX);
+      handleWorkspaceWidthEntry(workspaceWidthEntry?.contentRect.width, {
+        onOverlayWidthChange,
+        previousMeasuredWidthRef,
+        taskDraftGuardTokenRef,
+        setTaskGuardTransitionToken,
+        isOpenRef,
+        detailHostRef,
+        workspaceRef,
+        lastDetailFocusRef,
+        transitionIdRef,
+        layoutTransitionRef,
+        setLayoutTransition,
+        setWorkspaceWidth,
+      });
 
-      const previousWidth = previousMeasuredWidthRef.current;
-      previousMeasuredWidthRef.current = width;
-      const crossedOverlayBoundary =
-        previousWidth !== null &&
-        (previousWidth > 0 && previousWidth < OVERLAY_BELOW_PX) !==
-          (width > 0 && width < OVERLAY_BELOW_PX);
-      if (crossedOverlayBoundary) {
-        const guardToken =
-          width > 0 && width < OVERLAY_BELOW_PX ? taskDraftGuardTokenRef.current : null;
-        setTaskGuardTransitionToken(guardToken);
-      }
-      const detailHost = detailHostRef.current;
-      if (crossedOverlayBoundary && isOpenRef.current && detailHost && workspaceRef.current) {
-        const activeGuard =
-          document.activeElement instanceof HTMLElement &&
-          document.activeElement.closest('[role="alertdialog"][data-state="open"]') !== null;
-        const snapshot = captureLayoutTransition(
-          ++transitionIdRef.current,
-          detailHost,
-          workspaceRef.current,
-          activeGuard ? lastDetailFocusRef.current : undefined
-        );
-        layoutTransitionRef.current = snapshot;
-        setLayoutTransition(snapshot);
-      }
-      setWorkspaceWidth(width);
+      refreshFocusedListControl(activeElement);
     });
     observer.observe(workspace);
     if (listPaneRef.current) observer.observe(listPaneRef.current);
     return () => observer.disconnect();
-  }, [onOverlayWidthChange]);
+  }, [onOverlayWidthChange, refreshFocusedListControl]);
 
   useEffect(() => {
     if (!layoutTransition) return;
@@ -337,7 +418,7 @@ export function TaskSplitView({
     ? clamp((innerWidth * listRatio) / 100, LIST_MIN_PX, innerWidth - DETAIL_MIN_PX)
     : 0;
   const actualListRatio = innerWidth ? toPercent(listPixels, innerWidth) : listRatio;
-  const atOverlayWidth = workspaceWidth > 0 && workspaceWidth < OVERLAY_BELOW_PX;
+  const atOverlayWidth = isOverlayWidth(workspaceWidth);
   useLayoutEffect(() => {
     const wasOpen = previousIsOpenRef.current;
     previousIsOpenRef.current = isOpen;
@@ -553,11 +634,21 @@ export function TaskSplitView({
       <div
         ref={listPaneRef}
         data-testid="task-list-pane"
-        onScroll={(event) => onListScrollChange?.(event.currentTarget.scrollTop)}
+        onScroll={(event) => {
+          refreshFocusedListControl(document.activeElement);
+          onListScrollChange?.(event.currentTarget.scrollTop);
+        }}
         className={`min-h-0 min-w-0 overflow-y-auto ${atOverlayWidth || !isOpen ? 'flex-1' : 'shrink-0'}`}
         style={{ width: atOverlayWidth || !isOpen ? undefined : `${listPixels}px` }}
       >
-        {list}
+        <TaskListAnchor
+          anchorTaskId={anchorTaskId}
+          isOpen={isOpen}
+          listPaneRef={listPaneRef}
+          preserveAnchor={!atOverlayWidth}
+        >
+          {list}
+        </TaskListAnchor>
       </div>
       {!atOverlayWidth && isOpen && (
         // A focusable separator is the ARIA pattern for keyboard-operable split panes.

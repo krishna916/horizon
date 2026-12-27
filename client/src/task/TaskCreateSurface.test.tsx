@@ -8,6 +8,10 @@ vi.mock('./useCreateTask', () => ({ useCreateTask: () => ({ createTask }) }));
 
 function renderSurface(props: React.ComponentProps<typeof TaskCreateSurface>) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(['me'], {
+    id: props.userId,
+    email: `user-${props.userId}@example.com`,
+  });
   return render(
     <QueryClientProvider client={queryClient}>
       <TaskCreateSurface {...props} />

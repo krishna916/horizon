@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import type { CreatedTask } from '../support/api';
 import { expect, test } from '../support/fixtures';
 import { pressAndExpectFocus } from '../support/keyboard';
+import { holdRequest } from '../support/network';
 import { taskOpenerName, waitForTaskDetailOverlay } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
@@ -90,6 +91,70 @@ async function measureRowInList(row: Locator): Promise<{ offset: number; roomBel
       roomBelow: paneRect.top + pane.clientTop + pane.clientHeight - rowRect.bottom,
     };
   });
+}
+
+async function measureRowScreenTopAfterTwoFrames(row: Locator): Promise<number> {
+  return row.evaluate(async (element) => {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+    return element.getBoundingClientRect().top;
+  });
+}
+
+async function measureRowTopInPaneAfterTwoFrames(row: Locator): Promise<number> {
+  return row.evaluate(async (element) => {
+    const pane = element.closest<HTMLElement>('[data-testid="task-list-pane"]');
+    if (!pane) throw new Error('Task row is not inside the list pane.');
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+    return element.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  });
+}
+
+/** Wheels the list pane to about its middle without moving focus (focusing Sort scrolls to the top). */
+async function scrollPaneToMiddleByWheel(page: Page): Promise<void> {
+  const pane = page.getByTestId('task-list-pane');
+  const box = await pane.boundingBox();
+  if (!box) throw new Error('The list pane has no box.');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 700);
+  await expect.poll(() => pane.evaluate((element) => element.scrollTop)).toBeGreaterThan(500);
+}
+
+async function firstFullyVisibleTaskOpener(page: Page): Promise<Locator> {
+  const taskId = await page.locator('[data-testid="task-list-pane"]').evaluate((paneElement) => {
+    const pane = paneElement as HTMLElement;
+    const paneRect = pane.getBoundingClientRect();
+    const top = paneRect.top + pane.clientTop;
+    const bottom = top + pane.clientHeight;
+    const row = Array.from(pane.querySelectorAll<HTMLElement>('[data-task-row]')).find(
+      (candidate) => {
+        const rect = candidate.getBoundingClientRect();
+        return rect.top >= top && rect.bottom <= bottom;
+      }
+    );
+    return row?.dataset.taskRow ?? null;
+  });
+  if (!taskId) throw new Error('The list pane has no fully visible Task row.');
+  return page.locator(`[data-task-row="${taskId}"] [data-task-open]`);
+}
+
+async function placeRowAtPaneOffset(row: Locator, offset: number): Promise<void> {
+  await row.evaluate((element, desiredOffset) => {
+    const pane = element.closest<HTMLElement>('[data-testid="task-list-pane"]');
+    if (!pane) throw new Error('Task row is not inside the list pane.');
+    const paneTop = pane.getBoundingClientRect().top + pane.clientTop;
+    pane.scrollTop += element.getBoundingClientRect().top - paneTop - desiredOffset;
+  }, offset);
+}
+
+function expectRowTopToStayWithinTwoPixels(actual: number, expected: number, step: string): void {
+  expect(
+    Math.abs(actual - expected),
+    `${step}: Task row top moves at most 2px`
+  ).toBeLessThanOrEqual(2);
 }
 
 async function expectListPaneAtLeast60Percent(page: Page, step: string): Promise<void> {
@@ -218,6 +283,224 @@ for (const viewport of [
     }
   );
 }
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 1280, height: 900 },
+] as const) {
+  test(
+    `@BUG-144.25 Complete Anyway focuses the ${viewport.width < 845 ? 'panel' : 'row'} checkbox while saving`,
+    { tag: ['@BUG-144.25'] },
+    async ({ api, page }) => {
+      const task = await api.createTask({
+        title: uniqueTitle(`Complete Anyway focus ${viewport.width}`),
+        checklist: [{ title: uniqueTitle('Unfinished item') }],
+      });
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const row = taskOpenButton(page, task);
+      await expect(row).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after loading the Task for Complete Anyway at ${viewport.width}x${viewport.height}`,
+        allowBodyFocus: true,
+      });
+
+      const title = taskTitleReadButton(page, task.title);
+      const openTarget = viewport.width < 845 ? title : row;
+      await row.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing the Task row for Complete Anyway at ${viewport.width}x${viewport.height}`,
+      });
+      await press(
+        page,
+        'Enter',
+        openTarget,
+        row,
+        `after opening the Task for Complete Anyway at ${viewport.width}x${viewport.height}`
+      );
+      if (viewport.width < 845) await waitForTaskDetailOverlay(page);
+
+      const checkbox =
+        viewport.width < 845
+          ? page.getByRole('dialog').locator('[data-task-completion-toggle]')
+          : page.locator(`[data-task-row="${task.id}"] [data-task-completion-toggle]`);
+      const cancel = page.getByRole('button', { name: 'Cancel completion', exact: true });
+      const completeAnyway = page.getByRole('button', { name: 'Complete Anyway', exact: true });
+      await checkbox.focus();
+      await expectUiInvariants(page, {
+        step: `after focusing the ${viewport.width < 845 ? 'panel' : 'row'} completion checkbox`,
+      });
+      await press(
+        page,
+        'Space',
+        cancel,
+        checkbox,
+        `after opening the ${viewport.width < 845 ? 'panel' : 'row'} completion dialog`
+      );
+      await press(page, 'Tab', completeAnyway, cancel, 'after moving to Complete Anyway');
+
+      const held = await holdRequest(page, new RegExp(`/api/v1/tasks/${task.id}/complete$`));
+      try {
+        await press(
+          page,
+          'Enter',
+          checkbox,
+          completeAnyway,
+          `after confirming completion at ${viewport.width}x${viewport.height}`
+        );
+        await held.seen;
+        await expect(checkbox).toBeFocused();
+        await expect(checkbox).toHaveAttribute('aria-checked', 'true');
+        await expectUiInvariants(page, {
+          step: `while Complete Anyway is saving at ${viewport.width}x${viewport.height}`,
+        });
+      } finally {
+        held.released();
+      }
+      await expect(checkbox).toHaveAttribute('aria-checked', 'true');
+      await expectUiInvariants(page, {
+        step: `after Complete Anyway finishes at ${viewport.width}x${viewport.height}`,
+      });
+    }
+  );
+}
+
+test(
+  '@BUG-144.26 keeps the create Due date focused and unchanged while the request is held',
+  { tag: ['@BUG-144.26'] },
+  async ({ api, page }) => {
+    void api;
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const addTask = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+    await expect(addTask).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the Create due date scenario',
+      allowBodyFocus: true,
+    });
+    const createTitle = uniqueTitle('Held create due date');
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    await press(page, 'Enter', title, addTask, 'after opening Create for the due date test');
+    await title.fill(createTitle);
+    await expectUiInvariants(page, { step: 'after entering the Task title for the due date test' });
+    const dueDate = page.locator('#task-create-due-date');
+    await dueDate.fill('2026-12-30');
+    await expectUiInvariants(page, { step: 'after entering the Task due date' });
+
+    const held = await holdRequest(page, '**/api/v1/tasks');
+    try {
+      await press(page, 'Enter', dueDate, dueDate, 'after submitting from the Task due date');
+      await held.seen;
+      await expect(dueDate).toHaveAttribute('readonly', '');
+      await expect(dueDate).toHaveJSProperty('disabled', false);
+      const value = await dueDate.inputValue();
+      const dateBox = await dueDate.boundingBox();
+      if (!dateBox) throw new Error('Expected the Task due date input to be visible');
+      await dueDate.click({ position: { x: dateBox.width - 8, y: dateBox.height / 2 } });
+      await expect(dueDate).toBeFocused();
+      await expectUiInvariants(page, { step: 'after trying the held Task date picker' });
+      await press(
+        page,
+        'Alt+ArrowDown',
+        dueDate,
+        dueDate,
+        'after trying to open the held Task date picker'
+      );
+      await press(
+        page,
+        'ArrowUp',
+        dueDate,
+        dueDate,
+        'after trying to change the held Task due date'
+      );
+      await expect(dueDate).toHaveValue(value);
+    } finally {
+      held.released();
+    }
+    const createdTitle = taskTitleReadButton(page, createTitle);
+    await expect(createdTitle).toBeVisible();
+    await expect(createdTitle).toBeFocused();
+    await expectUiInvariants(page, { step: 'after the held Create with a Task due date finishes' });
+  }
+);
+
+test(
+  '@BUG-144.26 keeps the checklist draft due date focused and unchanged while the request is held',
+  { tag: ['@BUG-144.26'] },
+  async ({ api, page }) => {
+    void api;
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const addTask = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+    await expect(addTask).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading the checklist draft due date scenario',
+      allowBodyFocus: true,
+    });
+    const createTitle = uniqueTitle('Held checklist draft due date');
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    await press(page, 'Enter', title, addTask, 'after opening Create for the checklist date test');
+    await title.fill(createTitle);
+    await expectUiInvariants(page, { step: 'after entering the Task title for checklist date' });
+
+    const addChecklistItem = page.getByRole('button', {
+      name: 'Add checklist draft item',
+      exact: true,
+    });
+    const itemTitle = page.getByRole('textbox', { name: 'Checklist item 1 title', exact: true });
+    await addChecklistItem.focus();
+    await expectUiInvariants(page, { step: 'after focusing Add checklist draft item' });
+    await press(page, 'Enter', itemTitle, addChecklistItem, 'after adding a checklist draft item');
+    await itemTitle.fill(uniqueTitle('Held checklist draft item'));
+    await expectUiInvariants(page, { step: 'after entering the checklist draft title' });
+
+    const dueDate = page.getByLabel('Checklist item 1 due date');
+    await dueDate.fill('2026-12-31');
+    await expectUiInvariants(page, { step: 'after entering the checklist draft due date' });
+    const held = await holdRequest(page, '**/api/v1/tasks');
+    try {
+      await press(
+        page,
+        'Enter',
+        dueDate,
+        dueDate,
+        'after submitting from the checklist draft date'
+      );
+      await held.seen;
+      await expect(dueDate).toHaveAttribute('readonly', '');
+      await expect(dueDate).toHaveJSProperty('disabled', false);
+      const value = await dueDate.inputValue();
+      const dateBox = await dueDate.boundingBox();
+      if (!dateBox) throw new Error('Expected the checklist draft due date input to be visible');
+      await dueDate.click({ position: { x: dateBox.width - 8, y: dateBox.height / 2 } });
+      await expect(dueDate).toBeFocused();
+      await expectUiInvariants(page, { step: 'after trying the held checklist date picker' });
+      await press(
+        page,
+        'Alt+ArrowDown',
+        dueDate,
+        dueDate,
+        'after trying to open the held checklist date picker'
+      );
+      await press(
+        page,
+        'ArrowUp',
+        dueDate,
+        dueDate,
+        'after trying to change the held checklist draft due date'
+      );
+      await expect(dueDate).toHaveValue(value);
+    } finally {
+      held.released();
+    }
+    const createdTitle = taskTitleReadButton(page, createTitle);
+    await expect(createdTitle).toBeVisible();
+    await expect(createdTitle).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after the held Create with a checklist draft due date finishes',
+    });
+  }
+);
 
 for (const viewport of [
   { width: 390, height: 800 },
@@ -537,6 +820,505 @@ test(
   }
 );
 
+test(
+  'BUG-144.28 dismisses the last notice to the first visible Task without moving the list',
+  { tag: ['@BUG-144.28'] },
+  async ({ api, page }) => {
+    const tasks: CreatedTask[] = [];
+    for (let index = 1; index <= 30; index += 1) {
+      tasks.push(await api.createTask({ title: uniqueTitle(`Last notice row ${index}`) }));
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const pane = page.getByTestId('task-list-pane');
+    const activeRows = page.locator('[data-task-section="Active"] [data-task-row]');
+    await expect(activeRows).toHaveCount(30);
+    await expectUiInvariants(page, {
+      step: 'after loading thirty Tasks for last-notice focus',
+      allowBodyFocus: true,
+    });
+
+    const orderedIds = await activeRows.evaluateAll((rows) =>
+      rows.map((element) => Number((element as HTMLElement).dataset.taskRow))
+    );
+    const archivedId = orderedIds[orderedIds.length - 1];
+    const neighbourId = orderedIds[orderedIds.length - 2];
+    const archivedTask = tasks.find((candidate) => candidate.id === archivedId);
+    if (!archivedTask || neighbourId === undefined) {
+      throw new Error('The bottom Task and its neighbour were not created.');
+    }
+    const row = page.locator(`[data-task-row="${archivedTask.id}"]`);
+    const more = row.getByRole('button', {
+      name: `More actions for ${archivedTask.key}`,
+      exact: true,
+    });
+    const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+    await more.focus();
+    await expectUiInvariants(page, { step: 'after focusing the last-notice archive row' });
+    await press(page, 'Enter', archive, more, 'after opening the last-notice Archive menu');
+    const neighbour = page.locator(`[data-task-row="${neighbourId}"] [data-task-open]`);
+    await press(page, 'Enter', neighbour, archive, 'after archiving the last-notice Task');
+    await expect(row).toHaveCount(0);
+
+    const paneBox = await pane.boundingBox();
+    if (!paneBox) throw new Error('The Task list pane is not visible.');
+    await page.mouse.move(paneBox.x + paneBox.width / 2, paneBox.y + paneBox.height / 2);
+    // Focusing the archived Task's neighbour left the list scrolled to its end, and the pane
+    // grows when the notice goes, which would clamp an end-of-list scrollTop. Wheel up to mid-list.
+    await page.mouse.wheel(0, -800);
+    await expect
+      .poll(() =>
+        pane.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
+      )
+      .toBeGreaterThan(400);
+    await expect.poll(() => pane.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    const firstVisible = await firstFullyVisibleTaskOpener(page);
+    const listScrollTop = await pane.evaluate((element) => element.scrollTop);
+    const firstVisibleTop = await measureRowTopInPaneAfterTwoFrames(firstVisible);
+    const dismiss = page.getByRole('button', {
+      name: `Dismiss ${archivedTask.key} notice`,
+      exact: true,
+    });
+    await dismiss.focus();
+    await expectUiInvariants(page, { step: 'after focusing the last Task notice Dismiss' });
+    await press(page, 'Enter', firstVisible, dismiss, 'after dismissing the last Task notice');
+    await expect(firstVisible).toBeFocused();
+    await expectFullyVisibleIn(
+      firstVisible,
+      '[data-testid="task-list-pane"]',
+      'last notice target'
+    );
+    expect(await pane.evaluate((element) => element.scrollTop)).toBe(listScrollTop);
+    expectRowTopToStayWithinTwoPixels(
+      await measureRowTopInPaneAfterTwoFrames(firstVisible),
+      firstVisibleTop,
+      'dismissing the last notice'
+    );
+  }
+);
+
+test(
+  'BUG-144.28 closing an archived middle Task keeps the first visible row in place',
+  { tag: ['@BUG-144.28'] },
+  async ({ api, page }) => {
+    const tasks: CreatedTask[] = [];
+    for (let index = 1; index <= 30; index += 1) {
+      tasks.push(await api.createTask({ title: uniqueTitle(`Archived panel row ${index}`) }));
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const activeRows = page.locator('[data-task-section="Active"] [data-task-row]');
+    await expect(activeRows).toHaveCount(30);
+    const orderedIds = await activeRows.evaluateAll((rows) =>
+      rows.map((element) => Number((element as HTMLElement).dataset.taskRow))
+    );
+    const task = tasks.find((candidate) => candidate.id === orderedIds[15]);
+    if (!task) throw new Error('The panel Task was not created.');
+    const row = taskOpenButton(page, task);
+    await row.focus();
+    await expectUiInvariants(page, { step: 'after focusing the archived panel Task row' });
+    await press(page, 'Enter', row, row, 'after opening the Task panel that will archive itself');
+    await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+
+    const archive = page.getByRole('button', { name: 'Archive task', exact: true });
+    await archive.focus();
+    // The same control keeps focus; once the archive lands its name flips to "Restore task".
+    const archiveOrRestore = page.getByRole('button', { name: /^(Archive|Restore) task$/ });
+    await press(
+      page,
+      'Enter',
+      archiveOrRestore,
+      archive,
+      'after archiving the open Task from its panel'
+    );
+    await expect(page.locator(`[data-task-row="${task.id}"]`)).toHaveCount(0);
+    const firstVisible = await firstFullyVisibleTaskOpener(page);
+    const firstVisibleTop = await measureRowScreenTopAfterTwoFrames(firstVisible);
+    const close = page.getByRole('button', { name: 'Close task details', exact: true });
+    await close.focus();
+    await expectUiInvariants(page, { step: 'after focusing Close on the archived Task panel' });
+    await press(page, 'Enter', firstVisible, close, 'after closing the archived Task panel');
+    await expect(firstVisible).toBeFocused();
+    await expectFullyVisibleIn(
+      firstVisible,
+      '[data-testid="task-list-pane"]',
+      'archived panel close'
+    );
+    expectRowTopToStayWithinTwoPixels(
+      await measureRowScreenTopAfterTwoFrames(firstVisible),
+      firstVisibleTop,
+      'closing the archived Task panel'
+    );
+  }
+);
+
+test(
+  'BUG-144.28 closing an invalid Task panel keeps the first visible row in place',
+  { tag: ['@BUG-144.28'] },
+  async ({ api, page }) => {
+    for (let index = 1; index <= 30; index += 1) {
+      await api.createTask({ title: uniqueTitle(`Invalid panel focus neighbour ${index}`) });
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks?task=abc');
+    const pane = page.getByTestId('task-list-pane');
+    await expect(page.locator('[data-task-section="Active"] [data-task-row]')).toHaveCount(30);
+    await pane.evaluate((element) => {
+      element.scrollTop = element.scrollHeight / 2;
+    });
+    const close = page.getByRole('button', { name: 'Close task details', exact: true });
+    await expect(close).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after loading an invalid Task panel',
+      allowBodyFocus: true,
+    });
+    const firstVisible = await firstFullyVisibleTaskOpener(page);
+    const firstVisibleTop = await measureRowScreenTopAfterTwoFrames(firstVisible);
+    await close.focus();
+    await expectUiInvariants(page, { step: 'after focusing Close on the invalid Task panel' });
+    await press(page, 'Enter', firstVisible, close, 'after closing an invalid Task panel');
+    await expect(firstVisible).toBeFocused();
+    await expectFullyVisibleIn(
+      firstVisible,
+      '[data-testid="task-list-pane"]',
+      'invalid panel close'
+    );
+    expectRowTopToStayWithinTwoPixels(
+      await measureRowScreenTopAfterTwoFrames(firstVisible),
+      firstVisibleTop,
+      'closing the invalid Task panel'
+    );
+  }
+);
+
+test(
+  'BUG-144.28 a second held archive skips the first removed neighbour',
+  { tag: ['@BUG-144.28'] },
+  async ({ api, page }) => {
+    const tasks: CreatedTask[] = [];
+    for (const title of ['First archive neighbour', 'Middle slow archive', 'Last slow archive']) {
+      tasks.push(await api.createTask({ title: uniqueTitle(title) }));
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const activeRows = page.locator('[data-task-section="Active"] [data-task-row]');
+    await expect(activeRows).toHaveCount(3);
+    await expectUiInvariants(page, {
+      step: 'after loading adjacent Tasks for held archive fallbacks',
+      allowBodyFocus: true,
+    });
+
+    const orderedIds = await activeRows.evaluateAll((elements) =>
+      elements.map((element) => Number((element as HTMLElement).dataset.taskRow))
+    );
+    const firstId = orderedIds[0];
+    const middleId = orderedIds[1];
+    const lastId = orderedIds[2];
+    const tasksById = new Map(tasks.map((task) => [task.id, task]));
+    const firstTask = firstId === undefined ? undefined : tasksById.get(firstId);
+    const middleTask = middleId === undefined ? undefined : tasksById.get(middleId);
+    const lastTask = lastId === undefined ? undefined : tasksById.get(lastId);
+    if (!firstTask || !middleTask || !lastTask) {
+      throw new Error('The two held archive actions need three adjacent Tasks.');
+    }
+
+    const middleRow = page.locator(`[data-task-row="${middleTask.id}"]`);
+    const lastRow = page.locator(`[data-task-row="${lastTask.id}"]`);
+    const firstOpen = page.locator(`[data-task-row="${firstTask.id}"] [data-task-open]`);
+    const middleMore = middleRow.getByRole('button', {
+      name: `More actions for ${middleTask.key}`,
+      exact: true,
+    });
+    const lastMore = lastRow.getByRole('button', {
+      name: `More actions for ${lastTask.key}`,
+      exact: true,
+    });
+    const archiveItem = page.getByRole('menuitem', { name: 'Archive', exact: true });
+    const middleHeld = await holdRequest(
+      page,
+      new RegExp(`/api/v1/tasks/${middleTask.id}/archive$`)
+    );
+    const lastHeld = await holdRequest(page, new RegExp(`/api/v1/tasks/${lastTask.id}/archive$`));
+
+    try {
+      await middleMore.focus();
+      await press(page, 'Enter', archiveItem, middleMore, 'after opening the middle Archive menu');
+      await press(page, 'Enter', middleMore, archiveItem, 'while the middle archive is held');
+      await middleHeld.seen;
+
+      await lastMore.focus();
+      await expectUiInvariants(page, { step: 'after focusing the last adjacent Task' });
+      await press(page, 'Enter', archiveItem, lastMore, 'after opening the last Archive menu');
+      await press(page, 'Enter', lastMore, archiveItem, 'while the last archive is held');
+      await lastHeld.seen;
+
+      middleHeld.released();
+      await expect(middleRow).toHaveCount(0);
+      await expect(lastMore).toBeFocused();
+      await expectUiInvariants(page, {
+        step: 'after the first held archive leaves the last action focused',
+      });
+
+      lastHeld.released();
+      await expect(lastRow).toHaveCount(0);
+      await expect(firstOpen).toBeFocused();
+      await expectUiInvariants(page, {
+        step: 'after the second held archive skips the removed neighbour',
+      });
+    } finally {
+      middleHeld.released();
+      lastHeld.released();
+    }
+  }
+);
+
+test(
+  'BUG-144.29 browser Back keeps Sort focused and preserves the list position',
+  { tag: ['@BUG-144.29'] },
+  async ({ api, page }) => {
+    const tasks: CreatedTask[] = [];
+    for (let index = 1; index <= 30; index += 1) {
+      tasks.push(await api.createTask({ title: uniqueTitle(`Browser Back Sort row ${index}`) }));
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const pane = page.getByTestId('task-list-pane');
+    await expect(page.locator('[data-task-section="Active"] [data-task-row]')).toHaveCount(30);
+    await expectUiInvariants(page, {
+      step: 'after loading thirty Tasks for browser Back with Sort focused',
+      allowBodyFocus: true,
+    });
+    await pane.evaluate((element) => {
+      element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    });
+    const row = await firstFullyVisibleTaskOpener(page);
+    await row.focus();
+    await press(page, 'Enter', row, row, 'after opening the Task before moving to Sort');
+    await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+    const sort = page.getByRole('combobox', { name: 'Sort', exact: true });
+    await shiftTabUntilFocused(page, sort, 'reaching Sort while the Task panel is open');
+    await scrollPaneToMiddleByWheel(page);
+    const visibleRow = await firstFullyVisibleTaskOpener(page);
+    const visibleRowTop = await measureRowTopInPaneAfterTwoFrames(visibleRow);
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/tasks$/);
+    await expect(sort).toBeFocused();
+    expectRowTopToStayWithinTwoPixels(
+      await measureRowTopInPaneAfterTwoFrames(visibleRow),
+      visibleRowTop,
+      'browser Back with Sort focused'
+    );
+    await expectUiInvariants(page, { step: 'after browser Back with Sort focused' });
+  }
+);
+
+test(
+  'BUG-144.29 browser Back from Create keeps Sort focused and the list in place',
+  { tag: ['@BUG-144.29'] },
+  async ({ api, page }) => {
+    for (let index = 1; index <= 30; index += 1) {
+      await api.createTask({ title: uniqueTitle(`Create Back Sort row ${index}`) });
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const pane = page.getByTestId('task-list-pane');
+    await expect(page.locator('[data-task-section="Active"] [data-task-row]')).toHaveCount(30);
+    await pane.evaluate((element) => {
+      element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    });
+    const opener = page.locator('[data-task-create-opener]');
+    await opener.focus();
+    await press(
+      page,
+      'Enter',
+      page.getByRole('textbox', { name: 'Title', exact: true }),
+      opener,
+      'after opening Create before moving to Sort'
+    );
+    const sort = page.getByRole('combobox', { name: 'Sort', exact: true });
+    await sort.focus();
+    await expect(sort).toBeFocused();
+    await scrollPaneToMiddleByWheel(page);
+    const visibleRow = await firstFullyVisibleTaskOpener(page);
+    const visibleRowTop = await measureRowTopInPaneAfterTwoFrames(visibleRow);
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/tasks$/);
+    await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveCount(0);
+    await expect(sort).toBeFocused();
+    expectRowTopToStayWithinTwoPixels(
+      await measureRowTopInPaneAfterTwoFrames(visibleRow),
+      visibleRowTop,
+      'browser Back from Create with Sort focused'
+    );
+    await expectUiInvariants(page, { step: 'after browser Back from Create with Sort focused' });
+  }
+);
+
+test(
+  'BUG-144.27 closing a deep-linked oldest Task overlay at 390x800 focuses its visible row',
+  { tag: ['@BUG-144.27'] },
+  async ({ api, page }) => {
+    const tasks: CreatedTask[] = [];
+    for (let index = 1; index <= 25; index += 1) {
+      tasks.push(await api.createTask({ title: uniqueTitle(`Deep link close row ${index}`) }));
+    }
+    const oldest = tasks[0];
+    if (!oldest) throw new Error('The deep-link close test needs Tasks.');
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(`/tasks?task=${oldest.id}`);
+    await waitForTaskDetailOverlay(page);
+    const close = page.getByRole('button', { name: 'Close task details', exact: true });
+    await close.focus();
+    await expectUiInvariants(page, { step: 'after focusing Close on the deep-linked overlay' });
+    const row = taskOpenButton(page, oldest);
+    await press(page, 'Enter', row, close, 'after closing the deep-linked oldest Task overlay');
+    await expectFullyVisibleIn(row, '[data-testid="task-list-pane"]', 'deep-link close target');
+  }
+);
+
+test(
+  'BUG-144.29 closing after a resize across overlay width restores the Task row without scrolling',
+  { tag: ['@BUG-144.29'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: uniqueTitle('Resize overlay close target') });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const row = taskOpenButton(page, task);
+    await expectUiInvariants(page, {
+      step: 'after loading a Task for the overlay resize close',
+      allowBodyFocus: true,
+    });
+    await row.focus();
+    await press(page, 'Enter', row, row, 'after opening the Task before resizing');
+    await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+    const title = taskTitleReadButton(page, task.title);
+    await title.focus();
+    await expect(title).toBeFocused();
+
+    await page.setViewportSize({ width: 390, height: 800 });
+    await waitForTaskDetailOverlay(page);
+    await expect(title).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after resizing the open Task into the overlay layout',
+    });
+    await press(page, 'Escape', row, title, 'after closing the resized Task overlay with Escape');
+    await expectFullyVisibleIn(row, '[data-testid="task-list-pane"]', 'resized Task close target');
+  }
+);
+
+test(
+  'BUG-144.30 a held archive does not reveal its off-screen control after a real wheel scroll',
+  { tag: ['@BUG-144.30'] },
+  async ({ api, page }) => {
+    const tasks: CreatedTask[] = [];
+    for (let index = 1; index <= 30; index += 1) {
+      tasks.push(
+        await api.createTask({
+          title: uniqueTitle(`Held archive wheel ${index} ${'Long title '.repeat(16)}`),
+        })
+      );
+    }
+    for (let index = 1; index <= 12; index += 1) {
+      const completedTask = await api.createTask({
+        title: uniqueTitle(`Completed wheel ${index}`),
+      });
+      await api.completeTask(completedTask.id);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const activeRows = page.locator('[data-task-section="Active"] [data-task-row]');
+    await expect(activeRows).toHaveCount(30);
+    await expectUiInvariants(page, {
+      step: 'after loading Tasks for the held archive wheel',
+      allowBodyFocus: true,
+    });
+    const historySwitch = page.getByRole('switch', { name: 'Completed history', exact: true });
+    await historySwitch.focus();
+    await press(page, 'Space', historySwitch, historySwitch, 'after showing Completed history');
+    await expect(page.locator('[data-task-section="Completed"] [data-task-row]')).toHaveCount(12);
+    await expectUiInvariants(page, {
+      step: 'after showing Completed history for the held archive',
+    });
+
+    const orderedIds = await activeRows.evaluateAll((elements) =>
+      elements.map((element) => Number((element as HTMLElement).dataset.taskRow))
+    );
+    const taskId = orderedIds[orderedIds.length - 1];
+    const neighbourId = orderedIds[orderedIds.length - 2];
+    const task = tasks.find((candidate) => candidate.id === taskId);
+    if (!task || neighbourId === undefined) throw new Error('The held archive needs a neighbour.');
+    const row = page.locator(`[data-task-row="${task.id}"]`);
+    const more = row.getByRole('button', {
+      name: `More actions for ${task.key}`,
+      exact: true,
+    });
+    const archive = page.getByRole('menuitem', { name: 'Archive', exact: true });
+    const neighbour = page.locator(`[data-task-row="${neighbourId}"] [data-task-open]`);
+    const pane = page.getByTestId('task-list-pane');
+    await pane.evaluate((element, rowId) => {
+      const target = element.querySelector<HTMLElement>(`[data-task-row="${rowId}"]`);
+      if (!target) throw new Error('The held archive row is not in the Task list pane.');
+      const paneTop = element.getBoundingClientRect().top + element.clientTop;
+      element.scrollTop += target.getBoundingClientRect().top - paneTop - 10;
+    }, task.id);
+    await expect.poll(() => pane.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await expectFullyVisibleIn(more, '[data-testid="task-list-pane"]', 'held archive control');
+    const rowHeight = await row.evaluate((element) => element.getBoundingClientRect().height);
+    expect(rowHeight).toBeGreaterThan(70);
+    const held = await holdRequest(page, new RegExp(`/api/v1/tasks/${task.id}/archive$`));
+    try {
+      await more.focus();
+      await press(page, 'Enter', archive, more, 'after opening the held Archive menu');
+      await press(page, 'Enter', more, archive, 'while the held archive starts');
+      await held.seen;
+      const paneBox = await pane.boundingBox();
+      if (!paneBox) throw new Error('The Task list pane is not visible.');
+      await page.mouse.move(paneBox.x + paneBox.width / 2, paneBox.y + paneBox.height / 2);
+      await page.mouse.wheel(0, 300);
+      await expectUiInvariants(page, {
+        step: 'after wheeling the held Archive control out of view',
+      });
+      const controlIsOutsidePane = await more.evaluate((element) => {
+        const paneElement = element.closest('[data-testid="task-list-pane"]');
+        if (!(paneElement instanceof HTMLElement)) return false;
+        const paneRect = paneElement.getBoundingClientRect();
+        const top = paneRect.top + paneElement.clientTop;
+        const bottom = top + paneElement.clientHeight;
+        const rect = element.getBoundingClientRect();
+        return rect.bottom <= top || rect.top >= bottom;
+      });
+      expect(controlIsOutsidePane).toBe(true);
+      const rowIsOutsidePane = await row.evaluate((element) => {
+        const paneElement = element.closest('[data-testid="task-list-pane"]');
+        if (!(paneElement instanceof HTMLElement)) return false;
+        const paneRect = paneElement.getBoundingClientRect();
+        const paneTop = paneRect.top + paneElement.clientTop;
+        const paneBottom = paneTop + paneElement.clientHeight;
+        const rect = element.getBoundingClientRect();
+        return rect.bottom <= paneTop || rect.top >= paneBottom;
+      });
+      expect(rowIsOutsidePane).toBe(true);
+      const visibleRow = await firstFullyVisibleTaskOpener(page);
+      const visibleRowTop = await measureRowTopInPaneAfterTwoFrames(visibleRow);
+
+      held.released();
+      await expect(neighbour).toBeFocused();
+      expectRowTopToStayWithinTwoPixels(
+        await measureRowTopInPaneAfterTwoFrames(visibleRow),
+        visibleRowTop,
+        'finishing Archive after scrolling its control away'
+      );
+      await expectUiInvariants(page, {
+        step: 'after the held archive finishes after scrolling away',
+      });
+    } finally {
+      held.released();
+    }
+  }
+);
+
 for (const viewport of [
   { width: 390, height: 800 },
   { width: 1280, height: 900 },
@@ -814,7 +1596,7 @@ for (const viewport of scrollViewports) {
 }
 
 test(
-  'does not scroll the list when opening a split Task whose list does not reflow',
+  'keeps the middle row offset and returns scrollTop after a split Task opens and closes',
   { tag: ['@BUG-144.8', '@BUG-144.9'] },
   async ({ api, page }) => {
     const shortTitleSuffix = randomUUID().slice(0, 6);
@@ -836,21 +1618,19 @@ test(
     });
     const middleRow = rows.nth(20);
     await middleRow.focus();
-    const middleScrollTop = await listPane.evaluate((element) => element.scrollTop);
-    const positionBeforeOpen = await measureRowInList(middleRow);
+    const startingScrollTop = await listPane.evaluate((element) => element.scrollTop);
+    const screenTopBeforeOpen = await measureRowScreenTopAfterTwoFrames(middleRow);
     await expectUiInvariants(page, { step: 'after focusing a middle Task row' });
     await press(page, 'Enter', middleRow, middleRow, 'after opening a middle Task in split view');
     await expect(page.getByRole('button', { name: 'Open full page', exact: true })).toBeVisible();
     await expect(middleRow).toBeFocused();
     await expectFullyVisibleIn(middleRow, '[data-testid="task-list-pane"]', 'middle Task row');
-    const positionAfterOpen = await measureRowInList(middleRow);
-    // The page header also wraps, so allow that shift within the row's existing lower clearance.
-    expect(Math.abs(positionAfterOpen.offset - positionBeforeOpen.offset)).toBeLessThan(
-      positionBeforeOpen.roomBelow
+    const screenTopAfterOpen = await measureRowScreenTopAfterTwoFrames(middleRow);
+    expectRowTopToStayWithinTwoPixels(
+      screenTopAfterOpen,
+      screenTopBeforeOpen,
+      'middle row offset after opening the split Task'
     );
-    await expect
-      .poll(() => listPane.evaluate((element) => element.scrollTop))
-      .toBe(middleScrollTop);
 
     const close = page.getByRole('button', { name: 'Close task details', exact: true });
     await close.focus();
@@ -861,9 +1641,15 @@ test(
       '[data-testid="task-list-pane"]',
       'middle Task after closing'
     );
+    const screenTopAfterClose = await measureRowScreenTopAfterTwoFrames(middleRow);
+    expectRowTopToStayWithinTwoPixels(
+      screenTopAfterClose,
+      screenTopBeforeOpen,
+      'middle row offset after closing the split Task'
+    );
     await expect
       .poll(() => listPane.evaluate((element) => element.scrollTop))
-      .toBe(middleScrollTop);
+      .toBe(startingScrollTop);
   }
 );
 
@@ -959,6 +1745,293 @@ test(
       '[data-testid="task-list-pane"]',
       'last Task after opening'
     );
+  }
+);
+
+for (const width of [1280, 1440] as const) {
+  test(
+    `BUG-144.27 keeps middle and near-end row positions through panel and history changes at ${width}x900`,
+    { tag: ['@BUG-144.27'] },
+    async ({ api, page }) => {
+      const titlePrefix =
+        'A deliberately long Task title that fits the full list and wraps after the split panel opens ';
+      await Promise.all(
+        Array.from({ length: 30 }, (_, index) =>
+          api.createTask({ title: `${titlePrefix}${index + 1}-${randomUUID().slice(0, 6)}` })
+        )
+      );
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/tasks');
+      const rows = page
+        .getByRole('region', { name: 'Active', exact: true })
+        .getByRole('button', { name: /^Open / });
+      await expect(rows).toHaveCount(30);
+      await expectUiInvariants(page, {
+        step: `after loading 30 long-title Tasks at ${width}x900`,
+        allowBodyFocus: true,
+      });
+
+      const firstTitle = rows.first().locator('p').first();
+      const firstTitleHeightBeforeOpen = await firstTitle.evaluate(
+        (element) => element.getBoundingClientRect().height
+      );
+      const middleRow = rows.nth(15);
+      await placeRowAtPaneOffset(middleRow, 160);
+      await middleRow.focus();
+      await expectFullyVisibleIn(middleRow, '[data-testid="task-list-pane"]', 'middle anchor row');
+      const middleTopBeforeOpen = await measureRowScreenTopAfterTwoFrames(middleRow);
+      await expectUiInvariants(page, { step: `after focusing a middle row at ${width}x900` });
+      await press(
+        page,
+        'Enter',
+        middleRow,
+        middleRow,
+        `after opening the middle Task at ${width}x900`
+      );
+      await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+      expect(
+        await firstTitle.evaluate((element) => element.getBoundingClientRect().height)
+      ).toBeGreaterThan(firstTitleHeightBeforeOpen);
+      expectRowTopToStayWithinTwoPixels(
+        await measureRowScreenTopAfterTwoFrames(middleRow),
+        middleTopBeforeOpen,
+        `middle row after opening at ${width}x900`
+      );
+
+      const switchedRow = rows.nth(16);
+      const switchedTopBeforeSelection = await measureRowScreenTopAfterTwoFrames(switchedRow);
+      await switchedRow.focus();
+      await press(
+        page,
+        'Enter',
+        switchedRow,
+        switchedRow,
+        `after switching to another open Task at ${width}x900`
+      );
+      expectRowTopToStayWithinTwoPixels(
+        await measureRowScreenTopAfterTwoFrames(switchedRow),
+        switchedTopBeforeSelection,
+        `selected row after switching Tasks at ${width}x900`
+      );
+
+      const close = page.getByRole('button', { name: 'Close task details', exact: true });
+      const switchedTopBeforeClose = await measureRowScreenTopAfterTwoFrames(switchedRow);
+      await close.focus();
+      await press(
+        page,
+        'Enter',
+        switchedRow,
+        close,
+        `after closing the switched Task at ${width}x900`
+      );
+      expectRowTopToStayWithinTwoPixels(
+        await measureRowScreenTopAfterTwoFrames(switchedRow),
+        switchedTopBeforeClose,
+        `selected row after closing at ${width}x900`
+      );
+
+      await middleRow.focus();
+      await press(
+        page,
+        'Enter',
+        middleRow,
+        middleRow,
+        `after reopening the middle Task for history at ${width}x900`
+      );
+      const historyTopBeforeBack = await measureRowScreenTopAfterTwoFrames(middleRow);
+      await page.goBack();
+      await expect(page).toHaveURL(/\/tasks$/);
+      await expect(middleRow).toBeFocused();
+      expectRowTopToStayWithinTwoPixels(
+        await measureRowScreenTopAfterTwoFrames(middleRow),
+        historyTopBeforeBack,
+        `middle row after browser Back at ${width}x900`
+      );
+      await expectUiInvariants(page, { step: `after browser Back at ${width}x900` });
+
+      await page.goForward();
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?task=\\d+$`));
+      await expect(middleRow).toBeFocused();
+      expectRowTopToStayWithinTwoPixels(
+        await measureRowScreenTopAfterTwoFrames(middleRow),
+        historyTopBeforeBack,
+        `middle row after browser Forward at ${width}x900`
+      );
+      await expectUiInvariants(page, { step: `after browser Forward at ${width}x900` });
+      await page.goBack();
+      await expect(page).toHaveURL(/\/tasks$/);
+
+      if (width === 1280) {
+        const scrolledRow = rows.nth(5);
+        await placeRowAtPaneOffset(scrolledRow, 180);
+        await scrolledRow.focus();
+        await press(
+          page,
+          'Enter',
+          scrolledRow,
+          scrolledRow,
+          'after opening a Task before the user scrolls the list'
+        );
+        const closeScrolledTask = page.getByRole('button', {
+          name: 'Close task details',
+          exact: true,
+        });
+        await closeScrolledTask.focus();
+        const listPaneBox = await page.getByTestId('task-list-pane').boundingBox();
+        if (!listPaneBox) throw new Error('Task list pane has no visible bounds.');
+        await page.mouse.move(
+          listPaneBox.x + listPaneBox.width / 2,
+          listPaneBox.y + listPaneBox.height / 2
+        );
+        const listPane = page.getByTestId('task-list-pane');
+        const scrollTopBeforeUserScroll = await listPane.evaluate((element) => element.scrollTop);
+        await page.mouse.wheel(0, 500);
+        await expect
+          .poll(() => listPane.evaluate((element) => element.scrollTop))
+          .toBeGreaterThan(scrollTopBeforeUserScroll);
+        const visibleAnchorId = await listPane.evaluate((element) => {
+          const paneTop = element.getBoundingClientRect().top + element.clientTop;
+          const paneBottom = paneTop + element.clientHeight;
+          return (
+            Array.from(element.querySelectorAll<HTMLElement>('[data-task-row]')).find((row) => {
+              const rect = row.getBoundingClientRect();
+              return rect.top >= paneTop && rect.bottom <= paneBottom;
+            })?.dataset.taskRow ?? null
+          );
+        });
+        expect(visibleAnchorId).not.toBeNull();
+        if (visibleAnchorId === null) throw new Error('No fully visible row after scrolling.');
+        const visibleAnchor = page.locator(`[data-task-row="${visibleAnchorId}"]`);
+        const visibleAnchorTop = await measureRowScreenTopAfterTwoFrames(visibleAnchor);
+        await press(
+          page,
+          'Enter',
+          scrolledRow,
+          closeScrolledTask,
+          'after closing the Task after the user scrolled the list'
+        );
+        // Closing reflows long titles; keep the user's visible row in place through that reflow.
+        expectRowTopToStayWithinTwoPixels(
+          await measureRowScreenTopAfterTwoFrames(visibleAnchor),
+          visibleAnchorTop,
+          'visible row after closing the Task the user scrolled away from'
+        );
+      }
+
+      const nearEndRow = rows.nth(27);
+      await nearEndRow.evaluate((element) => {
+        const pane = element.closest<HTMLElement>('[data-testid="task-list-pane"]');
+        if (!pane) throw new Error('Task row is not inside the list pane.');
+        const paneRect = pane.getBoundingClientRect();
+        const desiredTop = pane.clientHeight - element.getBoundingClientRect().height - 140;
+        pane.scrollTop += element.getBoundingClientRect().top - paneRect.top - desiredTop;
+      });
+      await nearEndRow.focus();
+      await expectFullyVisibleIn(
+        nearEndRow,
+        '[data-testid="task-list-pane"]',
+        'near-end anchor row'
+      );
+      const nearEndTopBeforeOpen = await measureRowScreenTopAfterTwoFrames(nearEndRow);
+      await expectUiInvariants(page, { step: `after focusing a near-end row at ${width}x900` });
+      await press(
+        page,
+        'Enter',
+        nearEndRow,
+        nearEndRow,
+        `after opening a near-end Task at ${width}x900`
+      );
+      expectRowTopToStayWithinTwoPixels(
+        await measureRowScreenTopAfterTwoFrames(nearEndRow),
+        nearEndTopBeforeOpen,
+        `near-end row after opening at ${width}x900`
+      );
+
+      const closeNearEnd = page.getByRole('button', { name: 'Close task details', exact: true });
+      const nearEndTopBeforeClose = await measureRowScreenTopAfterTwoFrames(nearEndRow);
+      await closeNearEnd.focus();
+      await press(
+        page,
+        'Enter',
+        nearEndRow,
+        closeNearEnd,
+        `after closing a near-end Task at ${width}x900`
+      );
+      expectRowTopToStayWithinTwoPixels(
+        await measureRowScreenTopAfterTwoFrames(nearEndRow),
+        nearEndTopBeforeClose,
+        `near-end row after closing at ${width}x900`
+      );
+
+      const partlyClippedRow = rows.nth(12);
+      await placeRowAtPaneOffset(partlyClippedRow, -8);
+      await partlyClippedRow.evaluate((element) => element.focus({ preventScroll: true }));
+      await press(
+        page,
+        'Enter',
+        partlyClippedRow,
+        partlyClippedRow,
+        `after opening a Task whose row began partly clipped at ${width}x900`
+      );
+      await expectFullyVisibleIn(
+        partlyClippedRow,
+        '[data-testid="task-list-pane"]',
+        `partly clipped row after opening at ${width}x900`
+      );
+    }
+  );
+}
+
+test(
+  'BUG-144.27 keeps the first visible row in place when Create opens from a scrolled list',
+  { tag: ['@BUG-144.27'] },
+  async ({ api, page }) => {
+    await Promise.all(
+      Array.from({ length: 12 }, (_, index) =>
+        api.createTask({ title: `Create anchor Task ${index + 1}-${randomUUID().slice(0, 6)}` })
+      )
+    );
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const listPane = page.getByTestId('task-list-pane');
+    const rows = page
+      .getByRole('region', { name: 'Active', exact: true })
+      .getByRole('button', { name: /^Open / });
+    const addTask = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    await expect(rows).toHaveCount(12);
+    await expect(addTask).toBeVisible();
+
+    await listPane.evaluate((element) => {
+      // One pixel is the smallest nonzero scroll position while the opener and a full row remain visible.
+      element.scrollTop = 1;
+    });
+    await expect(addTask).toBeVisible();
+    const anchorRow = rows.first();
+    await expectFullyVisibleIn(anchorRow, '[data-testid="task-list-pane"]', 'Create anchor row');
+    const anchorTopBeforeOpen = await measureRowScreenTopAfterTwoFrames(anchorRow);
+    const startingScrollTop = await listPane.evaluate((element) => element.scrollTop);
+
+    await addTask.focus();
+    await press(page, 'Enter', title, addTask, 'after opening Create from a scrolled list');
+    await expect(title).toBeVisible();
+    expectRowTopToStayWithinTwoPixels(
+      await measureRowScreenTopAfterTwoFrames(anchorRow),
+      anchorTopBeforeOpen,
+      'first fully visible row after opening Create'
+    );
+
+    await cancel.focus();
+    await press(page, 'Enter', addTask, cancel, 'after cancelling Create from a scrolled list');
+    expectRowTopToStayWithinTwoPixels(
+      await measureRowScreenTopAfterTwoFrames(anchorRow),
+      anchorTopBeforeOpen,
+      'first fully visible row after cancelling Create'
+    );
+    await expect
+      .poll(() => listPane.evaluate((element) => element.scrollTop))
+      .toBe(startingScrollTop);
   }
 );
 
@@ -1141,7 +2214,7 @@ for (const viewport of [
 
   test(
     `moves focus to the neighbour through row Archive, Restore, and Trash at ${viewport.width}x${viewport.height}`,
-    { tag: ['@BUG-144.11'] },
+    { tag: ['@BUG-144.11', '@BUG-144.28'] },
     async ({ api, page }) => {
       const previous = await api.createTask({ title: uniqueTitle('Lifecycle previous row') });
       const longTitle = 'L'.repeat(255);
@@ -1207,15 +2280,18 @@ for (const viewport of [
       await restoreMore.focus();
       await expectUiInvariants(page, { step: 'after focusing More actions before Restore' });
       const restoreItem = page.getByRole('menuitem', { name: 'Restore', exact: true });
-      const allTasksHeading = page.getByRole('heading', { name: 'All Tasks', exact: true });
+      const firstActiveOpen = page
+        .locator('[data-task-section="Active"] [data-task-row] [data-task-open]')
+        .first();
       await press(page, 'Enter', restoreItem, restoreMore, 'after opening the Restore row menu');
       await press(
         page,
         'Enter',
-        allTasksHeading,
+        firstActiveOpen,
         restoreItem,
         'after restoring the only Archived Task and removing its section'
       );
+      await expect(firstActiveOpen).toBeFocused();
       await expect(page.getByRole('heading', { name: 'Archived', exact: true })).toHaveCount(0);
 
       const currentActiveRows = page
@@ -1402,8 +2478,8 @@ for (const viewport of [
   );
 
   test(
-    `moves focus to All Tasks when the last Completed Task is reopened at ${viewport.width}x${viewport.height}`,
-    { tag: ['@BUG-144.10'] },
+    `moves focus to the first visible row when the last Completed Task is reopened at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.10', '@BUG-144.28'] },
     async ({ api, page }) => {
       const task = await api.createTask({
         title: uniqueTitle(`Last Completed Task ${viewport.width}`),
@@ -1413,7 +2489,9 @@ for (const viewport of [
       await page.goto('/tasks');
       const checkbox = page.locator(`[data-task-row="${task.id}"] [data-task-completion-toggle]`);
       const reopen = page.getByRole('checkbox', { name: `Reopen ${task.key}`, exact: true });
-      const heading = page.getByRole('heading', { name: 'All Tasks', exact: true });
+      const firstActiveOpen = page
+        .locator('[data-task-section="Active"] [data-task-row] [data-task-open]')
+        .first();
       await expect(reopen).toBeVisible();
       await expectUiInvariants(page, {
         step: `after loading the only Completed Task at ${viewport.width}x${viewport.height}`,
@@ -1427,12 +2505,12 @@ for (const viewport of [
       await press(
         page,
         'Space',
-        heading,
+        firstActiveOpen,
         checkbox,
         `after reopening the last Completed Task at ${viewport.width}x${viewport.height}`
       );
       await expect(page.getByRole('region', { name: 'Completed', exact: true })).toHaveCount(0);
-      await expect(heading).toBeFocused();
+      await expect(firstActiveOpen).toBeFocused();
     }
   );
 }

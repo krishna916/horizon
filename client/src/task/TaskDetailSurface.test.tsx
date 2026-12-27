@@ -184,6 +184,7 @@ describe('TaskDetailSurface', () => {
     expect(archive).toHaveAttribute('aria-disabled', 'true');
     expect(archive).toHaveProperty('disabled', false);
     expect(archive).toHaveFocus();
+    expect(archive).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50');
 
     rejectArchive(new Error('archive failed'));
     expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't archive this task/i);
@@ -249,6 +250,7 @@ describe('TaskDetailSurface', () => {
     expect(confirm).toHaveAttribute('aria-disabled', 'true');
     expect(confirm).toHaveProperty('disabled', false);
     expect(confirm).toHaveFocus();
+    expect(confirm).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50');
 
     resolveDelete({ data: undefined });
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());

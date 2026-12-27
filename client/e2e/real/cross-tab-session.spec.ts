@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { request as playwrightRequest, type Page } from '@playwright/test';
 import { createApi } from '../support/api';
 import { expect, test } from '../support/fixtures';
-import { holdRequest } from '../support/network';
+import { pressAndExpectFocus } from '../support/keyboard';
+import { holdRequest, settleRequests } from '../support/network';
 import { nextEmail, registerUser } from '../support/users';
 import { expireSession } from '../support/session';
 import { expectUiInvariants } from '../support/ui-invariants';
@@ -89,6 +90,98 @@ async function registerAs(page: Page, email: string, password: string) {
 }
 
 test.describe('cross-tab account switch hides the previous owner', { tag: ['@AC-43.2'] }, () => {
+  test(
+    'BUG-144.24 hides the old Tasks after an expired session fails verification once',
+    {
+      tag: ['@BUG-144.24'],
+    },
+    async ({ page, api, owner, baseURL }) => {
+      void owner;
+      const task = await api.createTask({ title: 'Expired-session private task' });
+      await page.goto('/tasks');
+      await expect(page.getByText('Expired-session private task').first()).toBeVisible();
+      if (!baseURL) throw new Error('The real e2e baseURL is required to expire a session');
+      await expireSession(page.context(), baseURL);
+      const heldCheck = await holdRequest(page, '**/api/v1/users/me', 1);
+      const firstCheckResponse = page.waitForResponse(
+        (candidate) =>
+          new URL(candidate.url()).pathname === '/api/v1/users/me' &&
+          candidate.request().method() === 'GET'
+      );
+      try {
+        await page
+          .getByRole('button', {
+            name: `Open Expired-session private task ${task.key}`,
+            exact: true,
+          })
+          .click();
+        expect((await firstCheckResponse).status()).toBe(401);
+        await heldCheck.seen;
+        await expect(page).toHaveURL(/\/login\/?$/);
+        await expect(page.getByText('Expired-session private task')).toHaveCount(0);
+      } finally {
+        heldCheck.released();
+      }
+    }
+  );
+
+  test(
+    'BUG-144.23 discards a Create held when another tab confirms a different owner',
+    {
+      tag: ['@BUG-144.23'],
+    },
+    async ({ page: tabA, api, baseURL }) => {
+      await api.createTask({ title: 'A private task' });
+      const other = await seedOtherOwner(baseURL, 'create-owner-change');
+      await tabA.goto('/tasks');
+      await expect(tabA.getByText('A private task').first()).toBeVisible();
+      const createButton = tabA.getByRole('button', {
+        name: 'Add a task to Active…',
+        exact: true,
+      });
+      const draft = `Must not create ${randomUUID()}`;
+      const createRequests: string[] = [];
+      tabA.on('request', (request) => {
+        if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/tasks') {
+          createRequests.push(request.url());
+        }
+      });
+
+      const heldCheck = await holdRequest(tabA, '**/api/v1/users/me');
+      try {
+        await createButton.click();
+        await heldCheck.seen;
+        const createForm = tabA.getByRole('region', { name: 'Create task', exact: true });
+        await expect(createForm).toBeVisible();
+        const title = createForm.getByRole('textbox', { name: 'Title', exact: true });
+        await title.fill(draft);
+        await pressAndExpectFocus(tabA, 'Enter', title, { target: title });
+        await expect(
+          createForm.getByRole('button', { name: 'Creating…', exact: true })
+        ).toBeVisible();
+
+        const changedOwnerCheck = tabA.waitForRequest(
+          (request) =>
+            new URL(request.url()).pathname === '/api/v1/users/me' && request.method() === 'GET'
+        );
+        await signInAs(await tabA.context().newPage(), other);
+        await changedOwnerCheck;
+        await expect(tabA.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'true');
+      } finally {
+        heldCheck.released();
+      }
+
+      await settleRequests(tabA);
+      await expect(tabA.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'false');
+      await expect(tabA.getByText('B task').first()).toBeVisible();
+      await expect(tabA.getByText('A private task')).toHaveCount(0);
+      expect(createRequests).toHaveLength(0);
+      const tasksForB = await createApi(tabA.context().request).listTasks();
+      expect(tasksForB.some((task) => task.title === draft)).toBe(false);
+      await expectUiInvariants(tabA, { step: 'after confirming the second owner during Create' });
+    }
+  );
+
   test('login in another tab hides A before /users/me resolves, then shows only B', async ({
     page: tabA,
     api,

@@ -284,6 +284,13 @@ describe('TaskRow', () => {
     expect(confirm).toHaveAttribute('aria-disabled', 'true');
     expect(confirm).toHaveProperty('disabled', false);
     expect(confirm).toHaveFocus();
+    expect(confirm).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50');
+    const rowTrigger = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions for TASK-7"]'
+    );
+    if (!rowTrigger) throw new Error('Expected the row More actions trigger');
+    expect(rowTrigger).toHaveAttribute('aria-disabled', 'true');
+    expect(rowTrigger).toHaveClass('aria-disabled:cursor-not-allowed', 'aria-disabled:opacity-50');
 
     resolveDelete({ data: undefined });
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
@@ -321,12 +328,44 @@ describe('TaskRow', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     const retry = await screen.findByRole('button', { name: 'Retry' });
+    const row = screen.getByRole('listitem');
+    const error = within(row).getByRole('alert');
+    expect(row).toHaveClass('flex-wrap');
+    expect(error).toHaveClass('basis-full');
     retry.focus();
     fireEvent.click(retry);
 
     await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
     expect(taskApi.archive).not.toHaveBeenCalled();
     expect(trigger).toHaveFocus();
+  });
+
+  it('returns focus to row Retry after the second delete attempt fails', async () => {
+    let rejectRetry!: (reason: Error) => void;
+    const retryRequest = new Promise<AxiosResponse<void>>((_, reject) => {
+      rejectRetry = reject;
+    });
+    vi.mocked(taskApi.softDelete).mockRejectedValueOnce(new Error('first delete failed'));
+    renderTaskRow();
+    const trigger = screen.getByRole('button', { name: 'More actions for TASK-7' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+    await within(dialog).findByRole('alert');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    vi.mocked(taskApi.softDelete).mockReturnValueOnce(retryRequest);
+    retry.focus();
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(taskApi.softDelete).toHaveBeenCalledTimes(2));
+    expect(trigger).toHaveFocus();
+
+    await act(async () => rejectRetry(new Error('retry failed')));
+    const currentRetry = screen.getByRole('button', { name: 'Retry' });
+    await waitFor(() => expect(currentRetry).toHaveFocus());
   });
 
   // @covers AC-17.3, AC-17.5
@@ -428,6 +467,52 @@ describe('TaskRow', () => {
     await waitFor(() => expect(onCompletionIntent).toHaveBeenCalledWith(7, true));
     await waitFor(() => expect(taskApi.complete).toHaveBeenCalledWith(7));
     await waitFor(() => expect(screen.queryByText('Saving…')).not.toBeInTheDocument());
+  });
+
+  // @covers BUG-144.25
+  it('focuses Complete Anyway on the row checkbox immediately and respects focus moved during save', async () => {
+    vi.mocked(taskApi.get).mockResolvedValue({
+      data: {
+        ...task(),
+        description: null,
+        deletedAt: null,
+        checklist: [
+          { id: 1, title: 'Unfinished item', dueDate: null, completedAt: null, position: 0 },
+        ],
+      },
+    } as never);
+    let finishComplete!: (response: AxiosResponse<TaskDetail>) => void;
+    const completeSpy = vi.spyOn(taskApi, 'complete').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishComplete = resolve;
+        })
+    );
+    renderTaskRow();
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete TASK-7' });
+    checkbox.focus();
+    fireEvent.click(checkbox);
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete Anyway' }));
+    await waitFor(() => expect(completeSpy).toHaveBeenCalledOnce());
+    expect(checkbox).toHaveFocus();
+
+    const opener = screen.getByRole('button', { name: /^Open Review the release notes/ });
+    opener.focus();
+    await act(async () =>
+      finishComplete({
+        data: {
+          ...task(),
+          completedAt: '2026-10-22T01:00:00Z',
+          description: null,
+          deletedAt: null,
+          checklist: [
+            { id: 1, title: 'Unfinished item', dueDate: null, completedAt: null, position: 0 },
+          ],
+        },
+      } as AxiosResponse<TaskDetail>)
+    );
+    expect(opener).toHaveFocus();
   });
 
   it('serializes a row completion followed by an immediate reopen and keeps checkbox focus', async () => {

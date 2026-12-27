@@ -27,6 +27,8 @@ import {
 } from './TaskCompletionProvider';
 import { TaskListFocusContext } from './TaskListFocusContext';
 import { useTaskNoticeFocus } from './TaskNoticeFocusContext';
+import type { TaskDeletedFocusOptions } from './TaskNoticeFocusContext';
+import { findFirstFullyVisibleTaskOpener, isTaskElementPartlyVisible } from './taskListFocusTarget';
 
 interface TaskWorkspaceProps {
   readonly selection?: TaskSelection;
@@ -49,6 +51,7 @@ interface TaskWorkspaceProps {
 
 interface PendingRemovalFocus {
   readonly resolveTarget: () => HTMLElement | null;
+  readonly shouldScroll: () => boolean;
   dialogClosed: boolean;
   succeeded: boolean;
 }
@@ -88,8 +91,11 @@ function captureTaskNeighbour(taskId: number): {
     : [];
   const rowIndex = row ? sectionRows.indexOf(row) : -1;
   const neighbourIds = [
-    sectionRows[rowIndex + 1]?.dataset.taskRow,
-    sectionRows[rowIndex - 1]?.dataset.taskRow,
+    ...sectionRows.slice(rowIndex + 1).map((neighbor) => neighbor.dataset.taskRow),
+    ...sectionRows
+      .slice(0, rowIndex)
+      .reverse()
+      .map((neighbor) => neighbor.dataset.taskRow),
   ].filter((id): id is string => id !== undefined);
 
   return {
@@ -109,8 +115,55 @@ function captureTaskNeighbour(taskId: number): {
         if (sectionToggle) return sectionToggle;
       }
 
-      return document.querySelector<HTMLElement>('[data-task-list-heading]');
+      return (
+        findFirstFullyVisibleTaskOpener(
+          document.querySelector<HTMLElement>('[data-testid="task-list-pane"]')
+        ) ?? document.querySelector<HTMLElement>('[data-task-list-heading]')
+      );
     },
+  };
+}
+
+function captureTaskListScrollPreference(
+  taskId: number,
+  activatedControl?: HTMLElement | null
+): () => boolean {
+  const listPane = document.querySelector<HTMLElement>('[data-testid="task-list-pane"]');
+  const row = document.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
+  if (!listPane || !row) return () => true;
+
+  const activeListControl =
+    (activatedControl && listPane.contains(activatedControl) ? activatedControl : null) ??
+    (document.activeElement instanceof HTMLElement && listPane.contains(document.activeElement)
+      ? document.activeElement
+      : null) ??
+    row;
+
+  const startScrollTop = listPane.scrollTop;
+  const startRect = row.getBoundingClientRect();
+  const controlRect = activeListControl.getBoundingClientRect();
+  const controlTopWithinRow = controlRect.top - startRect.top;
+  const controlBottomWithinRow = controlRect.bottom - startRect.top;
+  const wasVisibleAtStart = isTaskElementPartlyVisible(listPane, activeListControl);
+  if (!wasVisibleAtStart) return () => true;
+
+  return () => {
+    const paneRect = listPane.getBoundingClientRect();
+    const paneTop = paneRect.top + listPane.clientTop;
+    const paneBottom = paneTop + listPane.clientHeight;
+    const currentRowRect = row.isConnected
+      ? row.getBoundingClientRect()
+      : {
+          top: startRect.top - (listPane.scrollTop - startScrollTop),
+          bottom: startRect.bottom - (listPane.scrollTop - startScrollTop),
+        };
+    const currentControlRect = activeListControl.isConnected
+      ? activeListControl.getBoundingClientRect()
+      : {
+          top: currentRowRect.top + controlTopWithinRow,
+          bottom: currentRowRect.top + controlBottomWithinRow,
+        };
+    return currentControlRect.bottom > paneTop && currentControlRect.top < paneBottom;
   };
 }
 
@@ -267,7 +320,7 @@ export function TaskWorkspace({
   const createdTaskFocusStateRef = useRef<CreatedTaskFocusState | null>(null);
   const createdTaskFocusIdRef = useRef<number | null>(null);
   const panelFocusRef = useRef<PanelFocusState | null>(null);
-  const lastOpenPanelKindRef = useRef<'none' | 'create' | 'valid'>('none');
+  const lastOpenPanelKindRef = useRef<'none' | 'create' | 'valid' | 'invalid'>('none');
   const taskNoticeFocus = useTaskNoticeFocus();
   const queryClient = useQueryClient();
   const userId = currentUser.isPending || currentUser.isError ? undefined : currentUser.data?.id;
@@ -579,13 +632,20 @@ export function TaskWorkspace({
   const previousTaskIdRef = useRef<number | null>(null);
   const lastSelectedTaskIdRef = useRef<number | null>(null);
   const deletedTaskClosingRef = useRef<number | null>(null);
+  const suppressDeletedPanelFocusRef = useRef<number | null>(null);
   const removalFocusTargetsRef = useRef(new Map<number, PendingRemovalFocus>());
-  const removalFocusAfterCloseRef = useRef(new Map<number, () => HTMLElement | null>());
+  const removalFocusAfterCloseRef = useRef(new Map<number, PendingRemovalFocus>());
 
   const focusTask = useCallback(
-    (taskId: number | null) => {
+    (taskId: number | null, shouldScroll = true) => {
       if (taskId === null) {
-        requestTaskFocus(() => document.querySelector<HTMLElement>('[data-task-list-heading]'));
+        const visibleTask = findFirstFullyVisibleTaskOpener(
+          document.querySelector<HTMLElement>('[data-testid="task-list-pane"]')
+        );
+        requestTaskFocus(
+          () => visibleTask ?? document.querySelector<HTMLElement>('[data-task-list-heading]'),
+          { scroll: visibleTask ? false : shouldScroll }
+        );
         return;
       }
 
@@ -615,12 +675,19 @@ export function TaskWorkspace({
         !taskQuery.isPending &&
         !taskQuery.isError;
       if (!rowsCanRender || section === null || !viewState.expanded[section]) {
-        requestTaskFocus(() => document.querySelector<HTMLElement>('[data-task-list-heading]'));
+        const visibleTask = findFirstFullyVisibleTaskOpener(
+          document.querySelector<HTMLElement>('[data-testid="task-list-pane"]')
+        );
+        requestTaskFocus(
+          () => visibleTask ?? document.querySelector<HTMLElement>('[data-task-list-heading]'),
+          { scroll: visibleTask ? false : shouldScroll }
+        );
         return;
       }
 
-      requestTaskFocus(() =>
-        document.querySelector<HTMLElement>(`[data-task-row="${taskId}"] [data-task-open]`)
+      requestTaskFocus(
+        () => document.querySelector<HTMLElement>(`[data-task-row="${taskId}"] [data-task-open]`),
+        { scroll: shouldScroll }
       );
     },
     [
@@ -656,32 +723,40 @@ export function TaskWorkspace({
   );
 
   const captureDeparture = useCallback(
-    (taskId: number) => {
+    (taskId: number, activatedControl?: HTMLElement | null) => {
       const { sectionTitle, resolveNeighbour } = captureTaskNeighbour(taskId);
+      const shouldScroll = captureTaskListScrollPreference(taskId, activatedControl);
 
       return () => {
-        requestTaskFocus(() => {
-          const currentRow = document.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
-          const currentSection = currentRow?.closest<HTMLElement>('[data-task-section]');
-          if (currentRow && currentSection?.dataset.taskSection === sectionTitle) {
-            return currentRow.querySelector<HTMLElement>('[data-task-completion-toggle]');
-          }
+        requestTaskFocus(
+          () => {
+            const currentRow = document.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
+            const currentSection = currentRow?.closest<HTMLElement>('[data-task-section]');
+            if (currentRow && currentSection?.dataset.taskSection === sectionTitle) {
+              return currentRow.querySelector<HTMLElement>('[data-task-completion-toggle]');
+            }
 
-          return resolveNeighbour();
-        });
+            return resolveNeighbour();
+          },
+          { scroll: shouldScroll() }
+        );
       };
     },
     [requestTaskFocus]
   );
 
-  const captureRemovalDeparture = useCallback((taskId: number) => {
-    const { resolveNeighbour } = captureTaskNeighbour(taskId);
-    removalFocusTargetsRef.current.set(taskId, {
-      resolveTarget: resolveNeighbour,
-      dialogClosed: false,
-      succeeded: false,
-    });
-  }, []);
+  const captureRemovalDeparture = useCallback(
+    (taskId: number, activatedControl?: HTMLElement | null) => {
+      const { resolveNeighbour } = captureTaskNeighbour(taskId);
+      removalFocusTargetsRef.current.set(taskId, {
+        resolveTarget: resolveNeighbour,
+        shouldScroll: captureTaskListScrollPreference(taskId, activatedControl),
+        dialogClosed: false,
+        succeeded: false,
+      });
+    },
+    []
+  );
 
   const deliverRemovalDeparture = useCallback(
     (taskId: number, pending: PendingRemovalFocus) => {
@@ -689,11 +764,11 @@ export function TaskWorkspace({
       removalFocusTargetsRef.current.delete(taskId);
 
       if (deletedTaskClosingRef.current === taskId) {
-        removalFocusAfterCloseRef.current.set(taskId, pending.resolveTarget);
+        removalFocusAfterCloseRef.current.set(taskId, pending);
         return;
       }
 
-      requestTaskFocus(pending.resolveTarget);
+      requestTaskFocus(pending.resolveTarget, { scroll: pending.shouldScroll() });
     },
     [requestTaskFocus]
   );
@@ -725,10 +800,10 @@ export function TaskWorkspace({
 
   const finishRemovalDepartureAfterClose = useCallback(
     (taskId: number) => {
-      const resolveTarget = removalFocusAfterCloseRef.current.get(taskId);
-      if (!resolveTarget) return;
+      const pending = removalFocusAfterCloseRef.current.get(taskId);
+      if (!pending) return;
       removalFocusAfterCloseRef.current.delete(taskId);
-      requestTaskFocus(resolveTarget);
+      requestTaskFocus(pending.resolveTarget, { scroll: pending.shouldScroll() });
     },
     [requestTaskFocus]
   );
@@ -738,12 +813,39 @@ export function TaskWorkspace({
   }, [requestTaskFocus]);
 
   const restoreTaskFocus = useCallback(() => {
+    const taskId = lastSelectedTaskIdRef.current;
+    if (taskId !== null && suppressDeletedPanelFocusRef.current === taskId) {
+      suppressDeletedPanelFocusRef.current = null;
+      deletedTaskClosingRef.current = null;
+      return false;
+    }
+    const panelKind = lastOpenPanelKindRef.current;
+    const panelFocus = panelFocusRef.current;
+    const activeElement = document.activeElement;
+    const currentRow =
+      taskId === null ? null : document.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
+    const currentPanel = document.querySelector<HTMLElement>(
+      `[aria-label="${panelKind === 'create' ? 'Create task' : 'Task details'}"]`
+    );
+    const isTrackedPanel = panelKind !== 'none';
+    const focusStillOwned =
+      !isTrackedPanel ||
+      activeElement === document.body ||
+      (activeElement instanceof Node && currentRow?.contains(activeElement)) ||
+      (activeElement instanceof Node && currentPanel?.contains(activeElement)) ||
+      (panelFocus !== null && taskId !== null && panelFocus.taskId === taskId);
+    if (!focusStillOwned) return false;
+
     if (lastOpenPanelKindRef.current === 'create') {
       lastOpenPanelKindRef.current = 'none';
       focusCreateOpener();
       return true;
     }
-    const taskId = lastSelectedTaskIdRef.current;
+    if (lastOpenPanelKindRef.current === 'invalid') {
+      lastOpenPanelKindRef.current = 'none';
+      focusTask(null, false);
+      return true;
+    }
     if (taskId === null) return false;
     if (deletedTaskClosingRef.current === taskId) {
       markRemovalDialogClosed(taskId);
@@ -751,24 +853,32 @@ export function TaskWorkspace({
       finishRemovalDepartureAfterClose(taskId);
       return true;
     }
-    focusTask(taskId);
+    focusTask(taskId, panelLayoutIsOverlay === true);
     return true;
   }, [
     focusCreateOpener,
     finishRemovalDepartureAfterClose,
     focusTask,
     markRemovalDialogClosed,
+    panelLayoutIsOverlay,
     requestRemovalDeparture,
   ]);
 
   useLayoutEffect(() => {
     if (selection.kind === 'valid') {
       lastOpenPanelKindRef.current = 'valid';
-      if (previousTaskIdRef.current !== selection.id) deletedTaskClosingRef.current = null;
+      if (previousTaskIdRef.current !== selection.id) {
+        deletedTaskClosingRef.current = null;
+        suppressDeletedPanelFocusRef.current = null;
+      }
       previousTaskIdRef.current = selection.id;
       lastSelectedTaskIdRef.current = selection.id;
     } else if (selection.kind === 'create') {
       lastOpenPanelKindRef.current = 'create';
+      previousTaskIdRef.current = null;
+      lastSelectedTaskIdRef.current = null;
+    } else if (selection.kind === 'invalid') {
+      lastOpenPanelKindRef.current = 'invalid';
       previousTaskIdRef.current = null;
       lastSelectedTaskIdRef.current = null;
     } else {
@@ -866,16 +976,35 @@ export function TaskWorkspace({
     [reopenRevisionSnapshot, sections, setRetention, userId]
   );
   const handleRowDeleted = useCallback(
-    (taskId: number) => {
+    (taskId: number, preserveFocus = false) => {
       if (selection.kind === 'valid' && selection.id === taskId) {
         const close = onDeleted ?? onClosePanel;
-        if (!close) return;
-        deletedTaskClosingRef.current = taskId;
+        if (!close) return false;
+        if (preserveFocus) {
+          suppressDeletedPanelFocusRef.current = taskId;
+          deletedTaskClosingRef.current = null;
+        } else {
+          suppressDeletedPanelFocusRef.current = null;
+          deletedTaskClosingRef.current = taskId;
+        }
         close();
+        return true;
       }
+      return false;
     },
     [onClosePanel, onDeleted, selection]
   );
+  const handleRegisteredTaskDeleted = useCallback(
+    (options: TaskDeletedFocusOptions, taskId: number) =>
+      handleRowDeleted(taskId, options.preserveFocus),
+    [handleRowDeleted]
+  );
+  useLayoutEffect(() => {
+    if (selection.kind !== 'valid') return;
+    return taskNoticeFocus?.registerTaskDeletedHandler(selection.id, (options) =>
+      handleRegisteredTaskDeleted(options, selection.id)
+    );
+  }, [handleRegisteredTaskDeleted, selection, taskNoticeFocus]);
   const listFocusContext = useMemo(
     () => ({
       captureDeparture,
@@ -1073,6 +1202,7 @@ export function TaskWorkspace({
         }
         detail={taskPanel ? <div className="h-full min-h-[360px] py-9">{taskPanel}</div> : null}
         isOpen={selection.kind !== 'none'}
+        anchorTaskId={selection.kind === 'valid' ? selection.id : null}
         listRatio={listRatio}
         onListRatioChange={onListRatioChange}
         getListScrollTop={getListScrollTop}

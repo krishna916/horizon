@@ -219,9 +219,8 @@ export function useTaskCompletionGate(
     ) {
       return;
     }
-    restoreFocusOnCloseRef.current = false;
+    restoreFocusOnCloseRef.current = true;
     proceedCompletion(current, true);
-    openerRef.current = null;
   }, [confirmation, proceedCompletion]);
 
   const visibleConfirmation =
@@ -290,7 +289,10 @@ export function TaskCompletionGateDialog({
             </button>
             <button
               type="button"
-              onClick={onConfirm}
+              onClick={() => {
+                onConfirm();
+                onRestoreFocus();
+              }}
               className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               Complete Anyway

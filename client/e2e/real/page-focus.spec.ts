@@ -49,6 +49,22 @@ async function expectTaskRowWithOutlineRoom(row: Locator) {
     .toBe(true);
 }
 
+async function measureTaskRowScreenTop(row: Locator): Promise<number> {
+  return row.evaluate(async (element) => {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+    return element.getBoundingClientRect().top;
+  });
+}
+
+function expectTaskRowScreenTop(actual: number, expected: number, step: string): void {
+  expect(
+    Math.abs(actual - expected),
+    `${step}: Task row stays within 2px on screen`
+  ).toBeLessThanOrEqual(2);
+}
+
 const TASK_RETURN_VIEWPORTS = [
   { width: 390, height: 800 },
   { width: 1280, height: 900 },
@@ -557,6 +573,7 @@ test(
     await expectUiInvariants(page, { step: 'after opening the Task panel in a scrolled list' });
     await expectTaskRowWithOutlineRoom(row);
     const originalScrollTop = await listPane.evaluate((element) => element.scrollTop);
+    const originalScreenTop = await measureTaskRowScreenTop(row);
     expect(originalScrollTop).toBeGreaterThan(0);
 
     await openFullPage.focus();
@@ -573,11 +590,79 @@ test(
     });
 
     await expect(row).toBeFocused();
+    expectTaskRowScreenTop(
+      await measureTaskRowScreenTop(row),
+      originalScreenTop,
+      'returning to the bottom Task row'
+    );
     await expect
       .poll(() => listPane.evaluate((element) => element.scrollTop))
       .toBe(originalScrollTop);
     await expectTaskRowWithOutlineRoom(row);
     await expectUiInvariants(page, { step: 'after restoring the scrolled Task row' });
+  }
+);
+
+test(
+  'returns to a mid-list Task row at the same screen position with browser Back',
+  { tag: ['@BUG-144.16'] },
+  async ({ api, page }) => {
+    const tasks = [];
+    for (let index = 0; index < 20; index += 1) {
+      tasks.push(await api.createTask({ title: `Mid-list page focus ${index}` }));
+    }
+    const task = tasks[10];
+    if (!task) throw new Error('The mid-list focus test needs a Task.');
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const listPane = page.getByTestId('task-list-pane');
+    const row = page.getByRole('button', {
+      name: `Open ${task.title} ${task.key}`,
+      exact: true,
+    });
+    await expect(row).toBeVisible();
+    await listPane.evaluate((paneElement, taskId) => {
+      const pane = paneElement as HTMLElement;
+      const target = pane.querySelector<HTMLElement>(`[data-task-row="${taskId}"]`);
+      if (!target) throw new Error('The mid-list Task row is missing.');
+      const paneTop = pane.getBoundingClientRect().top + pane.clientTop;
+      pane.scrollTop += target.getBoundingClientRect().top - paneTop - pane.clientHeight / 2;
+    }, task.id);
+    await row.focus();
+    await expectTaskRowWithOutlineRoom(row);
+    await expectUiInvariants(page, { step: 'after focusing a mid-list Task row' });
+
+    await pressAndExpectFocus(page, 'Enter', row, {
+      target: row,
+      step: 'after opening the mid-list Task panel',
+    });
+    const openFullPage = page.getByRole('button', { name: 'Open full page', exact: true });
+    await expect(openFullPage).toBeVisible();
+    await expectUiInvariants(page, { step: 'after opening the mid-list Task panel' });
+    await expectTaskRowWithOutlineRoom(row);
+    const originalScrollTop = await listPane.evaluate((element) => element.scrollTop);
+    const originalScreenTop = await measureTaskRowScreenTop(row);
+
+    await openFullPage.focus();
+    await pressAndExpectFocus(page, 'Enter', taskTitleReadButton(page, task.title), {
+      target: openFullPage,
+      step: 'after opening the mid-list Task as a full page',
+    });
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}`));
+    await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
+    await expect(row).toBeFocused();
+    expectTaskRowScreenTop(
+      await measureTaskRowScreenTop(row),
+      originalScreenTop,
+      'returning to the mid-list Task row with browser Back'
+    );
+    await expect
+      .poll(() => listPane.evaluate((element) => element.scrollTop))
+      .toBe(originalScrollTop);
+    await expectTaskRowWithOutlineRoom(row);
+    await expectUiInvariants(page, { step: 'after browser Back to the mid-list Task panel' });
   }
 );
 

@@ -1,5 +1,5 @@
 import { isAxiosError } from 'axios';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { RichTextEditor } from '@/components/rich-text/RichTextEditor';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
+import { useOptionalAuthSession } from '@/user/session/AuthSessionProvider';
+import { useSessionConfirmation } from '@/user/session/useSessionConfirmation';
 import { TaskCreateChecklist } from './TaskCreateChecklist';
 import { TaskTagSelector } from './TaskTagSelector';
 import type { CreateChecklistDraft } from './TaskCreateChecklist';
@@ -87,6 +89,8 @@ export function TaskCreateForm({
   onCancel,
 }: TaskCreateFormProps): React.JSX.Element {
   const { createTask } = useCreateTask(userId);
+  const authSession = useOptionalAuthSession();
+  const { confirmed, isConfirmedFor } = useSessionConfirmation();
   const form = useForm<TaskCreateInput, unknown, TaskCreateValues>({
     resolver: zodResolver(taskCreateSchema),
     defaultValues: { title: '', description: null, priority: '', dueDate: '' },
@@ -107,6 +111,7 @@ export function TaskCreateForm({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const submittedControlRef = useRef<HTMLElement | null>(null);
   const failureTargetRef = useRef<(() => HTMLElement | null) | null>(null);
+  const awaitingConfirmationRef = useRef<TaskCreateRecovery | null>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -172,7 +177,7 @@ export function TaskCreateForm({
   const priorityField = form.register('priority');
   const dueDateField = form.register('dueDate');
 
-  const resolveFieldTarget = (field: string): HTMLElement | null => {
+  const resolveFieldTarget = useCallback((field: string): HTMLElement | null => {
     const formElement = formRef.current;
     if (!formElement) return null;
     if (field === 'title') return titleInputRef.current;
@@ -189,76 +194,132 @@ export function TaskCreateForm({
       return formElement.querySelector<HTMLElement>('[role="combobox"]');
     }
     return null;
-  };
+  }, []);
 
-  const reportFailure = (error: unknown, snapshot: TaskCreateRecovery) => {
-    const errors = fieldErrors(error);
-    const recognizedFields = new Set(['title', 'description', 'priority', 'dueDate', 'tags']);
-    for (const [field, message] of Object.entries(errors)) {
-      if (recognizedFields.has(field)) {
-        if (field === 'tags') {
-          setFormError(message);
-        } else {
-          form.setError(field as keyof TaskCreateInput, { type: 'server', message });
+  const reportFailure = useCallback(
+    (error: unknown, snapshot: TaskCreateRecovery) => {
+      const errors = fieldErrors(error);
+      const recognizedFields = new Set(['title', 'description', 'priority', 'dueDate', 'tags']);
+      for (const [field, message] of Object.entries(errors)) {
+        if (recognizedFields.has(field)) {
+          if (field === 'tags') {
+            setFormError(message);
+          } else {
+            form.setError(field as keyof TaskCreateInput, { type: 'server', message });
+          }
         }
       }
-    }
-    if (Object.keys(errors).some((field) => recognizedFields.has(field))) {
-      const firstError = ['title', 'description', 'priority', 'dueDate', 'tags'].find(
-        (field) => typeof errors[field] === 'string'
-      );
-      failureTargetRef.current = firstError ? () => resolveFieldTarget(firstError) : null;
-      setRecovery(null);
-      if (!errors.tags) setFormError(null);
-      return;
-    }
-    if (isAmbiguousFailure(error)) {
-      failureTargetRef.current = () =>
-        formRef.current?.querySelector<HTMLElement>('[data-task-create-retry]') ?? null;
-      setRecovery(snapshot);
-      setFormError('We could not confirm whether this task was created. Retry the same request.');
-      return;
-    }
-    failureTargetRef.current = () =>
-      submittedControlRef.current?.isConnected ? submittedControlRef.current : null;
-    setRecovery(null);
-    setFormError(errorMessage(error));
-  };
-
-  const send = async (snapshot: TaskCreateRecovery) => {
-    if (submitting.current || completed.current || cancelled.current) {
-      return;
-    }
-    if (currentUserId.current !== snapshot.ownerId) {
-      setFormError('Your session changed. Close this form and try again.');
-      return;
-    }
-    failureTargetRef.current = null;
-    focusHandoff.request(() => failureTargetRef.current?.() ?? null);
-    submitting.current = true;
-    setIsSubmitting(true);
-    onSubmittingChange(true);
-    setFormError(null);
-    try {
-      const task = await createTask(snapshot.payload, snapshot.requestKey);
-      if (mounted.current && !cancelled.current && currentUserId.current === snapshot.ownerId) {
-        focusHandoff.cancel();
-        completed.current = true;
+      if (Object.keys(errors).some((field) => recognizedFields.has(field))) {
+        const firstError = ['title', 'description', 'priority', 'dueDate', 'tags'].find(
+          (field) => typeof errors[field] === 'string'
+        );
+        failureTargetRef.current = firstError ? () => resolveFieldTarget(firstError) : null;
         setRecovery(null);
-        onCreated(task);
+        if (!errors.tags) setFormError(null);
+        return;
       }
-    } catch (error) {
-      if (mounted.current && currentUserId.current === snapshot.ownerId) {
-        reportFailure(error, snapshot);
+      if (isAmbiguousFailure(error)) {
+        failureTargetRef.current = () =>
+          formRef.current?.querySelector<HTMLElement>('[data-task-create-retry]') ?? null;
+        setRecovery(snapshot);
+        setFormError('We could not confirm whether this task was created. Retry the same request.');
+        return;
       }
-    } finally {
-      submitting.current = false;
-      if (mounted.current && currentUserId.current === snapshot.ownerId) {
-        onSubmittingChange(false);
-        setIsSubmitting(false);
+      failureTargetRef.current = () =>
+        submittedControlRef.current?.isConnected ? submittedControlRef.current : null;
+      setRecovery(null);
+      setFormError(errorMessage(error));
+    },
+    [form, resolveFieldTarget]
+  );
+
+  const executeSend = useCallback(
+    async (snapshot: TaskCreateRecovery) => {
+      failureTargetRef.current = null;
+      focusHandoff.request(() => failureTargetRef.current?.() ?? null);
+      setFormError(null);
+      try {
+        const task = await createTask(snapshot.payload, snapshot.requestKey);
+        if (mounted.current && !cancelled.current && currentUserId.current === snapshot.ownerId) {
+          focusHandoff.cancel();
+          completed.current = true;
+          setRecovery(null);
+          onCreated(task);
+        }
+      } catch (error) {
+        if (mounted.current && currentUserId.current === snapshot.ownerId) {
+          reportFailure(error, snapshot);
+        }
+      } finally {
+        submitting.current = false;
+        if (mounted.current && currentUserId.current === snapshot.ownerId) {
+          onSubmittingChange(false);
+          setIsSubmitting(false);
+        }
       }
+    },
+    [createTask, focusHandoff, onCreated, onSubmittingChange, reportFailure]
+  );
+
+  const clearHeldSubmission = useCallback(() => {
+    awaitingConfirmationRef.current = null;
+    submitting.current = false;
+    setIsSubmitting(false);
+    onSubmittingChange(false);
+    onDirtyChangeRef.current(false);
+    form.reset();
+    setRecovery(null);
+    setChecklistDrafts([]);
+    setTagDraft([]);
+    setFormError(null);
+  }, [form, onSubmittingChange]);
+
+  const send = useCallback(
+    (snapshot: TaskCreateRecovery): Promise<void> | undefined => {
+      if (submitting.current || completed.current || cancelled.current) {
+        return;
+      }
+      if (currentUserId.current !== snapshot.ownerId) {
+        setFormError('Your session changed. Close this form and try again.');
+        return;
+      }
+      submitting.current = true;
+      setIsSubmitting(true);
+      onSubmittingChange(true);
+      setFormError(null);
+      if (!isConfirmedFor(snapshot.ownerId)) {
+        awaitingConfirmationRef.current = snapshot;
+        return;
+      }
+      return executeSend(snapshot);
+    },
+    [executeSend, isConfirmedFor, onSubmittingChange]
+  );
+
+  useEffect(() => {
+    const snapshot = awaitingConfirmationRef.current;
+    if (!snapshot || !confirmed) return;
+    if (cancelled.current || completed.current) {
+      clearHeldSubmission();
+      return;
     }
-  };
+    if (currentUserId.current !== snapshot.ownerId || !isConfirmedFor(snapshot.ownerId)) {
+      clearHeldSubmission();
+      return;
+    }
+    awaitingConfirmationRef.current = null;
+    void executeSend(snapshot);
+  }, [clearHeldSubmission, confirmed, executeSend, isConfirmedFor]);
+
+  useEffect(() => {
+    if (
+      awaitingConfirmationRef.current &&
+      authSession &&
+      (authSession.phase === 'retryable-error' || authSession.phase === 'unauthenticated')
+    ) {
+      clearHeldSubmission();
+    }
+  }, [authSession, clearHeldSubmission]);
 
   const onSubmit = async (values: TaskCreateValues) => {
     if (
@@ -418,7 +479,8 @@ export function TaskCreateForm({
             type="date"
             aria-invalid={Boolean(fieldError('dueDate'))}
             aria-describedby={fieldError('dueDate') ? 'task-create-due-date-error' : undefined}
-            disabled={fieldsDisabled}
+            disabled={recovery !== null}
+            readOnly={isSubmitting}
             {...dueDateField}
             onChange={(event) => {
               void dueDateField.onChange(event);

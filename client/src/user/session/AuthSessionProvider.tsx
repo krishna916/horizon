@@ -23,6 +23,7 @@ export type AuthSessionPhase = 'verified' | 'verifying' | 'retryable-error' | 'u
 
 interface AuthSessionValue {
   phase: AuthSessionPhase;
+  sessionCheckPending: boolean;
   verifiedUserId: number | null;
   ownerRevision: number;
   epoch: number;
@@ -30,6 +31,7 @@ interface AuthSessionValue {
   verifySession: () => Promise<void>;
   acceptLocalAuthentication: (user: CurrentUserResponse) => void;
   acceptLocalLogout: () => void;
+  isCurrentSessionConfirmed: () => boolean;
   registerBeforeVerification?: (capture: () => void) => () => void;
 }
 
@@ -40,6 +42,7 @@ interface BeforeVerificationCapture {
 
 interface AuthSessionState {
   phase: AuthSessionPhase;
+  sessionCheckPending: boolean;
   userId: number | null;
   ownerRevision: number;
   epoch: number;
@@ -63,6 +66,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   const queryClient = useQueryClient();
   const [state, setState] = useState<AuthSessionState>({
     phase: 'verifying',
+    sessionCheckPending: false,
     userId: null,
     ownerRevision: 0,
     epoch: 0,
@@ -85,6 +89,11 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     setCurrentOwnerRevision(next.ownerRevision);
     setState(next);
   }, []);
+
+  const isCurrentSessionConfirmed = useCallback(
+    () => stateRef.current.phase === 'verified' && !stateRef.current.sessionCheckPending,
+    []
+  );
 
   const signalExplicitLogout = useCallback(() => {
     explicitLogoutRevisionRef.current += 1;
@@ -115,7 +124,13 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       }
 
       lastVerifiedUserIdRef.current = user.id;
-      updateState({ phase: 'verified', userId: user.id, ownerRevision, epoch });
+      updateState({
+        phase: 'verified',
+        sessionCheckPending: false,
+        userId: user.id,
+        ownerRevision,
+        epoch,
+      });
     },
     [queryClient, updateState]
   );
@@ -129,6 +144,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
         queryClient.removeQueries({ predicate: (query) => isPrivateQuery(query.queryKey) });
         updateState({
           phase: 'unauthenticated',
+          sessionCheckPending: false,
           userId: null,
           ownerRevision: stateRef.current.ownerRevision + (hadVerifiedOwner ? 1 : 0),
           epoch,
@@ -136,6 +152,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       } else {
         updateState({
           phase: 'retryable-error',
+          sessionCheckPending: false,
           userId: null,
           ownerRevision: stateRef.current.ownerRevision,
           epoch,
@@ -152,7 +169,13 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       const previous = stateRef.current;
       if (previous.phase === 'verified') beforeVerificationCaptureRef.current?.capture();
       const epoch = previous.epoch + 1;
-      updateState({ ...previous, phase: 'verifying', userId: null, epoch });
+      updateState({
+        ...previous,
+        phase: 'verifying',
+        sessionCheckPending: true,
+        userId: null,
+        epoch,
+      });
 
       const cancelQueries = Promise.all([
         ...(cancelCurrentUserQuery
@@ -186,6 +209,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
 
     const generation = ++generationRef.current;
     silentCheckRef.current = generation;
+    updateState({ ...stateRef.current, sessionCheckPending: true });
     try {
       await queryClient.cancelQueries({ queryKey: ['me'], exact: true });
       if (generation !== generationRef.current) return;
@@ -208,9 +232,14 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       if (generation !== generationRef.current) return;
       handleVerificationFailure(error, stateRef.current.epoch + 1);
     } finally {
-      if (silentCheckRef.current === generation) silentCheckRef.current = null;
+      if (silentCheckRef.current === generation) {
+        silentCheckRef.current = null;
+        if (generationRef.current === generation && stateRef.current.sessionCheckPending) {
+          updateState({ ...stateRef.current, sessionCheckPending: false });
+        }
+      }
     }
-  }, [acceptVerifiedUser, handleVerificationFailure, queryClient]);
+  }, [acceptVerifiedUser, handleVerificationFailure, queryClient, updateState]);
 
   const acceptLocalAuthentication = useCallback(
     (user: CurrentUserResponse) => {
@@ -230,6 +259,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       lastMarkerRef.current = readSessionMarker();
       updateState({
         phase: 'verified',
+        sessionCheckPending: false,
         userId: user.id,
         ownerRevision: previous.ownerRevision + (changedOwner ? 1 : 0),
         epoch: previous.epoch + 1,
@@ -250,6 +280,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     lastMarkerRef.current = readSessionMarker();
     updateState({
       phase: 'unauthenticated',
+      sessionCheckPending: false,
       userId: null,
       ownerRevision: previous.ownerRevision + (previous.userId === null ? 0 : 1),
       epoch: previous.epoch + 1,
@@ -269,6 +300,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       queryClient.removeQueries({ predicate: (query) => isPrivateQuery(query.queryKey) });
       updateState({
         phase: 'unauthenticated',
+        sessionCheckPending: false,
         userId: null,
         ownerRevision: previous.ownerRevision + (previous.userId === null ? 0 : 1),
         epoch: previous.epoch + 1,
@@ -337,6 +369,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   const value = useMemo<AuthSessionValue>(
     () => ({
       phase: state.phase,
+      sessionCheckPending: state.sessionCheckPending,
       verifiedUserId: state.phase === 'verified' ? state.userId : null,
       ownerRevision: state.ownerRevision,
       epoch: state.epoch,
@@ -344,6 +377,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       verifySession,
       acceptLocalAuthentication,
       acceptLocalLogout,
+      isCurrentSessionConfirmed,
       registerBeforeVerification,
     }),
     [
@@ -352,6 +386,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       verifySession,
       acceptLocalAuthentication,
       acceptLocalLogout,
+      isCurrentSessionConfirmed,
       registerBeforeVerification,
     ]
   );

@@ -887,7 +887,7 @@ test(
   }
 );
 
-test('keeps the list row and scroll position through open and close session checks', async ({
+test('keeps the row offset through open and close session checks and restores scrollTop', async ({
   page,
 }) => {
   const session = new MockSession();
@@ -911,9 +911,16 @@ test('keeps the list row and scroll position through open and close session chec
     element.scrollTop = element.scrollHeight;
   });
   const row = rows.nth(35);
+  const measureRowOffset = async () =>
+    row.evaluate((element) => {
+      const pane = element.closest<HTMLElement>('[data-testid="task-list-pane"]');
+      if (!pane) throw new Error('Task row is not inside the list pane.');
+      return element.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+    });
   await row.focus();
   await expectUiInvariants(page, { step: 'after focusing a lower mocked Task row' });
-  const scrollTop = await listPane.evaluate((element) => element.scrollTop);
+  const startingScrollTop = await listPane.evaluate((element) => element.scrollTop);
+  const rowOffset = await measureRowOffset();
 
   const opening = session.pauseNextMe();
   session.queueMeResponse(page, 'deferred');
@@ -924,12 +931,13 @@ test('keeps the list row and scroll position through open and close session chec
   await opening.started;
   await expect(row).toBeVisible();
   await expect(row).toBeFocused();
-  expect(await listPane.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  expect(Math.abs((await measureRowOffset()) - rowOffset)).toBeLessThanOrEqual(2);
   await expectUiInvariants(page, { step: 'while the Task open session check is held' });
   session.releaseDeferredMe();
   await opening.releasePromise;
   await expect(page.getByRole('heading', { name: 'Checklist', exact: true })).toBeVisible();
   await page.waitForLoadState('networkidle');
+  expect(Math.abs((await measureRowOffset()) - rowOffset)).toBeLessThanOrEqual(2);
   await expectUiInvariants(page, { step: 'after the Task open session check resolves' });
 
   const closing = session.pauseNextMe();
@@ -944,14 +952,17 @@ test('keeps the list row and scroll position through open and close session chec
   await closing.started;
   await expect(row).toBeVisible();
   await expect(row).toBeFocused();
-  expect(await listPane.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  expect(Math.abs((await measureRowOffset()) - rowOffset)).toBeLessThanOrEqual(2);
   await expectUiInvariants(page, { step: 'while the Task close session check is held' });
   session.releaseDeferredMe();
   await closing.releasePromise;
   await expect(page).toHaveURL(/\/tasks$/);
   await expect(row).toBeVisible();
   await expect(row).toBeFocused();
-  expect(await listPane.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  expect(Math.abs((await measureRowOffset()) - rowOffset)).toBeLessThanOrEqual(2);
+  await expect
+    .poll(() => listPane.evaluate((element) => element.scrollTop))
+    .toBe(startingScrollTop);
   await expectUiInvariants(page, { step: 'after the Task close session check resolves' });
 });
 
@@ -1192,7 +1203,9 @@ test(
       release?.();
     }
 
-    await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeFocused();
+    const restoredRow = page.locator('[data-task-row="1"] [data-task-open]');
+    await expect(restoredRow).toBeVisible();
+    await expect(restoredRow).toBeFocused();
     await expectUiInvariants(page, { step: 'after mocked row Restore succeeds' });
   }
 );

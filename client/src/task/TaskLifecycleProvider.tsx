@@ -43,6 +43,7 @@ interface TaskLifecycleApi {
   ) => {
     pending: boolean;
     error: string | null;
+    retryOperation: LifecycleOperation | undefined;
     retry: () => Promise<boolean>;
   };
 }
@@ -386,10 +387,11 @@ export function TaskLifecycleProvider({
         if (notice.retrying) return;
         const key = operationKey(notice.userId, notice.taskId);
         retryIntentsRef.current.delete(key);
+        publishState(key, null);
       }
       publishNotices((current) => current.filter((item) => item.id !== noticeId));
     },
-    [publishNotices]
+    [publishNotices, publishState]
   );
 
   const stateFor = useCallback(
@@ -399,6 +401,7 @@ export function TaskLifecycleProvider({
       return {
         pending: state?.pending ?? false,
         error: state?.error ?? null,
+        retryOperation: retryIntentsRef.current.get(key)?.operation,
         retry: () => {
           const intent = retryIntentsRef.current.get(key);
           return intent ? run(ownerId, intent.task, intent.operation) : Promise.resolve(false);

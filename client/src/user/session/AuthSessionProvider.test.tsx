@@ -28,6 +28,7 @@ function SessionState() {
       <span data-testid="user">{session.verifiedUserId ?? 'none'}</span>
       <span data-testid="revision">{session.ownerRevision}</span>
       <span data-testid="epoch">{session.epoch}</span>
+      <span data-testid="check-pending">{String(session.sessionCheckPending)}</span>
       <button onClick={() => void session.verifySession()}>retry</button>
       <button
         onClick={() => session.acceptLocalAuthentication({ id: 8, email: 'eight@example.com' })}
@@ -201,6 +202,56 @@ describe('AuthSessionProvider', () => {
     expect(screen.getByTestId('user')).toHaveTextContent('none');
     await act(async () => pending.resolve(user(2)));
     await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('2'));
+  });
+
+  it('keeps a silent frame-return check pending until its request settles', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pending.promise);
+    renderSession();
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+
+    const focused = focusIntoFrame('iframe');
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+    focused.restore();
+
+    expect(screen.getByTestId('phase')).toHaveTextContent('verified');
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('true');
+    await act(async () => pending.resolve(user(1)));
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('false');
+  });
+
+  it('keeps the pending state when a full verification replaces a silent check', async () => {
+    const silent = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const full = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(silent.promise)
+      .mockReturnValueOnce(full.promise);
+    renderSession();
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+
+    const focused = focusIntoFrame('iframe');
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+    focused.restore();
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('true');
+
+    act(() => changeMarker('replace-silent-check'));
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('true');
+    await act(async () => full.resolve(user(1)));
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('false');
+    await act(async () => silent.resolve(user(2)));
+    expect(screen.getByTestId('user')).toHaveTextContent('1');
   });
 
   it('deduplicates the same marker and verifies again on resume', async () => {

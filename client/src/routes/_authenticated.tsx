@@ -4,6 +4,10 @@ import { isAxiosError } from 'axios';
 import { userApi } from '@/user/api';
 import { AppShell } from '@/app/layout/AppShell';
 
+function isAuthorizationFailure(error: unknown): boolean {
+  return isAxiosError(error) && (error.response?.status === 401 || error.response?.status === 403);
+}
+
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ context }) => {
     const fetchCurrentUser = () =>
@@ -13,6 +17,7 @@ export const Route = createFileRoute('/_authenticated')({
           const response = await userApi.getCurrentUser();
           return response.data;
         },
+        retry: (failureCount, error) => failureCount < 1 && !isAuthorizationFailure(error),
         staleTime: 0,
       });
 
@@ -28,10 +33,7 @@ export const Route = createFileRoute('/_authenticated')({
           sessionError = retryError;
         }
       }
-      if (
-        isAxiosError(sessionError) &&
-        (sessionError.response?.status === 401 || sessionError.response?.status === 403)
-      ) {
+      if (isAuthorizationFailure(sessionError)) {
         throw redirect({
           to: '/login',
         });

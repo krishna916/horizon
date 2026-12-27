@@ -409,6 +409,7 @@ test('navigationDuringReorderPromptsSaveOrDiscard', async ({ page }) => {
     .getByRole('button', { name: 'Open full page' })
     .click();
   await expect(page).toHaveURL(/\/tasks\/1$/);
+  await expect(page.getByRole('button', { name: 'Back to Tasks' })).toBeVisible();
   await page.getByRole('button', { name: 'Reorder checklist' }).click();
   await page.getByRole('button', { name: 'Move Book a table up' }).click();
   await page.getByRole('button', { name: 'Back to Tasks' }).click();
