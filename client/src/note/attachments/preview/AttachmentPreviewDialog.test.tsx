@@ -163,6 +163,19 @@ describe('AttachmentPreviewDialog', () => {
     expect(props.onDownload).toHaveBeenCalledOnce();
   });
 
+  it('keeps Download original natively enabled but aria-disabled during a download', () => {
+    const onDownload = vi.fn();
+    renderDialog({ downloading: true, onDownload });
+
+    const download = screen.getByRole('button', { name: 'Download original' });
+    expect(download).toHaveAttribute('aria-disabled', 'true');
+    expect((download as HTMLButtonElement).disabled).toBe(false);
+    download.focus();
+    fireEvent.click(download);
+    expect(download).toHaveFocus();
+    expect(onDownload).not.toHaveBeenCalled();
+  });
+
   // @covers AC-80.11
   it('keeps the original download available for a generic missing-object failure', () => {
     renderDialog({

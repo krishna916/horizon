@@ -451,11 +451,8 @@ test(
     expect((await keepLocalResponse).status()).toBe(200);
     const saved = await api.getNote(seeded.id);
     expect(saved.note?.title).toBe('Local draft after conflict');
-    // known defect #144: confirming a conflict can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after confirming the local Note version',
-      allowBodyFocus: true,
-    });
+    await expect(page.getByRole('textbox', { name: 'Note title' })).toBeFocused();
+    await expectUiInvariants(page, { step: 'after confirming the local Note version' });
 
     await page.reload();
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(
@@ -503,11 +500,8 @@ test(
     await page.getByRole('button', { name: 'Load latest version' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click();
     await expect(title).toHaveValue('Remote');
-    // known defect #144: confirming a conflict can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after loading the latest Note version',
-      allowBodyFocus: true,
-    });
+    await expect(page.getByRole('textbox', { name: 'Note title' })).toBeFocused();
+    await expectUiInvariants(page, { step: 'after loading the latest Note version' });
     const saved = await api.getNote(seeded.id);
     expect(saved.note?.title).toBe('Remote');
   }

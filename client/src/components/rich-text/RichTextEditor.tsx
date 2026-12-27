@@ -1,5 +1,11 @@
 import { EditorContent, useEditor } from '@tiptap/react';
 import { history } from '@tiptap/pm/history';
+import { NodeSelection, TextSelection } from '@tiptap/pm/state';
+import type {
+  Selection as ProseMirrorSelection,
+  SelectionBookmark,
+  Transaction,
+} from '@tiptap/pm/state';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ReactNode } from 'react';
 import { RichTextToolbar } from './RichTextToolbar';
@@ -26,11 +32,14 @@ import type {
 import { NoteImageRemovalDialog } from '@/note/images/NoteImageRemovalDialog';
 import type { NoteImageMutationOutcome } from '@/note/images/NoteImageCoordinator';
 import { getFormatForFilename } from '@/note/attachments/attachmentPolicy';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
+import { resolveRichTextEditorBody } from './resolveRichTextEditorBody';
 
 interface RichTextEditorProps {
   readonly value: RichTextDocument | null;
   readonly onChange: (next: RichTextDocument | null) => void;
   readonly disabled?: boolean;
+  readonly locked?: boolean;
   readonly focusOnMount?: boolean;
   readonly ariaLabel: string;
   readonly id?: string;
@@ -93,6 +102,7 @@ export function RichTextEditor({
   value,
   onChange,
   disabled = false,
+  locked = false,
   focusOnMount = false,
   ariaLabel,
   id,
@@ -119,6 +129,12 @@ export function RichTextEditor({
   const lastEmittedDocument = useRef<string | null>(null);
   const focusedOnMount = useRef(false);
   const replacementKey = useRef(externalReplacementKey);
+  const selectionBookmarkRef = useRef<SelectionBookmark | null>(null);
+  const wasImageLockedRef = useRef(false);
+  const restoreEditorFocusRef = useRef(false);
+  const focusMovedDuringLockRef = useRef(false);
+  const { request: requestFocus } = useFocusHandoff();
+  const editorUnavailable = disabled || locked;
   useEffect(() => {
     if (!unresolvedRemoval) return;
     if (removalBusy) unresolvedRemovalStatus.current?.focus();
@@ -129,7 +145,17 @@ export function RichTextEditor({
   }, [noteImages, noteImagesBridge, noteImagesEnabled]);
   const editorConfiguration = useMemo(() => {
     if (!noteImagesEnabled) return { extensions: getRichTextExtensions(), mechanics: null };
-    const mechanics = createNoteImageMechanics({ onRemovalRequested: setRemovalCandidate });
+    const mechanics = createNoteImageMechanics({
+      onRemovalRequested: setRemovalCandidate,
+      onPlaceholderAction: (placeholderElement) => {
+        const editorBody = resolveRichTextEditorBody(placeholderElement);
+        if (editorBody) requestFocus(() => editorBody, { scroll: false });
+      },
+      onFocusedPlaceholderActionRemoved: (placeholderElement) => {
+        const editorBody = resolveRichTextEditorBody(placeholderElement);
+        if (editorBody) requestFocus(() => editorBody, { scroll: false });
+      },
+    });
     return {
       extensions: getRichTextExtensions({
         noteImages: {
@@ -159,11 +185,11 @@ export function RichTextEditor({
       }),
       mechanics,
     };
-  }, [noteImagesBridge, noteImagesEnabled]);
+  }, [noteImagesBridge, noteImagesEnabled, requestFocus]);
   const editor = useEditor({
     extensions: editorConfiguration.extensions,
     content: documentForMode(value, noteImagesEnabled),
-    editable: !disabled,
+    editable: !editorUnavailable,
     immediatelyRender: false,
     editorProps: {
       attributes: {
@@ -186,6 +212,33 @@ export function RichTextEditor({
       if (noteImagesBridge.isEnabled()) noteImagesBridge.get()?.onEditorDocumentChanged?.();
     },
   });
+  const restoreFocusAfterImageLock = useCallback(() => {
+    if (!editor || !restoreEditorFocusRef.current || disabled || locked) return;
+
+    const activeElement = document.activeElement;
+    const focusIsAvailable = activeElement === document.body || !activeElement?.isConnected;
+    if (!focusMovedDuringLockRef.current && focusIsAvailable) {
+      const bookmark = selectionBookmarkRef.current;
+      let selection: ProseMirrorSelection | null = null;
+      if (bookmark) {
+        try {
+          selection = bookmark.resolve(editor.state.doc);
+        } catch {
+          selection = null;
+        }
+      }
+      if (selection instanceof NodeSelection && selection.node.type.name === 'image') {
+        selection = TextSelection.near(editor.state.doc.resolve(selection.$to.pos), 1);
+      }
+      if (selection && !selection.eq(editor.state.selection)) {
+        editor.view.dispatch(editor.state.tr.setSelection(selection));
+      }
+      editor.view.dom.focus({ preventScroll: true });
+    }
+    restoreEditorFocusRef.current = false;
+    selectionBookmarkRef.current = null;
+    focusMovedDuringLockRef.current = false;
+  }, [disabled, editor, locked]);
   const focusEditor = useCallback(() => editor?.commands.focus(), [editor]);
 
   useEffect(() => {
@@ -199,17 +252,82 @@ export function RichTextEditor({
   }, [onChange]);
 
   useEffect(() => {
-    editor?.setEditable(!disabled, false);
-  }, [disabled, editor]);
+    if (!editor) return;
+    const mapSelectionBookmark = ({ transaction }: { transaction: Transaction }) => {
+      const bookmark = selectionBookmarkRef.current;
+      if (bookmark) selectionBookmarkRef.current = bookmark.map(transaction.mapping);
+    };
+    editor.on('transaction', mapSelectionBookmark);
+    return () => {
+      editor.off('transaction', mapSelectionBookmark);
+    };
+  }, [editor]);
+
+  useLayoutEffect(() => {
+    if (!editor) return;
+    if (locked && !wasImageLockedRef.current) {
+      const editorHadFocus =
+        editor.view.hasFocus() || editor.view.dom.contains(document.activeElement);
+      restoreEditorFocusRef.current = editorHadFocus;
+      focusMovedDuringLockRef.current = false;
+      selectionBookmarkRef.current = editorHadFocus ? editor.state.selection.getBookmark() : null;
+    }
+
+    editor.setEditable(!editorUnavailable, false);
+    wasImageLockedRef.current = locked;
+  }, [disabled, editor, editorUnavailable, locked]);
+
+  useLayoutEffect(() => {
+    if (!editor || locked || disabled || !restoreEditorFocusRef.current) return;
+    const expectedDocument = documentForMode(value, noteImagesEnabled);
+    const hasPendingReplacement =
+      externalReplacementKey === undefined
+        ? JSON.stringify(editor.getJSON()) !== JSON.stringify(expectedDocument)
+        : replacementKey.current !== externalReplacementKey;
+    if (!hasPendingReplacement) restoreFocusAfterImageLock();
+  }, [
+    disabled,
+    editor,
+    externalReplacementKey,
+    locked,
+    noteImagesEnabled,
+    restoreFocusAfterImageLock,
+    value,
+  ]);
+
+  useEffect(() => {
+    if (!editor || !restoreEditorFocusRef.current) return;
+    const markFocusMoved = (event: FocusEvent) => {
+      const target = event.target;
+      if (target === document.body) return;
+      if (!(target instanceof Node) || !editor.view.dom.contains(target)) {
+        focusMovedDuringLockRef.current = true;
+      }
+    };
+    const markPointerMoved = (event: PointerEvent) => {
+      if (event.target instanceof Node && !editor.view.dom.contains(event.target)) {
+        focusMovedDuringLockRef.current = true;
+      }
+    };
+    document.addEventListener('focusin', markFocusMoved);
+    document.addEventListener('pointerdown', markPointerMoved);
+    return () => {
+      document.removeEventListener('focusin', markFocusMoved);
+      document.removeEventListener('pointerdown', markPointerMoved);
+    };
+  }, [disabled, editor, locked]);
 
   const applyEditorDocument = useCallback(
     (replacement: RichTextDocument, resetTaskHistory: boolean): boolean => {
       if (!editor) return false;
       if (noteImagesEnabled && editorConfiguration.mechanics) {
         const adapter = createNoteImageEditorAdapter(editor, editorConfiguration.mechanics);
-        if (adapter.applyAuthoritativeDocument(replacement, adapter.getDocument()) !== 'applied')
+        if (adapter.applyAuthoritativeDocument(replacement, adapter.getDocument()) !== 'applied') {
+          restoreFocusAfterImageLock();
           return false;
+        }
         noteImagesBridge.get()?.onEditorDocumentChanged?.();
+        restoreFocusAfterImageLock();
         return true;
       }
 
@@ -218,9 +336,16 @@ export function RichTextEditor({
         editor.unregisterPlugin('history');
         editor.registerPlugin(history());
       }
+      restoreFocusAfterImageLock();
       return true;
     },
-    [editor, editorConfiguration.mechanics, noteImagesBridge, noteImagesEnabled]
+    [
+      editor,
+      editorConfiguration.mechanics,
+      noteImagesBridge,
+      noteImagesEnabled,
+      restoreFocusAfterImageLock,
+    ]
   );
 
   useEffect(() => {
@@ -233,6 +358,7 @@ export function RichTextEditor({
         if (!applyEditorDocument(replacement, true)) return;
       }
       replacementKey.current = externalReplacementKey;
+      restoreFocusAfterImageLock();
       return;
     }
     const nextDocument = documentForMode(value, noteImagesEnabled);
@@ -244,7 +370,15 @@ export function RichTextEditor({
     if (JSON.stringify(editor.getJSON()) !== serialized) {
       if (!applyEditorDocument(nextDocument, false)) return;
     }
-  }, [applyEditorDocument, editor, externalReplacementKey, noteImagesEnabled, value]);
+    restoreFocusAfterImageLock();
+  }, [
+    applyEditorDocument,
+    editor,
+    externalReplacementKey,
+    noteImagesEnabled,
+    restoreFocusAfterImageLock,
+    value,
+  ]);
 
   async function confirmImageRemoval() {
     const candidate = removalCandidate;
@@ -310,10 +444,15 @@ export function RichTextEditor({
   }
 
   function chooseImageFiles() {
+    if (disabled || locked) return;
     imageInputRef.current?.click();
   }
 
   function handleImageFilesSelected(event: ChangeEvent<HTMLInputElement>) {
+    if (disabled) {
+      event.currentTarget.value = '';
+      return;
+    }
     const selectedFiles = Array.from(event.currentTarget.files ?? []);
     const files = selectedFiles.filter((file) =>
       ['JPEG', 'PNG', 'WEBP', 'GIF'].includes(getFormatForFilename(file.name) ?? '')
@@ -342,6 +481,7 @@ export function RichTextEditor({
       <RichTextToolbar
         editor={editor}
         disabled={disabled}
+        locked={locked}
         ariaLabel={ariaLabel}
         toolbarEnd={toolbarEnd}
         onChooseImage={noteImagesEnabled ? chooseImageFiles : undefined}

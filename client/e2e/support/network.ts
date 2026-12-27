@@ -14,17 +14,27 @@ async function continueUnlessGone(route: Route): Promise<void> {
   }
 }
 
+async function fallbackUnlessGone(route: Route): Promise<void> {
+  try {
+    await route.fallback();
+  } catch (error) {
+    if (!isGoneRoute(error)) throw error;
+  }
+}
+
 /**
  * Holds matching requests until released, then lets each reach the real server. Holding all later
  * matches matters when the app cancels and re-issues a request.
  * `passThroughCount` lets the first matching requests reach the server before later ones are held.
  * `method` limits holding to one HTTP method; other methods are left to earlier routes.
+ * `fallbackToNextRoute` lets a released request reach an earlier mocked route instead of the server.
  */
 export async function holdRequest(
   page: Page,
   urlPattern: string | RegExp,
   passThroughCount = 0,
-  method?: string
+  method?: string,
+  options: { readonly fallbackToNextRoute?: boolean } = {}
 ): Promise<{ released: () => void; seen: Promise<void> }> {
   let resolveRelease!: () => void;
   let resolveSeen!: () => void;
@@ -48,7 +58,8 @@ export async function holdRequest(
     }
     resolveSeen();
     await releaseGate;
-    await continueUnlessGone(route);
+    if (options.fallbackToNextRoute) await fallbackUnlessGone(route);
+    else await continueUnlessGone(route);
   };
 
   await page.route(urlPattern, handler);

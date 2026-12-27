@@ -4,6 +4,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RichTextDocument } from './richTextDocument';
 import { RichTextEditor } from './RichTextEditor';
 
+vi.mock('@/note/images/useNoteImageResource', () => ({
+  useNoteImageResource: () => ({
+    ref: () => undefined,
+    snapshot: { status: 'ready', url: 'blob:editor-test-image' },
+    retry: vi.fn(),
+  }),
+}));
+
 // JSDOM omits Range geometry methods that ProseMirror calls when focusOnMount scrolls to the cursor.
 if (typeof window.Range.prototype.getClientRects !== 'function') {
   Object.defineProperty(window.Range.prototype, 'getClientRects', { value: () => [] });
@@ -96,6 +104,179 @@ describe('RichTextEditor', () => {
     );
 
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('locks and unlocks the body editor without changing its document', async () => {
+    const onChange = vi.fn();
+    const rendered = render(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Note content" />
+    );
+    const editor = await screen.findByRole('textbox', { name: 'Note content editor' });
+    editor.focus();
+    const textNode = editor.querySelector('p')?.firstChild;
+    if (!textNode) throw new Error('The test editor did not render its text node.');
+    const selection = window.getSelection();
+    if (!selection) throw new Error('The test environment did not create a selection.');
+    const range = document.createRange();
+    range.setStart(textNode, 5);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+    rendered.rerender(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Note content" locked />
+    );
+    await waitFor(() => expect(editor).toHaveAttribute('contenteditable', 'false'));
+    editor.blur();
+    rendered.rerender(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Note content" />
+    );
+
+    await waitFor(() => expect(editor).toHaveAttribute('contenteditable', 'true'));
+    expect(editor).toHaveFocus();
+    expect(editor).toHaveTextContent('Task notes');
+    expect(window.getSelection()?.anchorNode?.textContent).toBe('Task notes');
+    expect(window.getSelection()?.anchorOffset).toBe(5);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('does not restore body focus after the user moves elsewhere during a lock', async () => {
+    const onChange = vi.fn();
+    const rendered = render(
+      <>
+        <button type="button">Elsewhere</button>
+        <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Note content" />
+      </>
+    );
+    const editor = await screen.findByRole('textbox', { name: 'Note content editor' });
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+    editor.focus();
+
+    rendered.rerender(
+      <>
+        <button type="button">Elsewhere</button>
+        <RichTextEditor
+          value={initialDocument}
+          onChange={onChange}
+          ariaLabel="Note content"
+          locked
+        />
+      </>
+    );
+    elsewhere.focus();
+    rendered.rerender(
+      <>
+        <button type="button">Elsewhere</button>
+        <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Note content" />
+      </>
+    );
+
+    expect(elsewhere).toHaveFocus();
+  });
+
+  it('restores body focus after an authoritative replacement and an image lock end together', async () => {
+    const replacementDocument: RichTextDocument = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'New body!!' }] }],
+    };
+    const onChange = vi.fn();
+    const noteImages = { ownerId: 12, noteId: '42' };
+    const rendered = render(
+      <RichTextEditor
+        value={initialDocument}
+        onChange={onChange}
+        ariaLabel="Note content"
+        noteImages={noteImages}
+        externalReplacementKey={0}
+      />
+    );
+    const editor = await screen.findByRole('textbox', { name: 'Note content editor' });
+    editor.focus();
+    const textNode = editor.querySelector('p')?.firstChild;
+    if (!textNode) throw new Error('The test editor did not render its text node.');
+    const selection = window.getSelection();
+    if (!selection) throw new Error('The test environment did not create a selection.');
+    const range = document.createRange();
+    range.setStart(textNode, 4);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => document.dispatchEvent(new Event('selectionchange')));
+
+    rendered.rerender(
+      <RichTextEditor
+        value={initialDocument}
+        onChange={onChange}
+        ariaLabel="Note content"
+        noteImages={noteImages}
+        externalReplacementKey={0}
+        locked
+      />
+    );
+    await waitFor(() => expect(editor).toHaveAttribute('contenteditable', 'false'));
+    editor.blur();
+    rendered.rerender(
+      <RichTextEditor
+        value={replacementDocument}
+        onChange={onChange}
+        ariaLabel="Note content"
+        noteImages={noteImages}
+        externalReplacementKey={1}
+      />
+    );
+
+    await waitFor(() => expect(editor).toHaveTextContent('New body!!'));
+    expect(editor).toHaveAttribute('contenteditable', 'true');
+    expect(editor).toHaveFocus();
+    expect(window.getSelection()?.anchorNode?.textContent).toBe('New body!!');
+  });
+
+  it('restores focus when a keyed canonical image document stays unchanged through the lock', async () => {
+    const canonicalDocument: RichTextDocument = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'before image' }] },
+        { type: 'image', attrs: { fileId: '6117d451-3242-4ad7-8a5f-0befbd67a101' } },
+      ],
+    };
+    const noteImages = { ownerId: 12, noteId: '42' };
+    const onChange = vi.fn();
+    const rendered = render(
+      <RichTextEditor
+        value={canonicalDocument}
+        onChange={onChange}
+        ariaLabel="Note content"
+        noteImages={noteImages}
+        externalReplacementKey={0}
+      />
+    );
+    const editor = await screen.findByRole('textbox', { name: 'Note content editor' });
+    editor.focus();
+
+    rendered.rerender(
+      <RichTextEditor
+        value={canonicalDocument}
+        onChange={onChange}
+        ariaLabel="Note content"
+        noteImages={noteImages}
+        externalReplacementKey={0}
+        locked
+      />
+    );
+    await waitFor(() => expect(editor).toHaveAttribute('contenteditable', 'false'));
+    editor.blur();
+    rendered.rerender(
+      <RichTextEditor
+        value={canonicalDocument}
+        onChange={onChange}
+        ariaLabel="Note content"
+        noteImages={noteImages}
+        externalReplacementKey={0}
+      />
+    );
+
+    await waitFor(() => expect(editor).toHaveAttribute('contenteditable', 'true'));
+    expect(editor).toHaveFocus();
   });
 
   it('keeps the selection when equivalent parent content changes only key order', async () => {

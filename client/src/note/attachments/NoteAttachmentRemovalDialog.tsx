@@ -1,6 +1,12 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useNoteModal } from '../useNoteModal';
+
+function getRemovalActionLabel(kind: 'attached' | 'pending', busy: boolean): string {
+  if (busy) return 'Removing…';
+  if (kind === 'attached') return 'Remove file';
+  return 'Discard upload';
+}
 
 export function NoteAttachmentRemovalDialog({
   kind,
@@ -9,30 +15,43 @@ export function NoteAttachmentRemovalDialog({
   sessionId,
   onCancel,
   onConfirm,
+  onRestoreFocus,
 }: {
   readonly kind: 'attached' | 'pending';
   readonly filename: string;
   readonly open: boolean;
   readonly sessionId: number;
   readonly onCancel: () => void;
-  readonly onConfirm: () => Promise<boolean>;
+  readonly onConfirm: (source: HTMLButtonElement) => Promise<boolean>;
+  readonly onRestoreFocus: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [skipRestoreForSessionId, setSkipRestoreForSessionId] = useState<number | null>(null);
   const [error, setError] = useState<{ sessionId: number; message: string } | null>(null);
+  const busyRef = useRef(false);
   const cancel = useCallback(() => {
-    if (!busy) onCancel();
-  }, [busy, onCancel]);
-  const dialogRef = useNoteModal(open, cancel);
+    if (!busyRef.current) onCancel();
+  }, [onCancel]);
+  const dialogRef = useNoteModal(
+    open,
+    cancel,
+    onRestoreFocus,
+    false,
+    skipRestoreForSessionId !== sessionId
+  );
 
   const titleId = 'note-file-removal-title';
   const descriptionId = 'note-file-removal-description';
 
-  async function confirm() {
-    if (busy) return;
+  async function confirm(source: HTMLButtonElement) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      if (!(await onConfirm())) {
+      if (await onConfirm(source)) {
+        setSkipRestoreForSessionId(sessionId);
+      } else {
         setError({
           sessionId,
           message:
@@ -50,6 +69,7 @@ export function NoteAttachmentRemovalDialog({
             : 'We couldn’t dismiss this upload. Its status is still being checked.',
       });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -81,16 +101,23 @@ export function NoteAttachmentRemovalDialog({
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" disabled={busy} onClick={cancel}>
+          <Button
+            type="button"
+            variant="outline"
+            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            aria-disabled={busy || undefined}
+            onClick={cancel}
+          >
             Cancel
           </Button>
           <Button
             type="button"
             variant="destructive"
-            disabled={busy}
-            onClick={() => void confirm()}
+            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            aria-disabled={busy || undefined}
+            onClick={(event) => void confirm(event.currentTarget)}
           >
-            {busy ? 'Removing…' : kind === 'attached' ? 'Remove file' : 'Discard upload'}
+            {getRemovalActionLabel(kind, busy)}
           </Button>
         </div>
       </div>

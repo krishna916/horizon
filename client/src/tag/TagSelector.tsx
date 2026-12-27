@@ -10,6 +10,7 @@ export interface TagSelectorProps {
   readonly userId: number;
   readonly knownTags?: Tag[];
   readonly disabled?: boolean;
+  readonly locked?: boolean;
   readonly createLabel?: 'create' | 'add';
   readonly focusOnMount?: boolean;
 }
@@ -44,6 +45,7 @@ export function TagSelector({
   userId,
   knownTags = [],
   disabled = false,
+  locked = false,
   createLabel = 'create',
   focusOnMount = false,
 }: TagSelectorProps): React.JSX.Element {
@@ -58,7 +60,7 @@ export function TagSelector({
   const suggestionsQuery = useQuery({
     queryKey: ['tags', 'suggestions', userId, prefix],
     queryFn: async () => (await tagApi.suggest(prefix)).data.items,
-    enabled: !disabled && isOpen && prefix.length > 0,
+    enabled: !disabled && !locked && isOpen && prefix.length > 0,
     staleTime: 30_000,
     retry: false,
   });
@@ -130,6 +132,7 @@ export function TagSelector({
   }, [isSuggestionsOpen]);
 
   const select = (selection: TagSelection) => {
+    if (disabled || locked) return;
     if (!isDuplicate(selection, value, tagsById)) {
       onChange([...value, selection]);
       if ('id' in selection) {
@@ -148,11 +151,19 @@ export function TagSelector({
   };
 
   const remove = (index: number) => {
+    if (disabled || locked) return;
     inputRef.current?.focus();
     onChange(value.filter((_, currentIndex) => currentIndex !== index));
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (disabled || locked) {
+      if (event.key === 'Escape') {
+        setIsOpen(false);
+        setActiveIndex(-1);
+      }
+      return;
+    }
     if (event.key === 'ArrowDown' && optionCount > 0) {
       event.preventDefault();
       setActiveIndex((activeOptionIndex + 1) % optionCount);
@@ -210,8 +221,9 @@ export function TagSelector({
                 type="button"
                 aria-label={`Remove tag ${name}`}
                 disabled={disabled}
+                aria-disabled={locked || undefined}
                 onClick={() => remove(index)}
-                className="rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                className="rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
               >
                 <X aria-hidden="true" className="size-3.5" />
               </button>
@@ -226,6 +238,7 @@ export function TagSelector({
           aria-label="Add tags"
           aria-autocomplete="list"
           aria-expanded={isSuggestionsOpen}
+          aria-disabled={locked || undefined}
           data-handles-escape={isSuggestionsOpen ? '' : undefined}
           aria-controls={listboxId}
           aria-activedescendant={
@@ -235,18 +248,20 @@ export function TagSelector({
           }
           autoComplete="off"
           disabled={disabled}
+          readOnly={locked}
           value={query}
           onFocus={() => {
             if (prefix) setIsOpen(true);
           }}
           onChange={(event) => {
+            if (disabled || locked) return;
             setQuery(event.target.value);
             setIsOpen(true);
             setActiveIndex(-1);
           }}
           onKeyDown={onKeyDown}
           placeholder={value.length === 0 ? 'Search or create a tag' : 'Add another tag'}
-          className="min-w-28 flex-1 bg-transparent px-1 py-1 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+          className="min-w-28 flex-1 bg-transparent px-1 py-1 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         />
       </div>
 
@@ -260,6 +275,7 @@ export function TagSelector({
                 type="button"
                 role="option"
                 tabIndex={-1}
+                aria-disabled={locked || undefined}
                 aria-selected={activeOptionIndex === index}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => select({ id: tag.id })}
@@ -274,6 +290,7 @@ export function TagSelector({
                 type="button"
                 role="option"
                 tabIndex={-1}
+                aria-disabled={locked || undefined}
                 aria-selected={activeOptionIndex === visibleSuggestions.length}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => select({ name: createName })}

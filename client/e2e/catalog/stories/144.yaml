@@ -98,3 +98,84 @@ criteria:
   - id: BUG-144.32
     text: 'Retrying a failed move to Trash closes the deleted Task if it is open, and moves focus to the neighbouring Task, or to Undo when retried from the notice.'
     level: any
+  - id: BUG-144.33
+    text: 'Editor Archive and Restore from Archive keep focus on their button while the request runs and after it succeeds, and the small Restore moves focus to More actions, at 1280x900, 390x800 and 1280x360.'
+    level: e2e
+  - id: BUG-144.34
+    text: 'After a failed editor Archive focus stays on Archive; Retry moves focus to More actions while it runs, back to Retry if it fails again, and to More actions when it succeeds.'
+    level: any
+  - id: BUG-144.35
+    text: 'A real 409 on editor Archive keeps focus on Archive.'
+    level: e2e
+  - id: BUG-144.36
+    text: 'Focus stays on Archive and on More actions while autosave runs and when it succeeds, fails or conflicts; the pressed control ignores activation while it is blocked.'
+    level: any
+  - id: BUG-144.37
+    text: 'Card and list-row Archive, Move to Trash and Restore from Archived move focus to the next Note, else the previous Note, else the first collection button, and stay on More actions while the request runs.'
+    level: e2e
+  - id: BUG-144.38
+    text: 'After a failed card Archive focus stays on More actions; card Retry returns focus to Retry when it fails again and moves it to the next Note when it succeeds; a failed Move to Trash keeps focus on Move to Trash in the open dialog.'
+    level: any
+  - id: BUG-144.39
+    text: 'A real 409 on card Archive keeps focus on More actions.'
+    level: e2e
+  - id: BUG-144.40
+    text: 'Moving focus to Cards or Sort while a card Archive runs is not undone when the request ends.'
+    level: any
+  - id: BUG-144.41
+    text: 'Undo archive, Undo delete and Dismiss on notices, in the list and in the editor, focus the targets from the focus table.'
+    level: e2e
+  - id: BUG-144.42
+    text: 'A failed Undo or Retry undo keeps focus on the pressed button; Retry delete focuses that Note Undo, or the page target when it ends with a definite error; an unconfirmed Trash keeps the list dialog open, and a failed editor Trash closes it and focuses More actions.'
+    level: any
+  - id: BUG-144.43
+    text: 'A real 409 on Undo removes Undo and focuses that notice Dismiss.'
+    level: e2e
+  - id: BUG-144.44
+    text: 'Load more stays on its button while loading and then focuses the first newly loaded Note, whether or not pages remain.'
+    level: e2e
+  - id: BUG-144.45
+    text: 'A failed Load more keeps focus on its Retry button and a successful retry focuses the first new Note; the Notes list Retry keeps focus when it fails and focuses the page target when it succeeds.'
+    level: any
+  - id: BUG-144.46
+    text: 'Download from a row and from the preview keeps focus on Download, and removing a middle, the last and the only file focuses the next Preview, the previous Preview and Attach files.'
+    level: e2e
+  - id: BUG-144.47
+    text: 'A failed file removal stays on Remove file in its dialog, a failed Download stays on Download, upload Retry and Discard focus Attach files, and both load Retries keep focus when they fail and focus Attach files when they succeed.'
+    level: any
+  - id: BUG-144.48
+    text: 'Confirming Keep my version or Load latest version after a real 409 focuses the Note title, and cancelling returns focus to the chosen button.'
+    level: e2e
+  - id: BUG-144.49
+    text: 'Save Retry focuses the Note title; a conflict choice whose save fails focuses the Note title; a failed Load latest version closes the dialog, returns focus to its opener and shows an alert that clears when reopened.'
+    level: any
+  - id: BUG-144.50
+    text: 'After an image is inserted, focus returns to the title or body editor and every key typed after the lock ends is kept, in order, at the caret.'
+    level: e2e
+  - id: BUG-144.51
+    text: 'With the image commit held, focus returns to the title or body editor when it ends and every key typed after that is kept, in order, at the caret.'
+    level: any
+  - id: BUG-144.52
+    text: 'With 40 long-title Notes at 1280x360, a card Archive focuses a visible neighbour and the list scrolls only as far as needed to show it.'
+    level: e2e
+  - id: BUG-144.53
+    text: 'Card Archive and Undo keep their focus targets visible at 390x360, 768x600 and 1280x900.'
+    level: e2e
+  - id: BUG-144.54
+    text: 'Picking a second inline image while the first finalize is held persists both images in order and leaves focus in the editor.'
+    level: e2e
+  - id: BUG-144.55
+    text: 'The Trash dialog opens during a title autosave, blocks Confirm without sending DELETE, returns Cancel focus to More actions, and uses the saved version for one later DELETE.'
+    level: any
+  - id: BUG-144.57
+    text: 'Retry delete interrupted by a tab return becomes usable again, and a later successful Retry creates one notice with focus on Undo.'
+    level: any
+  - id: BUG-144.58
+    text: 'During a held file removal, Shift+Tab to Cancel still allows the successful removal to focus the next file Preview.'
+    level: any
+  - id: BUG-144.59
+    text: 'Successful Retry loading files focuses Retry attachment rules when attachment rules are still unavailable.'
+    level: any
+  - id: BUG-144.60
+    text: 'An archived Note small Restore is not aria-disabled during a plain autosave.'
+    level: any

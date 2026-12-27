@@ -4,6 +4,7 @@ import { Paperclip, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { getCurrentOwnerRevision, getCurrentSessionEpoch } from '@/user/session/sessionRuntime';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import type { Attachment, FileFormat, NoteUploadPolicy } from '../types';
 import type { NoteAttachmentEntry } from './NoteAttachmentCoordinator';
 import { noteAttachmentApi } from './attachmentApi';
@@ -57,6 +58,25 @@ interface DownloadError {
   readonly sessionUserId: number;
   readonly epoch: number;
   readonly ownerRevision: number;
+}
+
+interface RemovalFocusIntent {
+  readonly candidateFileIds: readonly string[];
+  readonly shouldHandoff: boolean;
+}
+
+function retryResultFailed(result: unknown): boolean | null {
+  if (typeof result !== 'object' || result === null || !('isError' in result)) return null;
+  return result.isError === true;
+}
+
+function findAttachmentPreview(fileId: string): HTMLElement | null {
+  const rows = document.querySelectorAll<HTMLElement>('[data-note-attachment-id]');
+  for (const row of rows) {
+    if (row.dataset.noteAttachmentId !== fileId) continue;
+    return row.querySelector<HTMLElement>('[data-note-attachment-preview]');
+  }
+  return null;
 }
 
 interface DownloadAttempt {
@@ -138,6 +158,13 @@ function supportedFormatSummary(formats: FileFormat[]): string {
   return groups.join(', ');
 }
 
+function getPolicyMessage(policy: NoteUploadPolicy | null): string | null {
+  if (!policy) return null;
+  const formats = supportedFormatSummary(policy.supportedFormats);
+  const formatMessage = formats ? ` · ${formats}` : '';
+  return `Up to ${formatMaxSize(policy.maxFileSizeBytes)} per file${formatMessage}`;
+}
+
 function phaseLabel(entry: NoteAttachmentEntry): string {
   switch (entry.phase) {
     case 'queued':
@@ -174,11 +201,11 @@ export interface NoteFilesSectionProps {
   files: Attachment[];
   filesLoading: boolean;
   filesError: boolean;
-  retryFiles: () => void;
+  retryFiles: () => void | Promise<unknown>;
   policy: NoteUploadPolicy | null;
   policyLoading: boolean;
   policyError: boolean;
-  retryPolicy: () => void;
+  retryPolicy: () => void | Promise<unknown>;
   entries: NoteAttachmentEntry[];
   inputRef: RefObject<HTMLInputElement | null>;
   onFilesSelected: (files: File[]) => void;
@@ -211,12 +238,27 @@ export function NoteFilesSection({
   const [downloadedFileId, setDownloadedFileId] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<DownloadError | null>(null);
   const [selectedPreview, setSelectedPreview] = useState<SelectedPreview | null>(null);
+  const [policyRetryPending, setPolicyRetryPending] = useState(false);
+  const [filesRetryPending, setFilesRetryPending] = useState(false);
+  const [retryingUploadIds, setRetryingUploadIds] = useState<ReadonlySet<string>>(() => new Set());
   const [removeTarget, setRemoveTarget] = useState<
     { kind: 'attached'; file: Attachment } | { kind: 'pending'; entry: NoteAttachmentEntry } | null
   >(null);
   const [removeSessionId, setRemoveSessionId] = useState(0);
   const downloadAttempt = useRef<DownloadAttempt | null>(null);
   const downloadGeneration = useRef(0);
+  const attachButtonRef = useRef<HTMLButtonElement | null>(null);
+  const policyRetryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const filesRetryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const filesHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const policyRetryPendingRef = useRef(false);
+  const filesRetryPendingRef = useRef(false);
+  const policyRetryFailedRef = useRef(policyError);
+  const filesRetryFailedRef = useRef(filesError);
+  const latestRetryErrorsRef = useRef({ policy: policyError, files: filesError });
+  const retryingUploadEntriesRef = useRef(new Map<string, NoteAttachmentEntry>());
+  const removalFocusIntentRef = useRef<RemovalFocusIntent | null>(null);
+  const { request } = useFocusHandoff();
   const previewOpener = useRef<HTMLElement | null>(null);
   const filesSection = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -244,6 +286,25 @@ export function NoteFilesSection({
       ownerRevision,
     };
   }, [noteId, files, filesLoading, filesError, phase, verifiedUserId, epoch, ownerRevision]);
+  useLayoutEffect(() => {
+    latestRetryErrorsRef.current = { policy: policyError, files: filesError };
+    if (!policyRetryPendingRef.current) policyRetryFailedRef.current = policyError;
+    if (!filesRetryPendingRef.current) filesRetryFailedRef.current = filesError;
+    const retrying = retryingUploadEntriesRef.current;
+    let changed = false;
+    for (const [entryId, startingEntry] of retrying) {
+      const current = entries.find((entry) => entry.id === entryId);
+      if (
+        !current ||
+        (current !== startingEntry &&
+          ['attached', 'expired', 'failed', 'outcome-unknown'].includes(current.phase))
+      ) {
+        retrying.delete(entryId);
+        changed = true;
+      }
+    }
+    if (changed) setRetryingUploadIds(new Set(retrying.keys()));
+  }, [entries, filesError, policyError]);
 
   const revokeAttemptUrl = useCallback((attempt: DownloadAttempt) => {
     if (attempt.revokeTimer !== null) {
@@ -342,12 +403,29 @@ export function NoteFilesSection({
       entry.phase !== 'attached' &&
       (entry.phase === 'outcome-unknown' || !files.some((file) => file.fileId === entry.fileId))
   );
-  const pickerDisabled = policyLoading || policyError || !policy || disabled;
   const sessionVerified =
     phase === 'verified' &&
     verifiedUserId !== null &&
     getCurrentSessionEpoch() === epoch &&
     getCurrentOwnerRevision() === ownerRevision;
+  const pickerRulesUnavailable = policyError || (!policyLoading && !policy);
+  const pickerPending = disabled || !sessionVerified || policyLoading;
+  const pickerBlocked = pickerPending || pickerRulesUnavailable;
+
+  function resolveAttachFilesTarget(): HTMLElement | null {
+    const attachButton = attachButtonRef.current;
+    if (attachButton?.disabled) return policyRetryButtonRef.current ?? filesHeadingRef.current;
+    return attachButton ?? filesHeadingRef.current;
+  }
+
+  function shouldHandoffRemoval(source: HTMLButtonElement): boolean {
+    const active = document.activeElement;
+    return (
+      active === document.body ||
+      active === source ||
+      (active instanceof Node && source.closest('dialog')?.contains(active) === true)
+    );
+  }
   const currentDownloadError =
     downloadError &&
     downloadError.noteId === noteId &&
@@ -427,12 +505,12 @@ export function NoteFilesSection({
   });
 
   function chooseFiles() {
-    if (!pickerDisabled) inputRef.current?.click();
+    if (!pickerBlocked) inputRef.current?.click();
   }
 
   function selectFiles(files: FileList | File[]) {
     const selected = Array.from(files);
-    if (selected.length > 0 && !pickerDisabled) onFilesSelected(selected);
+    if (selected.length > 0 && !pickerBlocked) onFilesSelected(selected);
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
@@ -444,10 +522,111 @@ export function NoteFilesSection({
   function openRemovalDialog(
     target: { kind: 'attached'; file: Attachment } | { kind: 'pending'; entry: NoteAttachmentEntry }
   ) {
+    removalFocusIntentRef.current = null;
     setSelectedPreview(null);
     previewOpener.current = null;
     setRemoveSessionId((current) => current + 1);
     setRemoveTarget(target);
+  }
+
+  function removalNeighbourIds(fileId: string): string[] {
+    const index = files.findIndex((file) => file.fileId === fileId);
+    if (index < 0) return [];
+    return [files[index + 1]?.fileId, files[index - 1]?.fileId].filter(
+      (candidate): candidate is string => candidate !== undefined
+    );
+  }
+
+  function restoreAfterRemoval(): void {
+    const intent = removalFocusIntentRef.current;
+    removalFocusIntentRef.current = null;
+    if (!intent?.shouldHandoff) return;
+    request(() => {
+      for (const fileId of intent.candidateFileIds) {
+        const preview = findAttachmentPreview(fileId);
+        if (preview) return preview;
+      }
+      return resolveAttachFilesTarget();
+    });
+  }
+
+  async function confirmRemoval(source: HTMLButtonElement): Promise<boolean> {
+    const target = removeTarget;
+    if (!target) return true;
+    const candidateFileIds =
+      target.kind === 'attached' ? removalNeighbourIds(target.file.fileId) : [];
+    if (target.kind === 'pending') {
+      onAbandon(target.entry.id);
+      removalFocusIntentRef.current = {
+        candidateFileIds: [],
+        shouldHandoff: shouldHandoffRemoval(source),
+      };
+      setRemoveTarget(null);
+      return true;
+    }
+    if (noteId === null) return false;
+    const removed = await onRemove(noteId, target.file.fileId);
+    if (removed) {
+      removalFocusIntentRef.current = {
+        candidateFileIds,
+        shouldHandoff: shouldHandoffRemoval(source),
+      };
+      setRemoveTarget(null);
+    }
+    return removed;
+  }
+
+  async function retryAttachmentRules(): Promise<void> {
+    if (policyRetryPendingRef.current) return;
+    policyRetryPendingRef.current = true;
+    policyRetryFailedRef.current = true;
+    setPolicyRetryPending(true);
+    request(() => {
+      if (policyRetryPendingRef.current) return null;
+      return policyRetryFailedRef.current
+        ? (policyRetryButtonRef.current ?? filesHeadingRef.current)
+        : resolveAttachFilesTarget();
+    });
+    try {
+      const result = await retryPolicy();
+      policyRetryFailedRef.current =
+        retryResultFailed(result) ?? latestRetryErrorsRef.current.policy;
+    } catch {
+      policyRetryFailedRef.current = true;
+    } finally {
+      policyRetryPendingRef.current = false;
+      setPolicyRetryPending(false);
+    }
+  }
+
+  async function retryAttachmentList(): Promise<void> {
+    if (filesRetryPendingRef.current) return;
+    filesRetryPendingRef.current = true;
+    filesRetryFailedRef.current = true;
+    setFilesRetryPending(true);
+    request(() => {
+      if (filesRetryPendingRef.current) return null;
+      return filesRetryFailedRef.current
+        ? (filesRetryButtonRef.current ?? filesHeadingRef.current)
+        : resolveAttachFilesTarget();
+    });
+    try {
+      const result = await retryFiles();
+      filesRetryFailedRef.current = retryResultFailed(result) ?? latestRetryErrorsRef.current.files;
+    } catch {
+      filesRetryFailedRef.current = true;
+    } finally {
+      filesRetryPendingRef.current = false;
+      setFilesRetryPending(false);
+    }
+  }
+
+  function retryUpload(entry: NoteAttachmentEntry): void {
+    if (!entry.retryable || retryingUploadEntriesRef.current.has(entry.id)) return;
+    retryingUploadEntriesRef.current.set(entry.id, entry);
+    setRetryingUploadIds(new Set(retryingUploadEntriesRef.current.keys()));
+    request(resolveAttachFilesTarget);
+    onRetry(entry.id);
   }
 
   function openPreview(file: Attachment) {
@@ -554,23 +733,7 @@ export function NoteFilesSection({
     }
   }
 
-  async function confirmRemoval(): Promise<boolean> {
-    const target = removeTarget;
-    if (!target) return true;
-    if (target.kind === 'pending') {
-      onAbandon(target.entry.id);
-      setRemoveTarget(null);
-      return true;
-    }
-    if (noteId === null) return false;
-    const removed = await onRemove(noteId, target.file.fileId);
-    if (removed) setRemoveTarget(null);
-    return removed;
-  }
-
-  const policyMessage = policy
-    ? `Up to ${formatMaxSize(policy.maxFileSizeBytes)} per file${supportedFormatSummary(policy.supportedFormats) ? ` · ${supportedFormatSummary(policy.supportedFormats)}` : ''}`
-    : null;
+  const policyMessage = getPolicyMessage(policy);
 
   return (
     <section
@@ -593,13 +756,22 @@ export function NoteFilesSection({
       />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2
+          ref={filesHeadingRef}
           tabIndex={-1}
           className="flex items-center gap-2 text-base font-semibold text-foreground"
         >
           <Paperclip aria-hidden="true" className="size-4" />
           Files <span className="text-sm font-normal text-muted-foreground">{files.length}</span>
         </h2>
-        <Button type="button" variant="outline" disabled={pickerDisabled} onClick={chooseFiles}>
+        <Button
+          ref={attachButtonRef}
+          type="button"
+          variant="outline"
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          disabled={pickerRulesUnavailable}
+          aria-disabled={pickerPending || undefined}
+          onClick={chooseFiles}
+        >
           <Plus aria-hidden="true" />
           Attach files
         </Button>
@@ -608,18 +780,30 @@ export function NoteFilesSection({
         {policyLoading && 'Loading file rules…'}
         {policyMessage}
       </p>
-      {policyError && (
+      {(policyError || policyRetryPending) && (
         <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
           <p>File rules are unavailable. Try again before attaching files.</p>
-          <button type="button" className="underline" onClick={retryPolicy}>
+          <button
+            ref={policyRetryButtonRef}
+            type="button"
+            className="underline aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            aria-disabled={policyRetryPending || undefined}
+            onClick={() => void retryAttachmentRules()}
+          >
             Retry attachment rules
           </button>
         </div>
       )}
-      {filesError && (
+      {(filesError || filesRetryPending) && (
         <div role="alert" className="mt-4 flex flex-wrap items-center gap-2 text-sm">
           <p>We couldn’t load files for this note.</p>
-          <button type="button" className="underline" onClick={retryFiles}>
+          <button
+            ref={filesRetryButtonRef}
+            type="button"
+            className="underline aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            aria-disabled={filesRetryPending || undefined}
+            onClick={() => void retryAttachmentList()}
+          >
             Retry loading files
           </button>
         </div>
@@ -636,7 +820,7 @@ export function NoteFilesSection({
             key={file.fileId}
             attachment={file}
             downloading={downloadedFileId === file.fileId}
-            downloadDisabled={downloadedFileId !== null || !sessionVerified}
+            downloadPending={downloadedFileId !== null}
             disabled={disabled || !sessionVerified}
             onPreview={() => openPreview(file)}
             onDownload={() => void download(file)}
@@ -660,7 +844,8 @@ export function NoteFilesSection({
           }}
           onRetry={previewRequest.retry}
           downloading={downloadedFileId === selectedAttachment.fileId}
-          downloadDisabled={downloadedFileId !== null || !sessionVerified}
+          downloadPending={downloadedFileId !== null}
+          downloadDisabled={disabled || !sessionVerified}
           downloadError={
             currentDownloadError?.fileId === selectedAttachment.fileId
               ? currentDownloadError.message
@@ -710,12 +895,13 @@ export function NoteFilesSection({
                     />
                   )}
                 </span>
-                {entry.retryable && (
+                {(entry.retryable || retryingUploadIds.has(entry.id)) && (
                   <button
                     type="button"
-                    className="min-h-8 rounded px-2 text-sm underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="min-h-8 rounded px-2 text-sm underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                     aria-label={`Retry upload ${entry.filename}`}
-                    onClick={() => onRetry(entry.id)}
+                    aria-disabled={retryingUploadIds.has(entry.id) || undefined}
+                    onClick={() => retryUpload(entry)}
                   >
                     Retry
                   </button>
@@ -738,10 +924,10 @@ export function NoteFilesSection({
       <div
         role="group"
         aria-label="Drop files here"
-        className={`mt-4 flex min-h-14 items-center justify-center rounded-md border border-dashed px-4 py-3 text-center text-sm text-muted-foreground transition-colors ${dropActive ? 'border-primary bg-muted/60' : 'border-border'} ${pickerDisabled ? 'opacity-60' : ''}`}
+        className={`mt-4 flex min-h-14 items-center justify-center rounded-md border border-dashed px-4 py-3 text-center text-sm text-muted-foreground transition-colors ${dropActive ? 'border-primary bg-muted/60' : 'border-border'} ${pickerBlocked ? 'opacity-60' : ''}`}
         onDragEnter={(event) => {
           event.preventDefault();
-          if (!pickerDisabled) setDropActive(true);
+          if (!pickerBlocked) setDropActive(true);
         }}
         onDragOver={(event) => event.preventDefault()}
         onDragLeave={(event) => {
@@ -762,6 +948,7 @@ export function NoteFilesSection({
         sessionId={removeSessionId}
         onCancel={() => setRemoveTarget(null)}
         onConfirm={confirmRemoval}
+        onRestoreFocus={restoreAfterRemoval}
       />
     </section>
   );

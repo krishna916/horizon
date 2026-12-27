@@ -136,11 +136,8 @@ test(
       })
       .toEqual(expect.any(String));
     await expect(page.getByRole('button', { name: 'Active 0', exact: true })).toBeVisible();
-    // known defect #144: Archive can remove the activated control and leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after archiving Note from Cards',
-      allowBodyFocus: true,
-    });
+    await expect(page.getByRole('button', { name: 'Active 0', exact: true })).toBeFocused();
+    await expectUiInvariants(page, { step: 'after archiving Note from Cards' });
 
     await page.reload();
     await selectCollection(page, 'Archived', 1, { allowBodyFocus: true });
@@ -201,11 +198,8 @@ test(
       })
       .toEqual(expect.any(String));
     await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeVisible();
-    // known defect #144: Archive can remove the activated control and leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after archiving Note from editor',
-      allowBodyFocus: true,
-    });
+    await expect(page.getByRole('button', { name: 'Restore from Archive' })).toBeFocused();
+    await expectUiInvariants(page, { step: 'after archiving Note from editor' });
 
     await page.reload();
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(title);
@@ -386,11 +380,8 @@ test(
         return result.status === 200 ? result.note?.archivedAt : null;
       })
       .toEqual(expect.any(String));
-    // known defect #144: Archive can remove the activated control and leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after archiving Note before Undo coverage',
-      allowBodyFocus: true,
-    });
+    await expect(noteLinkInList(page, 'Notes cards', activeTitle)).toBeFocused();
+    await expectUiInvariants(page, { step: 'after archiving Note before Undo coverage' });
     const archivedBeforeTrash = await requireNote(api, archivedCreated.id);
     const originalArchivedAt = archivedBeforeTrash.archivedAt;
 
@@ -403,11 +394,8 @@ test(
     await expect(archivedUndo).toBeVisible();
     await archivedUndo.click();
     await expectNoteEventually(api, archivedCreated.id, { archivedAt: originalArchivedAt });
-    // known defect #144: toast Undo can leave focus on body after the toast unmounts.
-    await expectUiInvariants(page, {
-      step: 'after restoring archived Note with Undo',
-      allowBodyFocus: true,
-    });
+    await expect(noteLinkInList(page, 'Notes cards', archivedTitle)).toBeFocused();
+    await expectUiInvariants(page, { step: 'after restoring archived Note with Undo' });
     await page.reload();
     await selectCollection(page, 'Archived', 1, { allowBodyFocus: true });
     await expect(noteLinkInList(page, 'Notes cards', archivedTitle)).toBeVisible();
@@ -421,11 +409,8 @@ test(
     await expect(activeUndo).toBeVisible();
     await activeUndo.click();
     await expectNoteEventually(api, activeCreated.id, { archivedAt: null });
-    // known defect #144: toast Undo can leave focus on body after the toast unmounts.
-    await expectUiInvariants(page, {
-      step: 'after restoring active Note with Undo',
-      allowBodyFocus: true,
-    });
+    await expect(noteLinkInList(page, 'Notes cards', activeTitle)).toBeFocused();
+    await expectUiInvariants(page, { step: 'after restoring active Note with Undo' });
     await page.reload();
     await selectCollection(page, 'Active', 1, { allowBodyFocus: true });
     await expect(noteLinkInList(page, 'Notes cards', activeTitle)).toBeVisible();
@@ -465,9 +450,9 @@ test(
   }
 );
 
-// Known defect #144 (GitHub issue #144): toast Undo can leave focus on body.
-test.fail(
-  'moves focus off body after using the Note deletion toast Undo',
+test(
+  'focuses the restored Note after using the Note deletion toast Undo',
+  { tag: ['@BUG-144.41'] },
   async ({ api, page }) => {
     const title = uniqueTitle('Note Undo focus');
     const created = await api.createNote({ title });
@@ -485,10 +470,6 @@ test.fail(
     await expect(undo).toBeVisible();
     await undo.click();
     await expectNoteEventually(api, created.id, { archivedAt: null });
-    expect(
-      await page.evaluate(
-        () => document.activeElement === document.body || document.activeElement === null
-      )
-    ).toBe(false);
+    await expect(noteLinkInList(page, 'Notes cards', title)).toBeFocused();
   }
 );

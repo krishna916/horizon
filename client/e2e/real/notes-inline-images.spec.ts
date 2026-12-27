@@ -589,11 +589,8 @@ test(
 
     const restoredHeading = page.getByRole('heading', { name: title, exact: true });
     await expect(restoredHeading).toBeVisible();
-    // known defect #144: Undo can leave focus on body after restoring the Note.
-    await expectUiInvariants(page, {
-      step: 'after restoring inline image Note from Trash',
-      allowBodyFocus: true,
-    });
+    await expect(page.getByRole('link', { name: title })).toBeFocused();
+    await expectUiInvariants(page, { step: 'after restoring inline image Note from Trash' });
     await restoredHeading.click();
     await expect(page).toHaveURL(new RegExp(`/notes/${noteId}$`));
     await expect(page.getByRole('button', { name: 'Back to Notes', exact: true })).toBeFocused();

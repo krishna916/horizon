@@ -182,13 +182,15 @@ describe('NoteFilesSection', () => {
     expect(screen.getByText('Checking upload status · 1 KB')).toBeInTheDocument();
   });
 
-  it('fails closed while policy is unavailable and provides a retry', () => {
+  it('fails closed while policy is unavailable and provides a retry', async () => {
     const { props } = renderFiles({ policy: null, policyError: true });
 
     expect(screen.getByRole('alert')).toHaveTextContent(/file rules are unavailable/i);
     expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry attachment rules' }));
+    const retry = screen.getByRole('button', { name: 'Retry attachment rules' });
+    fireEvent.click(retry);
     expect(props.retryPolicy).toHaveBeenCalledOnce();
+    await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled', 'true'));
   });
 
   it('sends multi-select and drop files to independent upload entries', () => {
@@ -283,6 +285,117 @@ describe('NoteFilesSection', () => {
     expect(dropTarget).not.toHaveClass('border-primary');
   });
 
+  it('keeps Attach files natively enabled but aria-disabled during session and rules loading', () => {
+    const inputClick = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    const { rerender, props } = renderFiles({ files: [], policy: null, policyLoading: true });
+    const attach = screen.getByRole('button', { name: 'Attach files' });
+
+    expect(attach).toHaveAttribute('aria-disabled', 'true');
+    expect((attach as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(attach);
+    expect(inputClick).not.toHaveBeenCalled();
+
+    authSessionState.value = {
+      phase: 'verifying',
+      verifiedUserId: null,
+      ownerRevision: 0,
+      epoch: 1,
+      verifySession: vi.fn(),
+    };
+    setCurrentSessionEpoch(1);
+    rerender(<NoteFilesSection {...props} policy={policy} policyLoading={false} />);
+    expect(attach).toHaveAttribute('aria-disabled', 'true');
+    expect((attach as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(attach);
+    expect(inputClick).not.toHaveBeenCalled();
+  });
+
+  it('keeps Retry attachment rules focused on failure and moves to Attach files on success', async () => {
+    let succeed = false;
+    let updateToSuccess = () => {};
+    const retryPolicy = vi.fn(async () => {
+      if (succeed) updateToSuccess();
+    });
+    const rendered = renderFiles({ policyError: true, retryPolicy });
+    updateToSuccess = () =>
+      rendered.rerender(
+        <NoteFilesSection
+          {...rendered.props}
+          policy={policy}
+          policyError={false}
+          policyLoading={false}
+        />
+      );
+
+    const retry = screen.getByRole('button', { name: 'Retry attachment rules' });
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() => expect(retryPolicy).toHaveBeenCalledOnce());
+    await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled', 'true'));
+    expect(retry).toHaveFocus();
+
+    succeed = true;
+    fireEvent.click(retry);
+    await waitFor(() => expect(retryPolicy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
+  });
+
+  it('keeps Retry loading files focused on failure and moves to Attach files on success', async () => {
+    let succeed = false;
+    let updateToSuccess = () => {};
+    const retryFiles = vi.fn(async () => {
+      if (succeed) updateToSuccess();
+    });
+    const rendered = renderFiles({ filesError: true, retryFiles });
+    updateToSuccess = () =>
+      rendered.rerender(
+        <NoteFilesSection {...rendered.props} filesError={false} filesLoading={false} />
+      );
+
+    const retry = screen.getByRole('button', { name: 'Retry loading files' });
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() => expect(retryFiles).toHaveBeenCalledOnce());
+    await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled', 'true'));
+    expect(retry).toHaveFocus();
+
+    succeed = true;
+    fireEvent.click(retry);
+    await waitFor(() => expect(retryFiles).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
+  });
+
+  it('does not steal focus after a held attachment-rules retry succeeds', async () => {
+    let resolveRetry!: () => void;
+    const pendingRetry = new Promise<void>((resolve) => {
+      resolveRetry = resolve;
+    });
+    const retryPolicy = vi.fn(() => pendingRetry);
+    const rendered = renderFiles({ policyError: true, retryPolicy });
+    const retry = screen.getByRole('button', { name: 'Retry attachment rules' });
+    retry.focus();
+    fireEvent.click(retry);
+
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    rendered.rerender(
+      <NoteFilesSection
+        {...rendered.props}
+        policy={policy}
+        policyError={false}
+        policyLoading={false}
+      />
+    );
+    await act(async () => resolveRetry());
+
+    expect(outside).toHaveFocus();
+    expect(retryPolicy).toHaveBeenCalledOnce();
+    outside.remove();
+  });
+
   it('formats small policy limits and omits empty format groups', () => {
     const { rerender, props } = renderFiles({
       files: [],
@@ -318,7 +431,7 @@ describe('NoteFilesSection', () => {
     expect(screen.getByText('itinerary.pdf')).toBeInTheDocument();
   });
 
-  it('keeps other download buttons disabled while one download is in flight', async () => {
+  it('keeps download buttons aria-disabled and natively enabled while one download is in flight', async () => {
     const { noteAttachmentApi } = await import('./attachmentApi');
     let resolveDownload!: (response: { data: Blob }) => void;
     const pendingDownload = new Promise<{ data: Blob }>((resolve) => {
@@ -332,13 +445,77 @@ describe('NoteFilesSection', () => {
     };
     renderFiles({ files: [attachment, secondAttachment] });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
+    const firstDownload = screen.getByRole('button', { name: 'Download itinerary.pdf' });
+    firstDownload.focus();
+    fireEvent.click(firstDownload);
 
-    expect(screen.getByRole('button', { name: 'Download itinerary.pdf' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Download agenda.pdf' })).toBeDisabled();
+    const secondDownload = screen.getByRole('button', { name: 'Download agenda.pdf' });
+    for (const button of [firstDownload, secondDownload]) {
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      expect((button as HTMLButtonElement).disabled).toBe(false);
+    }
+    expect(firstDownload).toHaveFocus();
+    fireEvent.click(secondDownload);
+    expect(noteAttachmentApi.download).toHaveBeenCalledOnce();
     await act(async () => {
       resolveDownload(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
     });
+  });
+
+  it('hands removal focus off when Cancel owns focus as the dialog closes', async () => {
+    let resolveRemoval!: (removed: boolean) => void;
+    const pendingRemoval = new Promise<boolean>((resolve) => {
+      resolveRemoval = resolve;
+    });
+    const rendered = renderFiles({ onRemove: vi.fn(() => pendingRemoval) });
+
+    const opener = screen.getByRole('button', { name: 'Remove itinerary.pdf' });
+    opener.focus();
+    fireEvent.click(opener);
+    const remove = screen.getByRole('button', { name: 'Remove file' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    remove.focus();
+    fireEvent.click(remove);
+    await waitFor(() => expect(rendered.props.onRemove).toHaveBeenCalledOnce());
+    fireEvent.keyDown(remove, { key: 'Tab', shiftKey: true });
+    cancel.focus();
+
+    await act(async () => resolveRemoval(true));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
+  });
+
+  it('falls back to attachment rules when file loading succeeds but rules remain unavailable', async () => {
+    let updateToSuccess = () => {};
+    const retryFiles = vi.fn(async () => updateToSuccess());
+    const rendered = renderFiles({ filesError: true, policyError: true, retryFiles });
+    updateToSuccess = () =>
+      rendered.rerender(
+        <NoteFilesSection {...rendered.props} filesError={false} filesLoading={false} />
+      );
+    const retry = screen.getByRole('button', { name: 'Retry loading files' });
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(retryFiles).toHaveBeenCalledOnce());
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Retry attachment rules' })).toHaveFocus()
+    );
+  });
+
+  it('hands removal focus to attachment rules when the only file leaves and rules are unavailable', async () => {
+    renderFiles({ files: [attachment], policyError: true, onRemove: vi.fn(async () => true) });
+
+    const remove = screen.getByRole('button', { name: 'Remove itinerary.pdf' });
+    remove.focus();
+    fireEvent.click(remove);
+    const confirm = screen.getByRole('button', { name: 'Remove file' });
+    confirm.focus();
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Retry attachment rules' })).toHaveFocus()
+    );
   });
 
   it('keeps the removal dialog open while confirmation is in flight', async () => {
@@ -346,18 +523,142 @@ describe('NoteFilesSection', () => {
     const pendingRemoval = new Promise<boolean>((resolve) => {
       resolveRemoval = resolve;
     });
-    renderFiles({ onRemove: vi.fn(() => pendingRemoval) });
+    const onRemove = vi.fn(() => pendingRemoval);
+    renderFiles({ onRemove });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remove itinerary.pdf' }));
+    const opener = screen.getByRole('button', { name: 'Remove itinerary.pdf' });
+    opener.focus();
+    fireEvent.click(opener);
     const dialog = screen.getByRole('alertdialog', { name: 'Remove this file?' });
-    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Removing…' })).toBeDisabled());
+    const remove = screen.getByRole('button', { name: 'Remove file' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    remove.focus();
+    fireEvent.click(remove);
+    fireEvent.click(remove);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Removing…' })).toBe(remove));
+    expect(remove).toHaveAttribute('aria-disabled', 'true');
+    expect((remove as HTMLButtonElement).disabled).toBe(false);
+    expect(cancel).toHaveAttribute('aria-disabled', 'true');
+    expect((cancel as HTMLButtonElement).disabled).toBe(false);
+    expect(onRemove).toHaveBeenCalledOnce();
 
     fireEvent.keyDown(dialog, { key: 'Escape' });
 
     expect(screen.getByRole('alertdialog', { name: 'Remove this file?' })).toBeInTheDocument();
-    resolveRemoval(false);
+    await act(async () => resolveRemoval(false));
     expect(await screen.findByRole('alert')).toHaveTextContent(/couldn’t remove/i);
+    const retryRemove = screen.getByRole('button', { name: 'Remove file' });
+    await waitFor(() => expect(retryRemove).toHaveFocus());
+  });
+
+  it('hands a successful middle-file removal to the next file Preview', async () => {
+    const previous: Attachment = {
+      ...attachment,
+      fileId: 'file-previous',
+      originalFilename: 'a.pdf',
+    };
+    const next: Attachment = { ...attachment, fileId: 'file-next', originalFilename: 'c.pdf' };
+    let resolveRemoval!: (removed: boolean) => void;
+    const pendingRemoval = new Promise<boolean>((resolve) => {
+      resolveRemoval = resolve;
+    });
+    const onRemove = vi.fn(() => pendingRemoval);
+    const rendered = renderFiles({ files: [previous, attachment, next], onRemove });
+
+    const opener = screen.getByRole('button', { name: 'Remove itinerary.pdf' });
+    opener.focus();
+    fireEvent.click(opener);
+    const remove = screen.getByRole('button', { name: 'Remove file' });
+    remove.focus();
+    fireEvent.click(remove);
+    await waitFor(() => expect(onRemove).toHaveBeenCalledOnce());
+    rendered.rerender(<NoteFilesSection {...rendered.props} files={[previous, next]} />);
+    await act(async () => resolveRemoval(true));
+
+    const nextPreview = screen.getByRole('button', { name: 'Preview c.pdf' });
+    await waitFor(() => expect(nextPreview).toHaveFocus());
+  });
+
+  it('resolves removal neighbours by file id and skips a neighbour that left', async () => {
+    const previous: Attachment = {
+      ...attachment,
+      fileId: 'file-previous',
+      originalFilename: 'a.pdf',
+    };
+    const next: Attachment = { ...attachment, fileId: 'file-next', originalFilename: 'c.pdf' };
+    let resolveRemoval!: (removed: boolean) => void;
+    const pendingRemoval = new Promise<boolean>((resolve) => {
+      resolveRemoval = resolve;
+    });
+    const onRemove = vi.fn(() => pendingRemoval);
+    const rendered = renderFiles({ files: [previous, attachment, next], onRemove });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove itinerary.pdf' }));
+    const remove = screen.getByRole('button', { name: 'Remove file' });
+    remove.focus();
+    fireEvent.click(remove);
+    await waitFor(() => expect(onRemove).toHaveBeenCalledOnce());
+    rendered.rerender(<NoteFilesSection {...rendered.props} files={[previous]} />);
+    await act(async () => resolveRemoval(true));
+
+    const previousPreview = screen.getByRole('button', { name: 'Preview a.pdf' });
+    await waitFor(() => expect(previousPreview).toHaveFocus());
+  });
+
+  it('hands removal of the only file to Attach files', async () => {
+    const onRemove = vi.fn(async () => true);
+    renderFiles({ files: [attachment], onRemove });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove itinerary.pdf' }));
+    const remove = screen.getByRole('button', { name: 'Remove file' });
+    remove.focus();
+    fireEvent.click(remove);
+
+    await waitFor(() => expect(onRemove).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
+  });
+
+  it('falls back to the Files heading when attachment rules disable Attach files without a retry control', async () => {
+    renderFiles({
+      files: [attachment],
+      policy: null,
+      policyLoading: false,
+      policyError: false,
+      onRemove: vi.fn(async () => true),
+    });
+
+    const remove = screen.getByRole('button', { name: 'Remove itinerary.pdf' });
+    remove.focus();
+    fireEvent.click(remove);
+    const confirm = screen.getByRole('button', { name: 'Remove file' });
+    confirm.focus();
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Files 1' })).toHaveFocus());
+  });
+
+  it('does not steal focus after a held file removal succeeds', async () => {
+    let resolveRemoval!: (removed: boolean) => void;
+    const pendingRemoval = new Promise<boolean>((resolve) => {
+      resolveRemoval = resolve;
+    });
+    const onRemove = vi.fn(() => pendingRemoval);
+    renderFiles({ onRemove });
+
+    const opener = screen.getByRole('button', { name: 'Remove itinerary.pdf' });
+    opener.focus();
+    fireEvent.click(opener);
+    const remove = screen.getByRole('button', { name: 'Remove file' });
+    remove.focus();
+    fireEvent.click(remove);
+    await waitFor(() => expect(onRemove).toHaveBeenCalledOnce());
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    await act(async () => resolveRemoval(true));
+
+    expect(outside).toHaveFocus();
+    outside.remove();
   });
 
   it('clears a prior removal error when a new dialog session opens', async () => {
@@ -396,29 +697,41 @@ describe('NoteFilesSection', () => {
     await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:private-download'));
   });
 
-  it('reports download failures and dismisses a failed pending upload locally', async () => {
+  it('hands upload Retry and Discard focus to Attach files', async () => {
     const { noteAttachmentApi } = await import('./attachmentApi');
     vi.spyOn(noteAttachmentApi, 'download').mockRejectedValue(new Error('offline'));
+    const onRetry = vi.fn();
     const { props } = renderFiles({
-      entries: [entry({ retryable: false })],
+      entries: [entry()],
+      onRetry,
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
     expect(await screen.findByText('We couldn’t download itinerary.pdf.')).toBeInTheDocument();
 
+    const retry = screen.getByRole('button', { name: 'Retry upload research.md' });
+    retry.focus();
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(onRetry).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
+
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss upload research.md' }));
     fireEvent.click(screen.getByRole('button', { name: 'Discard upload' }));
     await waitFor(() => expect(props.onAbandon).toHaveBeenCalledWith('upload-1'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
-  it('shows loading and retryable attachment-list failures', () => {
+  it('shows loading and retryable attachment-list failures', async () => {
     const { props, rerender } = renderFiles({ files: [], filesLoading: true });
     expect(screen.getByText(/Loading files/)).toBeInTheDocument();
     rerender(<NoteFilesSection {...props} filesLoading={false} filesError />);
     expect(screen.getByRole('alert')).toHaveTextContent(/couldn’t load files/i);
-    fireEvent.click(screen.getByRole('button', { name: 'Retry loading files' }));
+    const retry = screen.getByRole('button', { name: 'Retry loading files' });
+    fireEvent.click(retry);
     expect(props.retryFiles).toHaveBeenCalledOnce();
+    await waitFor(() => expect(retry).not.toHaveAttribute('aria-disabled', 'true'));
   });
 
   it('opens only the selected finalized file from its accessible filename action', async () => {
@@ -471,13 +784,13 @@ describe('NoteFilesSection', () => {
     expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus();
   });
 
-  it('falls back to the Files heading when every Files action is disabled', async () => {
+  it('focuses Attach files when lifecycle work blocks file actions', async () => {
     const { dialog, rerenderFiles } = await openAuthorizedPdfPreview();
 
     rerenderFiles({ disabled: true });
 
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    expect(screen.getByRole('heading', { name: 'Files 1' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus();
   });
 
   it('keeps row Download and Remove actions independent from opening a preview', async () => {
@@ -608,7 +921,10 @@ describe('NoteFilesSection', () => {
     await waitFor(() => expect(preview).toHaveBeenCalledOnce());
 
     const modalDownload = screen.getByRole('button', { name: 'Download original' });
-    expect(modalDownload).toBeDisabled();
+    expect(modalDownload).toHaveAttribute('aria-disabled', 'true');
+    expect((modalDownload as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(modalDownload);
+    expect(download).toHaveBeenCalledOnce();
     expect(screen.queryByText(/preparing original download/i)).not.toBeInTheDocument();
 
     await act(async () => {
@@ -772,7 +1088,8 @@ describe('NoteFilesSection', () => {
       screen.queryByTitle(`PDF preview: ${attachment.originalFilename}`)
     ).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Download original' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Download itinerary.pdf' })).toBeDisabled();
+    const activeDownload = screen.getByRole('button', { name: 'Download itinerary.pdf' });
+    expect(activeDownload).toBeDisabled();
     expect(closeButton).toHaveFocus();
     expect(requestSignal?.aborted).toBe(true);
     expect(harness.revokeObjectURL).toHaveBeenCalledWith(originalPreviewUrl);
@@ -1159,13 +1476,16 @@ describe('NoteFilesSection', () => {
     expect(firstSignal?.aborted).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Download itinerary.pdf' }));
     expect(download).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole('button', { name: 'Download itinerary.pdf' })).toBeDisabled();
+    const activeDownload = screen.getByRole('button', { name: 'Download itinerary.pdf' });
+    expect(activeDownload).toHaveAttribute('aria-disabled', 'true');
+    expect((activeDownload as HTMLButtonElement).disabled).toBe(false);
 
     await act(async () => {
       resolveFirst(blobResponse(blobOfSize(attachment.sizeBytes)) as never);
       await first;
     });
-    expect(screen.getByRole('button', { name: 'Download itinerary.pdf' })).toBeDisabled();
+    expect(activeDownload).toHaveAttribute('aria-disabled', 'true');
+    expect((activeDownload as HTMLButtonElement).disabled).toBe(false);
     expect(click).not.toHaveBeenCalled();
     await act(async () => {
       resolveSecond(blobResponse(blobOfSize(attachment.sizeBytes)) as never);

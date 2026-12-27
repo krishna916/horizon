@@ -112,6 +112,51 @@ describe('TagSelector', () => {
     expect(input).toHaveFocus();
   });
 
+  it('keeps tag controls natively enabled but blocks every action during a passing lock', async () => {
+    vi.mocked(tagApi.suggest).mockResolvedValue(response([{ id: 12, name: 'Planning' }]) as never);
+    const onChange = vi.fn();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const renderLockedState = (locked = false) => (
+      <QueryClientProvider client={queryClient}>
+        <TagSelector
+          value={[{ id: 13 }]}
+          knownTags={[
+            { id: 12, name: 'Planning' },
+            { id: 13, name: 'Research' },
+          ]}
+          onChange={onChange}
+          userId={7}
+          locked={locked}
+        />
+      </QueryClientProvider>
+    );
+    const rendered = render(renderLockedState());
+    const input = screen.getByRole('combobox', { name: 'Add tags' });
+    fireEvent.change(input, { target: { value: 'plan' } });
+    const option = await screen.findByRole('option', { name: 'Planning' });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+
+    rendered.rerender(renderLockedState(true));
+
+    const lockedInput = screen.getByRole('combobox', { name: 'Add tags' });
+    const remove = screen.getByRole('button', { name: 'Remove tag Research' });
+    expect(lockedInput).toHaveValue('plan');
+    expect(lockedInput).toHaveAttribute('aria-disabled', 'true');
+    expect(lockedInput).toHaveProperty('readOnly', true);
+    expect(lockedInput).toHaveProperty('disabled', false);
+    expect(remove).toHaveAttribute('aria-disabled', 'true');
+    expect(remove).toHaveProperty('disabled', false);
+
+    fireEvent.keyDown(lockedInput, { key: 'Enter' });
+    fireEvent.click(option);
+    fireEvent.click(remove);
+
+    expect(lockedInput).toHaveValue('plan');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('handles Escape for suggestions before the Task overlay, then lets the next Escape close it', async () => {
     vi.mocked(tagApi.suggest).mockResolvedValue(response([{ id: 12, name: 'Planning' }]) as never);
     const queryClient = new QueryClient({

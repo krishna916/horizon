@@ -11,7 +11,7 @@ function formatSize(bytes: number): string {
 export function AttachmentRow({
   attachment,
   downloading,
-  downloadDisabled,
+  downloadPending,
   disabled,
   onPreview,
   onDownload,
@@ -19,14 +19,17 @@ export function AttachmentRow({
 }: {
   readonly attachment: Attachment;
   readonly downloading: boolean;
-  readonly downloadDisabled?: boolean;
+  readonly downloadPending?: boolean;
   readonly disabled: boolean;
   readonly onPreview: () => void;
   readonly onDownload: () => void;
   readonly onRemove: () => void;
 }) {
   return (
-    <li className="flex min-w-0 items-center gap-3 border-b border-border py-3 last:border-b-0">
+    <li
+      data-note-attachment-id={attachment.fileId}
+      className="flex min-w-0 items-center gap-3 border-b border-border py-3 last:border-b-0"
+    >
       <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
         <FileText aria-hidden="true" className="size-4" />
       </span>
@@ -36,6 +39,7 @@ export function AttachmentRow({
           variant="link"
           className="h-auto max-w-full justify-start truncate p-0 text-left text-sm font-medium whitespace-normal text-foreground"
           aria-label={`Preview ${attachment.originalFilename}`}
+          data-note-attachment-preview
           disabled={disabled}
           onClick={(event) => {
             event.currentTarget.focus();
@@ -52,9 +56,11 @@ export function AttachmentRow({
         type="button"
         size="icon-sm"
         variant="ghost"
+        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         aria-label={`Download ${attachment.originalFilename}`}
         title={`Download ${attachment.originalFilename}`}
-        disabled={disabled || downloading || downloadDisabled}
+        disabled={disabled}
+        aria-disabled={downloading || downloadPending || undefined}
         onClick={onDownload}
       >
         <Download aria-hidden="true" />

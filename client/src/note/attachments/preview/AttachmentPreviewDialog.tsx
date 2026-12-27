@@ -28,6 +28,7 @@ export interface AttachmentPreviewDialogProps {
   readonly onClose: () => void;
   readonly onRetry: () => void;
   readonly downloading: boolean;
+  readonly downloadPending?: boolean;
   readonly downloadDisabled?: boolean;
   readonly downloadError: string | null;
   readonly onDownload: () => void;
@@ -41,6 +42,7 @@ export function AttachmentPreviewDialog({
   onClose,
   onRetry,
   downloading,
+  downloadPending = false,
   downloadDisabled = false,
   downloadError,
   onDownload,
@@ -158,7 +160,15 @@ export function AttachmentPreviewDialog({
         ) : (
           <span aria-hidden="true" />
         )}
-        <Button type="button" disabled={downloading || downloadDisabled} onClick={onDownload}>
+        <Button
+          type="button"
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          disabled={downloadDisabled}
+          aria-disabled={downloading || downloadPending || undefined}
+          onClick={() => {
+            if (!downloading && !downloadPending && !downloadDisabled) onDownload();
+          }}
+        >
           <Download aria-hidden="true" />
           Download original
         </Button>

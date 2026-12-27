@@ -5,16 +5,19 @@ export function useNoteModal(
   open: boolean,
   onCancel: () => void,
   onRestoreFallbackFocus?: () => void,
-  restoreFallbackWhenPreviousFocusIsUnsafe = false
+  restoreFallbackWhenPreviousFocusIsUnsafe = false,
+  restorePreviousFocus = true
 ) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const onCancelRef = useRef(onCancel);
   const onRestoreFallbackFocusRef = useRef(onRestoreFallbackFocus);
+  const restorePreviousFocusRef = useRef(restorePreviousFocus);
 
   useLayoutEffect(() => {
     onCancelRef.current = onCancel;
     onRestoreFallbackFocusRef.current = onRestoreFallbackFocus;
-  }, [onCancel, onRestoreFallbackFocus]);
+    restorePreviousFocusRef.current = restorePreviousFocus;
+  }, [onCancel, onRestoreFallbackFocus, restorePreviousFocus]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -87,6 +90,10 @@ export function useNoteModal(
           openedLocationKey
         )
       ) {
+        return;
+      }
+      if (!restorePreviousFocusRef.current) {
+        onRestoreFallbackFocusRef.current?.();
         return;
       }
       const previousFocusIsSafe =
