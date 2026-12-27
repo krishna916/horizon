@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beginLogoutNavigation, isCurrentLogoutNavigation } from '@/user/logoutNavigation';
 import { NoteEditorNavigationGuard } from './NoteEditorNavigationGuard';
 
 const blockerState = vi.hoisted(() => ({
@@ -721,6 +722,7 @@ describe('NoteEditorNavigationGuard', () => {
   it('moves focus into the leave modal, traps Tab, and lets Escape stay', () => {
     blockerState.status = 'blocked';
     blockerState.nextPathname = '/login';
+    const logoutNavigation = beginLogoutNavigation();
     render(
       <NoteEditorNavigationGuard
         canLeaveNow={() => false}
@@ -742,11 +744,108 @@ describe('NoteEditorNavigationGuard', () => {
     const dialog = screen.getByRole('dialog');
     const stay = screen.getByRole('button', { name: 'Stay' });
     const discard = screen.getByRole('button', { name: 'Discard unsent changes and sign out' });
+    expect(isCurrentLogoutNavigation(logoutNavigation)).toBe(true);
     expect(document.activeElement).toBe(stay);
     fireEvent.keyDown(stay, { key: 'Tab', shiftKey: true });
     expect(document.activeElement).toBe(discard);
     fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(isCurrentLogoutNavigation(logoutNavigation)).toBe(false);
     expect(blockerState.reset).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a pending logout navigation when choosing Stay', () => {
+    blockerState.status = 'blocked';
+    blockerState.nextPathname = '/login';
+    const logoutNavigation = beginLogoutNavigation();
+    render(
+      <NoteEditorNavigationGuard
+        canLeaveNow={() => false}
+        holdQueuedWritesForNavigation={noHold}
+        releaseQueuedWritesForNavigation={noHold}
+        getNavigationSaveStateNow={cleanNavigationState}
+        persistedNoteIdNow={() => null}
+        phase="dirty"
+        writeInFlight={false}
+        outcomeUncertain={false}
+        flush={vi.fn()}
+        retry={vi.fn()}
+        discardDraft={vi.fn()}
+      >
+        <p>Editor</p>
+      </NoteEditorNavigationGuard>
+    );
+
+    expect(isCurrentLogoutNavigation(logoutNavigation)).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
+
+    expect(isCurrentLogoutNavigation(logoutNavigation)).toBe(false);
+    expect(blockerState.reset).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a pending logout navigation current when discarding the Note and proceeding', () => {
+    blockerState.status = 'blocked';
+    blockerState.nextPathname = '/login';
+    const logoutNavigation = beginLogoutNavigation();
+    render(
+      <NoteEditorNavigationGuard
+        canLeaveNow={() => false}
+        holdQueuedWritesForNavigation={noHold}
+        releaseQueuedWritesForNavigation={noHold}
+        getNavigationSaveStateNow={cleanNavigationState}
+        persistedNoteIdNow={() => null}
+        phase="dirty"
+        writeInFlight={false}
+        outcomeUncertain={false}
+        flush={vi.fn()}
+        retry={vi.fn()}
+        discardDraft={vi.fn()}
+      >
+        <p>Editor</p>
+      </NoteEditorNavigationGuard>
+    );
+
+    expect(isCurrentLogoutNavigation(logoutNavigation)).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Discard unsent changes and sign out' }));
+
+    expect(isCurrentLogoutNavigation(logoutNavigation)).toBe(true);
+    expect(blockerState.proceed).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a pending logout navigation current after confirming sign out anyway', () => {
+    blockerState.status = 'blocked';
+    blockerState.nextPathname = '/login';
+    const logoutNavigation = beginLogoutNavigation();
+    render(
+      <NoteEditorNavigationGuard
+        canLeaveNow={() => false}
+        holdQueuedWritesForNavigation={noHold}
+        releaseQueuedWritesForNavigation={noHold}
+        getNavigationSaveStateNow={() => ({
+          writeInFlight: true,
+          outcomeUncertain: false,
+          hasUnsavedChanges: true,
+          persistedNoteId: null,
+        })}
+        persistedNoteIdNow={() => null}
+        phase="saving"
+        writeInFlight
+        outcomeUncertain={false}
+        flush={vi.fn()}
+        retry={vi.fn()}
+        discardDraft={vi.fn()}
+      >
+        <p>Editor</p>
+      </NoteEditorNavigationGuard>
+    );
+
+    expect(isCurrentLogoutNavigation(logoutNavigation)).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out without waiting' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Sign out anyway — changes may already have saved' })
+    );
+
+    expect(isCurrentLogoutNavigation(logoutNavigation)).toBe(true);
+    expect(blockerState.proceed).toHaveBeenCalledOnce();
   });
 
   it('holds queued work before blocking and releases before Stay and Wait actions', async () => {
