@@ -493,9 +493,8 @@ export function NoteLifecycleProvider({
             pending: false,
             error: statesRef.current.get(key)?.error ?? null,
           });
-        } else {
-          if (operation === 'delete')
-            settleInterruptedDelete(requestedOwnerId, ownerRevision, target, preserveNoticeId);
+        } else if (operation === 'delete') {
+          settleInterruptedDelete(requestedOwnerId, ownerRevision, target, preserveNoticeId);
         }
       }
     },

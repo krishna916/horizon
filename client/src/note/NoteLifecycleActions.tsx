@@ -25,11 +25,11 @@ interface NoteLifecycleActionsProps {
 }
 
 function noteIdIn(element: Element | null): number | null {
-  if (!element) return null;
+  if (!(element instanceof HTMLElement)) return null;
   const noteRow = element.matches('[data-note-id]')
     ? element
-    : element.querySelector('[data-note-id]');
-  const noteId = noteRow?.getAttribute('data-note-id');
+    : element.querySelector<HTMLElement>('[data-note-id]');
+  const noteId = noteRow?.dataset.noteId;
   return noteId && /^[1-9]\d*$/.test(noteId) ? Number(noteId) : null;
 }
 

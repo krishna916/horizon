@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import type { AuthSessionPhase } from '@/user/session/AuthSessionProvider';
 import { useNoteList } from './queries';
@@ -20,6 +20,10 @@ import type { NoteNoticeFocusIntent } from './NoteFocusContext';
 const skeletonIds = Array.from({ length: 8 }, (_, index) => `note-skeleton-${index + 1}`);
 type NotesListQuery = ReturnType<typeof useNoteList>;
 
+function incrementRetryRevision(revision: number): number {
+  return revision + 1;
+}
+
 function getMain(element: HTMLElement | null): HTMLElement | null {
   return element?.closest('main') ?? null;
 }
@@ -27,7 +31,7 @@ function getMain(element: HTMLElement | null): HTMLElement | null {
 function findNoteLink(noteId: number): HTMLElement | null {
   for (const candidate of document.querySelectorAll<HTMLElement>('[data-note-id] a[href]')) {
     if (
-      candidate.closest('[data-note-id]')?.getAttribute('data-note-id') === String(noteId) &&
+      candidate.closest<HTMLElement>('[data-note-id]')?.dataset.noteId === String(noteId) &&
       isValidFocusTarget(candidate)
     )
       return candidate;
@@ -384,7 +388,7 @@ export function NotesWorkspacePage() {
   const initialRetryPendingRef = useRef(false);
   const initialRetryFailedRef = useRef(false);
   const listFetchingRef = useRef(query.isFetching);
-  const [, setInitialRetryRevision] = useState(0);
+  const [, incrementInitialRetryRevision] = useReducer(incrementRetryRevision, 0);
   const notes = useMemo(
     () => query.data?.pages.flatMap((page) => page.data.items) ?? [],
     [query.data]
@@ -478,7 +482,7 @@ export function NotesWorkspacePage() {
   const retryInitialLoad = useCallback(() => {
     if (initialRetryPendingRef.current) return;
     initialRetryPendingRef.current = true;
-    setInitialRetryRevision((current) => current + 1);
+    incrementInitialRetryRevision();
     request(() => {
       if (initialRetryPendingRef.current) return null;
       if (initialRetryFailedRef.current)
@@ -492,7 +496,7 @@ export function NotesWorkspacePage() {
       })
       .finally(() => {
         initialRetryPendingRef.current = false;
-        setInitialRetryRevision((current) => current + 1);
+        incrementInitialRetryRevision();
       });
   }, [query, request]);
 
