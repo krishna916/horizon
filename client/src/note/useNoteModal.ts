@@ -1,5 +1,84 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { isNewNotePromotion, readHistoryLocationKey } from '@/lib/pageFocusNavigation';
+import { focusTargetSafely, isValidFocusTarget } from '@/lib/focus';
+import { useSessionPrivatePortal } from '@/user/session/SessionPrivatePortalContext';
+
+interface ModalOpeningSnapshot {
+  readonly previousFocus: HTMLElement | null;
+  readonly openedPathname: string;
+  readonly openedLocationKey: ReturnType<typeof readHistoryLocationKey>;
+}
+
+const MODAL_CONTROL_SELECTOR =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+
+function focusInitialModalControl(dialog: HTMLDialogElement): void {
+  (
+    dialog.querySelector<HTMLElement>('[data-note-modal-initial-focus]') ??
+    dialog.querySelector<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), [tabindex="0"]'
+    )
+  )?.focus();
+}
+
+function showModal(dialog: HTMLDialogElement): void {
+  if (dialog.open) return;
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
+function closeModal(dialog: HTMLDialogElement): void {
+  if (dialog.open && typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+}
+
+function isUsableModalControl(
+  element: HTMLElement | null,
+  dialog: HTMLDialogElement
+): element is HTMLElement {
+  return Boolean(
+    element &&
+    element !== dialog &&
+    element.matches(MODAL_CONTROL_SELECTOR) &&
+    isValidFocusTarget(element, dialog)
+  );
+}
+
+function restoreOpeningFocus(
+  snapshot: ModalOpeningSnapshot,
+  restoreFallbackWhenPreviousFocusIsUnsafe: boolean,
+  restorePreviousFocus: boolean,
+  restoreFallbackFocus: (() => void) | undefined
+): void {
+  const currentPathname = window.location.pathname;
+  if (
+    currentPathname !== snapshot.openedPathname &&
+    !isNewNotePromotion(
+      snapshot.openedPathname,
+      currentPathname,
+      window.history.state,
+      snapshot.openedLocationKey
+    )
+  ) {
+    return;
+  }
+  if (!restorePreviousFocus) {
+    restoreFallbackFocus?.();
+    return;
+  }
+
+  const previousFocus = snapshot.previousFocus;
+  const previousFocusIsSafe =
+    previousFocus?.isConnected &&
+    (!restoreFallbackWhenPreviousFocusIsUnsafe ||
+      (previousFocus !== document.body &&
+        !previousFocus.closest('[inert]') &&
+        !previousFocus.closest('[aria-hidden="true"]')));
+  if (previousFocusIsSafe) previousFocus.focus();
+  if (!previousFocusIsSafe || document.activeElement !== previousFocus) {
+    restoreFallbackFocus?.();
+  }
+}
 
 export function useNoteModal(
   open: boolean,
@@ -9,9 +88,15 @@ export function useNoteModal(
   restorePreviousFocus = true
 ) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const openingSnapshotRef = useRef<ModalOpeningSnapshot | null>(null);
+  const suspendedFocusRef = useRef<HTMLElement | null>(null);
+  const sessionSuspendedRef = useRef(false);
+  const openRef = useRef(open);
+  const privateContentHiddenRef = useRef(false);
   const onCancelRef = useRef(onCancel);
   const onRestoreFallbackFocusRef = useRef(onRestoreFallbackFocus);
   const restorePreviousFocusRef = useRef(restorePreviousFocus);
+  const { privateContentHidden } = useSessionPrivatePortal();
 
   useLayoutEffect(() => {
     onCancelRef.current = onCancel;
@@ -19,22 +104,56 @@ export function useNoteModal(
     restorePreviousFocusRef.current = restorePreviousFocus;
   }, [onCancel, onRestoreFallbackFocus, restorePreviousFocus]);
 
+  useLayoutEffect(() => {
+    openRef.current = open;
+    privateContentHiddenRef.current = privateContentHidden;
+    const dialog = dialogRef.current;
+    if (!dialog || !open) return;
+
+    if (privateContentHidden) {
+      if (!sessionSuspendedRef.current) {
+        const activeElement = document.activeElement;
+        suspendedFocusRef.current =
+          activeElement instanceof HTMLElement && dialog.contains(activeElement)
+            ? activeElement
+            : null;
+        sessionSuspendedRef.current = true;
+        closeModal(dialog);
+      }
+      return;
+    }
+
+    if (!sessionSuspendedRef.current) return;
+
+    showModal(dialog);
+    const suspendedFocus = suspendedFocusRef.current;
+    suspendedFocusRef.current = null;
+    sessionSuspendedRef.current = false;
+    if (isUsableModalControl(suspendedFocus, dialog)) {
+      focusTargetSafely(suspendedFocus, dialog);
+    } else {
+      focusInitialModalControl(dialog);
+    }
+  }, [open, privateContentHidden]);
+
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!open || !dialog) return;
-    const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const openedPathname = window.location.pathname;
-    const openedLocationKey = readHistoryLocationKey(window.history.state);
+    if (!openingSnapshotRef.current) {
+      openingSnapshotRef.current = {
+        previousFocus:
+          document.activeElement instanceof HTMLElement ? document.activeElement : null,
+        openedPathname: window.location.pathname,
+        openedLocationKey: readHistoryLocationKey(window.history.state),
+      };
+    }
 
-    if (typeof dialog.showModal === 'function') dialog.showModal();
-    else dialog.setAttribute('open', '');
-    (
-      dialog.querySelector<HTMLElement>('[data-note-modal-initial-focus]') ??
-      dialog.querySelector<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), [tabindex="0"]'
-      )
-    )?.focus();
+    if (privateContentHiddenRef.current) {
+      sessionSuspendedRef.current = true;
+    } else {
+      showModal(dialog);
+      focusInitialModalControl(dialog);
+    }
 
     const cancel = (event: Event) => {
       event.preventDefault();
@@ -78,34 +197,28 @@ export function useNoteModal(
     return () => {
       dialog.removeEventListener('cancel', cancel);
       dialog.removeEventListener('keydown', containFocus);
-      if (dialog.open && typeof dialog.close === 'function') dialog.close();
-      else dialog.removeAttribute('open');
-      const currentPathname = window.location.pathname;
-      if (
-        currentPathname !== openedPathname &&
-        !isNewNotePromotion(
-          openedPathname,
-          currentPathname,
-          window.history.state,
-          openedLocationKey
-        )
-      ) {
+      closeModal(dialog);
+
+      if (privateContentHiddenRef.current || sessionSuspendedRef.current) {
+        if (!openRef.current) {
+          openingSnapshotRef.current = null;
+          suspendedFocusRef.current = null;
+          sessionSuspendedRef.current = false;
+        }
         return;
       }
-      if (!restorePreviousFocusRef.current) {
-        onRestoreFallbackFocusRef.current?.();
-        return;
-      }
-      const previousFocusIsSafe =
-        previousFocus?.isConnected &&
-        (!restoreFallbackWhenPreviousFocusIsUnsafe ||
-          (previousFocus !== document.body &&
-            !previousFocus.closest('[inert]') &&
-            !previousFocus.closest('[aria-hidden="true"]')));
-      if (previousFocusIsSafe) previousFocus.focus();
-      if (!previousFocusIsSafe || document.activeElement !== previousFocus) {
-        onRestoreFallbackFocusRef.current?.();
-      }
+
+      const snapshot = openingSnapshotRef.current;
+      openingSnapshotRef.current = null;
+      suspendedFocusRef.current = null;
+      sessionSuspendedRef.current = false;
+      if (!snapshot) return;
+      restoreOpeningFocus(
+        snapshot,
+        restoreFallbackWhenPreviousFocusIsUnsafe,
+        restorePreviousFocusRef.current,
+        onRestoreFallbackFocusRef.current
+      );
     };
   }, [open, restoreFallbackWhenPreviousFocusIsUnsafe]);
 

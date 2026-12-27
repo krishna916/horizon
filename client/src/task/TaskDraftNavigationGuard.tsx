@@ -247,6 +247,30 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     blockerRef.current = blocker;
   }, [blocker]);
 
+  useLayoutEffect(() => {
+    const promptIsOpen =
+      (!closeBeforeContinue && blocker.status === 'blocked') || queuedAction !== null;
+    if (!saveFailed || !promptIsOpen) return;
+
+    const dialogContent = document.querySelector<HTMLElement>(
+      '[data-task-draft-navigation-dialog]'
+    );
+    const activeElement = document.activeElement;
+    if (
+      activeElement !== dialogContent &&
+      activeElement !== document.body &&
+      (activeElement instanceof HTMLElement ? activeElement.isConnected : Boolean(activeElement))
+    ) {
+      return;
+    }
+
+    const saveAndContinue =
+      dialogContent?.querySelector<HTMLElement>('[data-task-draft-save-continue]') ?? null;
+    if (isValidFocusTarget(saveAndContinue, dialogContent)) {
+      focusTargetSafely(saveAndContinue, dialogContent);
+    }
+  }, [blocker.status, closeBeforeContinue, queuedAction, registrationState?.pending, saveFailed]);
+
   useEffect(() => {
     const discardDraft = () => {
       registrationRef.current?.discard();
@@ -677,6 +701,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
                         <Button
                           type="button"
                           variant="outline"
+                          data-task-draft-save-continue
                           onClick={() => void saveAndProceed()}
                         >
                           Save and continue

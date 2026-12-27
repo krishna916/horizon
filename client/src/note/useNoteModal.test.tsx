@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useRef, useState } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useNoteModal } from './useNoteModal';
+import { SessionPrivatePortalContext } from '@/user/session/SessionPrivatePortalContext';
 
 function ModalFocusHarness({
   initialOpen = false,
@@ -134,6 +135,75 @@ function NewNoteModalFocusHarness({
   );
 }
 
+function SessionModalContent({
+  open,
+  onCancel,
+  disableRemembered,
+}: {
+  open: boolean;
+  onCancel: () => void;
+  disableRemembered: boolean;
+}) {
+  const dialogRef = useNoteModal(open, onCancel);
+
+  return (
+    <dialog ref={dialogRef} data-testid="session-modal">
+      <button type="button" data-note-modal-initial-focus>
+        Initial modal action
+      </button>
+      <button type="button" aria-label="Remembered modal action" disabled={disableRemembered}>
+        Remembered modal action
+      </button>
+      <button type="button" onClick={onCancel}>
+        Close modal
+      </button>
+    </dialog>
+  );
+}
+
+function SessionModalFocusHarness() {
+  const [open, setOpen] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const [disableRemembered, setDisableRemembered] = useState(false);
+  const [cancelCount, setCancelCount] = useState(0);
+
+  return (
+    <SessionPrivatePortalContext.Provider
+      value={{ portalContainer: null, privateContentHidden: hidden }}
+    >
+      <button type="button" onClick={() => setOpen(true)}>
+        Open session modal
+      </button>
+      <button type="button" data-testid="session-retry">
+        Retry session verification
+      </button>
+      <button type="button" onClick={() => setHidden(true)}>
+        Hide private content
+      </button>
+      <button type="button" onClick={() => setHidden(false)}>
+        Show private content
+      </button>
+      <button type="button" onClick={() => setOpen(false)}>
+        Close modal state
+      </button>
+      <button type="button" onClick={() => setDisableRemembered(true)}>
+        Disable remembered action
+      </button>
+      <output data-testid="modal-open-state">{String(open)}</output>
+      <output data-testid="modal-cancel-count">{String(cancelCount)}</output>
+      <SessionModalContent
+        open={open}
+        disableRemembered={disableRemembered}
+        onCancel={() => {
+          setCancelCount((count) => count + 1);
+          setOpen(false);
+        }}
+      />
+      {disableRemembered && <output>Remembered action disabled</output>}
+    </SessionPrivatePortalContext.Provider>
+  );
+}
+
 describe('useNoteModal', () => {
   beforeEach(() => {
     window.history.replaceState({}, '', '/');
@@ -150,6 +220,69 @@ describe('useNoteModal', () => {
 
     expect(opener).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Files fallback' })).toHaveFocus();
+  });
+
+  it('suspends a Note modal during private verification and restores its focused control', async () => {
+    render(<SessionModalFocusHarness />);
+    const opener = screen.getByRole('button', { name: 'Open session modal' });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = screen.getByTestId('session-modal');
+    const remembered = screen.getByRole('button', { name: 'Remembered modal action' });
+    await waitFor(() => expect(dialog).toHaveAttribute('open'));
+    remembered.focus();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide private content' }));
+    await waitFor(() => expect(dialog).not.toHaveAttribute('open'));
+    const retry = screen.getByTestId('session-retry');
+    retry.focus();
+    fireEvent.keyDown(retry, { key: 'Escape', code: 'Escape' });
+    expect(screen.getByTestId('modal-open-state')).toHaveTextContent('true');
+    expect(screen.getByTestId('modal-cancel-count')).toHaveTextContent('0');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show private content' }));
+    await waitFor(() => expect(dialog).toHaveAttribute('open'));
+    await waitFor(() => expect(remembered).toHaveFocus());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it('uses its initial control again when the remembered control is disabled during verification', async () => {
+    render(<SessionModalFocusHarness />);
+    const opener = screen.getByRole('button', { name: 'Open session modal' });
+    fireEvent.click(opener);
+    const dialog = screen.getByTestId('session-modal');
+    const remembered = screen.getByRole('button', { name: 'Remembered modal action' });
+    await waitFor(() => expect(dialog).toHaveAttribute('open'));
+    remembered.focus();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide private content' }));
+    await waitFor(() => expect(dialog).not.toHaveAttribute('open'));
+    fireEvent.click(screen.getByRole('button', { name: 'Disable remembered action' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show private content' }));
+
+    const initial = screen.getByRole('button', { name: 'Initial modal action' });
+    await waitFor(() => expect(initial).toHaveFocus());
+  });
+
+  it('does not restore an opener when a Note modal closes while private content is hidden', async () => {
+    render(<SessionModalFocusHarness />);
+    const opener = screen.getByRole('button', { name: 'Open session modal' });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = screen.getByTestId('session-modal');
+    await waitFor(() => expect(dialog).toHaveAttribute('open'));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide private content' }));
+    await waitFor(() => expect(dialog).not.toHaveAttribute('open'));
+    const retry = screen.getByTestId('session-retry');
+    retry.focus();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal state' }));
+
+    await waitFor(() => expect(screen.getByTestId('modal-open-state')).toHaveTextContent('false'));
+    expect(retry).toHaveFocus();
+    expect(opener).not.toHaveFocus();
   });
 
   it('returns focus to an enabled opener after close', () => {

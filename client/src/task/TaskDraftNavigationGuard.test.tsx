@@ -18,12 +18,14 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { TaskDraftNavigationGuard, useTaskDraftGuard } from './TaskDraftNavigationGuard';
 
 const ownerState = vi.hoisted(() => ({ revision: 1 }));
 let focusAtQueuedAction: Element | null = null;
+let holdNextDraftSave = false;
+let resolveDraftSave: ((saved: boolean) => void) | null = null;
 
 vi.mock('@/user/session/AuthSessionProvider', () => ({
   useOptionalAuthSession: () => ({ ownerRevision: ownerState.revision }),
@@ -33,19 +35,35 @@ function DraftPage() {
   const guard = useTaskDraftGuard();
   const navigate = useNavigate();
   const [pending, setPending] = useState(false);
-  const [kind, setKind] = useState<'field' | 'create'>('field');
+  const [kind, setKind] = useState<'field' | 'create' | 'checklist'>('field');
   const [scopeMounted, setScopeMounted] = useState(true);
   const [mainDisabled, setMainDisabled] = useState(false);
   const [disabledReorderControl, setDisabledReorderControl] = useState<string | null>(null);
   const [rowOpenerMounted, setRowOpenerMounted] = useState(true);
-
   useEffect(() => {
     guard?.register({
-      id: kind === 'create' ? 'create:1' : 'field:1:41:title',
+      id:
+        kind === 'create'
+          ? 'create:1'
+          : kind === 'checklist'
+            ? 'checklist:1:41'
+            : 'field:1:41:title',
       kind,
       dirty: true,
       pending,
-      save: kind === 'field' ? async () => true : undefined,
+      save:
+        kind === 'create'
+          ? undefined
+          : async () => {
+              if (!holdNextDraftSave) return true;
+              setPending(true);
+              return await new Promise<boolean>((resolve) => {
+                resolveDraftSave = resolve;
+              }).then((saved) => {
+                holdNextDraftSave = false;
+                return saved;
+              });
+            },
       discard: () => undefined,
     });
   }, [guard, kind, pending]);
@@ -60,7 +78,6 @@ function DraftPage() {
         type="button"
         data-testid="finish-failed-save"
         onClick={() => {
-          setKind('field');
           setPending(false);
         }}
       >
@@ -74,6 +91,9 @@ function DraftPage() {
         }}
       >
         Start pending create
+      </button>
+      <button type="button" onClick={() => setKind('checklist')}>
+        Use checklist draft
       </button>
       <button type="button" onClick={() => setScopeMounted(false)}>
         Remove draft scope
@@ -248,6 +268,81 @@ async function openDraftPrompt() {
 }
 
 describe('Task draft navigation guard focus return', () => {
+  afterEach(() => {
+    holdNextDraftSave = false;
+    resolveDraftSave = null;
+  });
+
+  it.each(['title', 'description', 'checklist'] as const)(
+    'returns focus to Save and continue after a failed %s save',
+    async (draftKind) => {
+      ownerState.revision = 1;
+      holdNextDraftSave = true;
+      resolveDraftSave = null;
+      render(<RouterProvider router={createGuardRouter()} />);
+      await screen.findByRole('textbox', { name: 'Task draft field' });
+      if (draftKind === 'checklist') {
+        fireEvent.click(screen.getByRole('button', { name: 'Use checklist draft' }));
+      }
+      const prompt = await openDraftPrompt();
+      const saveAndContinue = await within(prompt).findByRole('button', {
+        name: 'Save and continue',
+      });
+      saveAndContinue.focus();
+      fireEvent.click(saveAndContinue);
+      await screen.findByRole('button', { name: 'Stay here' });
+
+      await act(async () => {
+        resolveDraftSave?.(false);
+        await Promise.resolve();
+      });
+      fireEvent.click(screen.getByTestId('finish-failed-save'));
+
+      await waitFor(() =>
+        expect(within(prompt).getByRole('button', { name: 'Save and continue' })).toHaveFocus()
+      );
+      expect(prompt).toBeInTheDocument();
+    }
+  );
+
+  it('does not move focus to Save and continue if another connected control received focus', async () => {
+    ownerState.revision = 1;
+    holdNextDraftSave = true;
+    resolveDraftSave = null;
+    render(<RouterProvider router={createGuardRouter()} />);
+    await screen.findByRole('textbox', { name: 'Task draft field' });
+    const prompt = await openDraftPrompt();
+    const saveAndContinue = await within(prompt).findByRole('button', {
+      name: 'Save and continue',
+    });
+    saveAndContinue.focus();
+    fireEvent.click(saveAndContinue);
+    await screen.findByRole('button', { name: 'Stay here' });
+    const outside = document.querySelector<HTMLInputElement>('[aria-label="Outside editable"]');
+    if (!outside) throw new Error('The outside editable control is missing');
+    const activeElementDescriptor = Object.getOwnPropertyDescriptor(document, 'activeElement');
+    Object.defineProperty(document, 'activeElement', {
+      configurable: true,
+      get: () => outside,
+    });
+
+    try {
+      await act(async () => {
+        resolveDraftSave?.(false);
+        await Promise.resolve();
+      });
+      fireEvent.click(screen.getByTestId('finish-failed-save'));
+
+      expect(outside).toHaveFocus();
+    } finally {
+      if (activeElementDescriptor) {
+        Object.defineProperty(document, 'activeElement', activeElementDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'activeElement');
+      }
+    }
+  });
+
   it('returns to the last editable in the draft after Keep editing, preserving its selection', async () => {
     ownerState.revision = 1;
     render(<RouterProvider router={createGuardRouter()} />);
