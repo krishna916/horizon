@@ -2,10 +2,14 @@ import type React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LoginForm } from './LoginForm';
 import { useLoginUser } from '../hooks/useLoginUser';
+import { useSignOutPending } from '../hooks/useSignOutPending';
 import { vi, describe, beforeEach, it, expect } from 'vitest';
 
 // Mock the login hook
 vi.mock('../hooks/useLoginUser');
+vi.mock('../hooks/useSignOutPending', () => ({
+  useSignOutPending: vi.fn(),
+}));
 
 const mockMutateAsync = vi.fn();
 const mockNavigate = vi.fn();
@@ -31,6 +35,7 @@ vi.mock('@tanstack/react-router', () => {
 
 describe('LoginForm', () => {
   beforeEach(() => {
+    vi.mocked(useSignOutPending).mockReturnValue(false);
     vi.mocked(useLoginUser).mockReturnValue({
       mutateAsync: mockMutateAsync,
       isPending: false,
@@ -73,5 +78,44 @@ describe('LoginForm', () => {
       })
     );
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith({ to: '/' }));
+  });
+
+  it('keeps sign-out pending content mounted but invisible and inert, then restores it', () => {
+    vi.mocked(useSignOutPending).mockReturnValue(true);
+    const { container, rerender } = render(<LoginForm />);
+    const heading = screen.getByRole('heading', { name: 'Signing out…' });
+
+    heading.focus();
+    expect(heading).toHaveFocus();
+    const subtitle = screen.getByText('Sign in to continue.');
+    const form = container.querySelector('form');
+    const createAccount = container.querySelector('a[href="/register"]');
+    const createAccountSection = createAccount?.closest('div.w-full');
+
+    expect(subtitle).toHaveClass('invisible');
+    expect(form).toBeInTheDocument();
+    expect(form).toHaveClass('invisible');
+    expect(form).toHaveAttribute('inert');
+    expect(container.querySelector('input[placeholder="name@example.com"]')).toBeInTheDocument();
+    expect(container.querySelector('input[placeholder="Enter your password"]')).toBeInTheDocument();
+    expect(form?.querySelector('button[type="submit"]')).toBeInTheDocument();
+    expect(createAccount).toBeInTheDocument();
+    expect(createAccountSection).toHaveClass('invisible');
+    expect(createAccountSection).toHaveAttribute('inert');
+
+    vi.mocked(useSignOutPending).mockReturnValue(false);
+    rerender(<LoginForm />);
+
+    const restoredHeading = screen.getByRole('heading', { name: 'Welcome back' });
+    expect(restoredHeading).toBe(heading);
+    expect(restoredHeading).toHaveFocus();
+    expect(subtitle).not.toHaveClass('invisible');
+    expect(form).not.toHaveClass('invisible');
+    expect(form).not.toHaveAttribute('inert');
+    expect(createAccountSection).not.toHaveClass('invisible');
+    expect(createAccountSection).not.toHaveAttribute('inert');
+    expect(screen.getByPlaceholderText('name@example.com')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Enter your password')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Create Account' })).toBe(createAccount);
   });
 });

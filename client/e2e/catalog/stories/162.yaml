@@ -1,0 +1,22 @@
+issue: 162
+title: '[Bug] Login while a sign-out is still finishing'
+snapshotAt: 2026-12-27
+criteria:
+  - id: BUG-162.1
+    text: 'Login shows "Signing out…" and no usable form until sign-out finishes; signing in afterwards stays signed in.'
+    level: e2e
+  - id: BUG-162.2
+    text: 'A failed sign-out returns to the previous page with the error, and the form never appears on the way.'
+    level: any
+  - id: BUG-162.3
+    text: 'After a sign-out is stopped at the unsaved-changes prompt, reaching Login another way shows the form.'
+    level: e2e
+  - id: BUG-162.4
+    text: 'A sign-out started offline completes when the connection returns.'
+    level: any
+  - id: BUG-162.5
+    text: 'Choosing Stay on the unsaved Note prompt cancels that sign-out; it is not sent later.'
+    level: e2e
+  - id: BUG-162.6
+    text: 'Signing in after a sign-out that failed on an expired session never shows "Signing out…" or the old error.'
+    level: e2e

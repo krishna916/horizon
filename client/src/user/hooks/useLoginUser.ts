@@ -4,6 +4,7 @@ import { userApi } from '../api';
 import type { LoginRequest, CurrentUserResponse } from '../types';
 import { useAuthSession } from '../session/AuthSessionProvider';
 import { publishSessionMarker } from '../session/sessionMarker';
+import { clearLogoutFailure } from '../logoutNavigation';
 
 /**
  * Hook for authenticating an existing user.
@@ -19,6 +20,7 @@ export const useLoginUser = () => {
       return response.data;
     },
     onSuccess: (user) => {
+      clearLogoutFailure();
       acceptLocalAuthentication(user);
       publishSessionMarker();
     },

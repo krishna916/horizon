@@ -4,11 +4,13 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { loginSchema } from '../schemas';
 import type { LoginRequest } from '../types';
 import { useLoginUser } from '../hooks/useLoginUser';
+import { useSignOutPending } from '../hooks/useSignOutPending';
 import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 import { useNavigate, Link } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PasswordInput } from '@/components/ui/password-input';
+import { cn } from '@/lib/utils';
 import {
   Form,
   FormField,
@@ -23,6 +25,7 @@ type LoginFormFields = LoginRequest & { rememberMe?: boolean };
 export function LoginForm() {
   const headingRef = useRef<HTMLHeadingElement>(null);
   usePageFocusTarget('/login', () => headingRef.current);
+  const signOutPending = useSignOutPending();
   const navigate = useNavigate();
   const { mutateAsync, isPending, error } = useLoginUser();
 
@@ -56,13 +59,19 @@ export function LoginForm() {
           tabIndex={-1}
           className="text-3xl font-medium tracking-tight text-foreground m-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          Welcome back
+          {signOutPending ? 'Signing out…' : 'Welcome back'}
         </h1>
-        <p className="text-sm text-muted-foreground mt-2">Sign in to continue.</p>
+        <p className={cn('text-sm text-muted-foreground mt-2', signOutPending && 'invisible')}>
+          Sign in to continue.
+        </p>
       </div>
 
       <Form {...form}>
-        <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4 w-full">
+        <form
+          onSubmit={form.handleSubmit(onSubmit)}
+          className={cn('space-y-4 w-full', signOutPending && 'invisible')}
+          inert={signOutPending}
+        >
           <FormField
             control={form.control}
             name="email"
@@ -145,7 +154,7 @@ export function LoginForm() {
         </form>
       </Form>
 
-      <div className="w-full">
+      <div className={cn('w-full', signOutPending && 'invisible')} inert={signOutPending}>
         <div className="h-px bg-border my-6"></div>
 
         <p className="text-sm text-center text-muted-foreground">

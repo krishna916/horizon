@@ -2,6 +2,7 @@ import { useBlocker } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
+import { cancelPendingLogoutNavigations } from '@/user/logoutNavigation';
 import { useNoteModal } from './useNoteModal';
 import type { NoteAttachmentEntry } from './attachments/NoteAttachmentCoordinator';
 import type { NoteImageEntry } from './images/NoteImageCoordinator';
@@ -120,6 +121,7 @@ export function NoteEditorNavigationGuard({
   }, [blocker.status, releaseDecisionHold]);
 
   const stay = useCallback(() => {
+    cancelPendingLogoutNavigations();
     releaseDecisionHold();
     setDecisionSawSentWrite(false);
     setConfirmUncertainLogout(false);

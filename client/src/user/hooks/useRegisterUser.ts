@@ -4,6 +4,7 @@ import { userApi } from '../api';
 import type { RegisterUserRequest, CurrentUserResponse } from '../types';
 import { useAuthSession } from '../session/AuthSessionProvider';
 import { publishSessionMarker } from '../session/sessionMarker';
+import { clearLogoutFailure } from '../logoutNavigation';
 
 /**
  * Hook for registering a new user.
@@ -19,6 +20,7 @@ export const useRegisterUser = () => {
       return response.data;
     },
     onSuccess: (user) => {
+      clearLogoutFailure();
       acceptLocalAuthentication(user);
       publishSessionMarker();
     },
