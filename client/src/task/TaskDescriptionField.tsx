@@ -34,7 +34,7 @@ export function TaskDescriptionField({
 }: TaskDescriptionFieldProps) {
   if (editing) {
     return (
-      <section aria-label="Edit task description" className="space-y-3">
+      <section aria-label="Edit task description" className="space-y-3" data-task-draft-scope>
         <RichTextEditor
           value={draft}
           onChange={onChange}
@@ -50,6 +50,7 @@ export function TaskDescriptionField({
         <div className="flex items-center gap-2">
           <button
             type="button"
+            data-task-draft-save
             aria-disabled={pending || undefined}
             onClick={() => {
               if (!pending) onSave();

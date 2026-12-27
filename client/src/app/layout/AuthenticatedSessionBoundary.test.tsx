@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Dialog } from 'radix-ui';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -9,6 +10,10 @@ import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 import { isValidFocusTarget } from '@/lib/focus';
 import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
 import { SESSION_MARKER_KEY } from '@/user/session/sessionMarker';
+import {
+  preventPrivateLayerDismissal,
+  useSessionPrivatePortal,
+} from '@/user/session/SessionPrivatePortalContext';
 import { AuthSessionProvider, useAuthSession } from '@/user/session/AuthSessionProvider';
 import { AuthenticatedSessionBoundary } from './AuthenticatedSessionBoundary';
 
@@ -79,6 +84,18 @@ describe('AuthenticatedSessionBoundary', () => {
     );
   });
 
+  it('does not add a separate portal host inside private content', async () => {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValueOnce({
+      data: { id: 1, email: 'one@example.com' },
+    } as Awaited<ReturnType<typeof userApi.getCurrentUser>>);
+    renderBoundary(<button>Task control</button>);
+    await screen.findByRole('button', { name: 'Task control' });
+
+    const privateContent = screen.getByTestId('private-content');
+    const portalHost = privateContent.querySelector('[data-session-private-portal-host]');
+    expect(portalHost).toBeNull();
+  });
+
   it('keeps mounted drafts through same-owner verification and offers retry on failure', async () => {
     const retry = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
@@ -118,10 +135,114 @@ describe('AuthenticatedSessionBoundary', () => {
 
     act(() => window.dispatchEvent(new Event('focus')));
     await waitFor(() => expect(screen.getByRole('button', { name: /retry/i })).toBeVisible());
-    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+    const retryButton = screen.getByRole('button', { name: /retry/i });
+    expect(retryButton.closest('.pointer-events-auto')).not.toBeNull();
+    fireEvent.click(retryButton);
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'changed draft' })).toBeVisible()
     );
+  });
+
+  it('keeps a private dialog reachable from its portal container through session failure', async () => {
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >);
+
+    function PrivateDialog() {
+      const { portalContainer, portalContainerReady, privateContentHidden } =
+        useSessionPrivatePortal();
+      const [open, setOpen] = useState(false);
+      const [draft, setDraft] = useState('Private draft');
+      return (
+        <>
+          <Dialog.Root open>
+            <Dialog.Content
+              aria-label="Task details"
+              aria-describedby={undefined}
+              data-testid="private-task-dialog"
+            >
+              <Dialog.Title>Task details</Dialog.Title>
+              <label>
+                Task draft
+                <input value={draft} onChange={(event) => setDraft(event.currentTarget.value)} />
+              </label>
+              <button type="button" onClick={() => setOpen(true)}>
+                Open Task prompt
+              </button>
+            </Dialog.Content>
+          </Dialog.Root>
+          <Dialog.Root open={open}>
+            {portalContainerReady && (
+              <Dialog.Portal container={portalContainer ?? undefined}>
+                <Dialog.Overlay />
+                <Dialog.Content
+                  aria-label="Task prompt"
+                  aria-describedby={undefined}
+                  data-testid="private-session-dialog"
+                  onInteractOutside={(event) =>
+                    preventPrivateLayerDismissal(event, privateContentHidden)
+                  }
+                  onPointerDownOutside={(event) =>
+                    preventPrivateLayerDismissal(event, privateContentHidden)
+                  }
+                  onFocusOutside={(event) =>
+                    preventPrivateLayerDismissal(event, privateContentHidden)
+                  }
+                  onEscapeKeyDown={(event) =>
+                    preventPrivateLayerDismissal(event, privateContentHidden)
+                  }
+                >
+                  <Dialog.Title>Task prompt</Dialog.Title>
+                  <button type="button">Stay here</button>
+                </Dialog.Content>
+              </Dialog.Portal>
+            )}
+          </Dialog.Root>
+        </>
+      );
+    }
+
+    renderBoundary(<PrivateDialog />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Task prompt' }));
+    const privateContent = screen.getByTestId('private-content');
+    const dialog = document.querySelector('[data-testid="private-session-dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(privateContent.contains(dialog)).toBe(true);
+    expect(dialog?.parentElement).toBe(privateContent);
+    expect(privateContent.querySelector('[data-session-private-portal-host]')).toBeNull();
+    expect(dialog?.closest('[aria-hidden="true"]')).toBeNull();
+    const stayHere = screen.getByRole('button', { name: 'Stay here' });
+    stayHere.focus();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    const retryButton = await screen.findByRole('button', {
+      name: 'Retry session verification',
+    });
+    expect(privateContent).toHaveAttribute('inert');
+    expect(privateContent.contains(dialog)).toBe(true);
+    expect(retryButton.closest('.pointer-events-auto')).not.toBeNull();
+
+    fireEvent.keyDown(retryButton, { key: 'Escape', code: 'Escape' });
+    expect(document.querySelector('[data-testid="private-session-dialog"]')).toHaveAttribute(
+      'data-state',
+      'open'
+    );
+    fireEvent.pointerDown(retryButton, { pointerType: 'mouse' });
+    expect(document.querySelector('[data-testid="private-session-dialog"]')).toHaveAttribute(
+      'data-state',
+      'open'
+    );
+
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(privateContent).not.toHaveAttribute('inert'));
+    expect(document.querySelector('[data-testid="private-session-dialog"]')).toBe(dialog);
+    expect(privateContent.querySelector<HTMLInputElement>('input')?.value).toBe('Private draft');
+    await waitFor(() => expect(stayHere).toHaveFocus());
   });
 
   it('restores a focused text selection after same-owner verification', async () => {

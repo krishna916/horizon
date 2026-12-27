@@ -206,7 +206,7 @@ test(
       await settleRequests(page);
       expect(createRequests).toHaveLength(0);
       expect(await api.listTasks()).toHaveLength(0);
-      // #144 follow-up: Stay here currently drops focus, so no focus invariant is asserted here.
+      await expect(titleInput).toBeFocused();
     } finally {
       heldCheck.released();
     }
@@ -217,44 +217,46 @@ test(
     const created = await taskForTitle(api, title);
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${created.id}$`));
-    // #144 follow-up: the prompt can drop focus after Stay here, so this case checks creation only.
+    await expect(
+      page.getByRole('button', { name: `Task title: ${title}`, exact: true })
+    ).toBeFocused();
   }
 );
 
-test.fail(
-  'known defect #144: keeps the Create title focused after staying in a pending creation guard',
-  async ({ page, owner }) => {
-    void owner;
-    const form = await openTaskCreateForm(page);
-    await expectUiInvariants(page, { step: 'after opening Create for the prompt focus defect' });
-    const titleInput = form.getByRole('textbox', { name: 'Title', exact: true });
-    await titleInput.fill(uniqueTitle('Held create prompt focus'));
-    await expectUiInvariants(page, { step: 'after entering the prompt focus defect title' });
-    const heldCreate = await holdRequest(page, '**/api/v1/tasks');
-    try {
-      await pressAndExpectFocus(page, 'Enter', titleInput, { target: titleInput });
-      await heldCreate.seen;
-      await expect(form.getByRole('button', { name: 'Creating…', exact: true })).toBeVisible();
-      await expectUiInvariants(page, { step: 'while the ordinary Create POST is held' });
-      await page.evaluate(() => window.history.back());
-      const pendingGuard = page.getByRole('alertdialog');
-      await expect(pendingGuard).toContainText('Creating task…');
-      const stayButton = pendingGuard.getByRole('button', { name: 'Stay here', exact: true });
-      await expect(stayButton).toBeVisible();
-      await expect(
-        pendingGuard.getByRole('button', { name: 'Discard draft', exact: true })
-      ).toHaveCount(0);
-      await expectUiInvariants(page, { step: 'after the ordinary pending Create guard opens' });
-      await stayButton.click();
-      await expect(pendingGuard).toHaveCount(0);
-      await expect(page).toHaveURL(/\/tasks\?create=true$/);
-      await expect(form).toBeVisible();
-      await expect(titleInput).toBeFocused();
-    } finally {
-      heldCreate.released();
-    }
+test('keeps the Create title focused after staying in a pending creation guard', async ({
+  page,
+  owner,
+}) => {
+  void owner;
+  const form = await openTaskCreateForm(page);
+  await expectUiInvariants(page, { step: 'after opening Create for the prompt focus defect' });
+  const titleInput = form.getByRole('textbox', { name: 'Title', exact: true });
+  await titleInput.fill(uniqueTitle('Held create prompt focus'));
+  await expectUiInvariants(page, { step: 'after entering the prompt focus defect title' });
+  const heldCreate = await holdRequest(page, '**/api/v1/tasks');
+  try {
+    await pressAndExpectFocus(page, 'Enter', titleInput, { target: titleInput });
+    await heldCreate.seen;
+    await expect(form.getByRole('button', { name: 'Creating…', exact: true })).toBeVisible();
+    await expectUiInvariants(page, { step: 'while the ordinary Create POST is held' });
+    await page.evaluate(() => window.history.back());
+    const pendingGuard = page.getByRole('alertdialog');
+    await expect(pendingGuard).toContainText('Creating task…');
+    const stayButton = pendingGuard.getByRole('button', { name: 'Stay here', exact: true });
+    await expect(stayButton).toBeVisible();
+    await expect(
+      pendingGuard.getByRole('button', { name: 'Discard draft', exact: true })
+    ).toHaveCount(0);
+    await expectUiInvariants(page, { step: 'after the ordinary pending Create guard opens' });
+    await stayButton.click();
+    await expect(pendingGuard).toHaveCount(0);
+    await expect(page).toHaveURL(/\/tasks\?create=true$/);
+    await expect(form).toBeVisible();
+    await expect(titleInput).toBeFocused();
+  } finally {
+    heldCreate.released();
   }
-);
+});
 
 test.describe('AC-18.3 optional task fields', { tag: ['@AC-18.3'] }, () => {
   test('persists selected fields and leaves omitted fields empty', async ({ api, page }) => {

@@ -1,7 +1,16 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+  useNavigate,
+} from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AxiosResponse } from 'axios';
-import { StrictMode, useLayoutEffect, useRef, useState } from 'react';
+import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { taskApi } from './api';
@@ -13,6 +22,7 @@ import type { TaskDetail, TaskListResponse, TaskSummary } from './types';
 import type { TaskSelection } from './taskNavigation';
 import { TaskWorkspace } from './TaskWorkspace';
 import { TaskDetailSurface } from './TaskDetailSurface';
+import { TaskDraftNavigationGuard, useTaskDraftGuard } from './TaskDraftNavigationGuard';
 import { PageFocusContext } from '@/lib/PageFocusContext';
 import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 import type { PageArrival } from '@/lib/PageFocusContext';
@@ -349,6 +359,94 @@ describe('TaskWorkspace', () => {
       name: `Task title: ${created.title}`,
     });
     expect(titleRead).toHaveFocus();
+  });
+
+  it('focuses the created Task title after Keep editing resumes a held create', async () => {
+    listSpy.mockResolvedValue(response([]));
+    const created = detail(44, 'Created after keeping the draft');
+    const createRequest = deferred<AxiosResponse<TaskDetail>>();
+    vi.spyOn(taskApi, 'create').mockReturnValue(createRequest.promise as never);
+    vi.spyOn(taskApi, 'get').mockResolvedValue({ data: created } as never);
+    const { Wrapper } = createWrapper();
+
+    function CreateRoute() {
+      const navigate = useNavigate();
+      const draftGuard = useTaskDraftGuard();
+      const [selection, setSelection] = useState<TaskSelection>({ kind: 'create' });
+      const [dirty, setDirty] = useState(false);
+      const [pending, setPending] = useState(false);
+      useEffect(() => {
+        draftGuard?.register({
+          id: 'create:44',
+          kind: 'create',
+          dirty,
+          pending,
+          discard: () => setDirty(false),
+        });
+      }, [dirty, draftGuard, pending]);
+      return (
+        <>
+          <button type="button" onClick={() => void navigate({ to: '/away' as never })}>
+            Leave create route
+          </button>
+          <TaskWorkspace
+            selection={selection}
+            onCreated={(newTask) => {
+              draftGuard?.clear('create:44');
+              setSelection({ kind: 'valid', id: newTask.id });
+            }}
+            onCreationDirtyChange={setDirty}
+            onCreationSubmittingChange={setPending}
+            onCancelCreate={() => setSelection({ kind: 'none' })}
+            onClosePanel={() => setSelection({ kind: 'none' })}
+          />
+        </>
+      );
+    }
+
+    function GuardedRoot() {
+      return (
+        <TaskDraftNavigationGuard>
+          <Outlet />
+        </TaskDraftNavigationGuard>
+      );
+    }
+
+    const rootRoute = createRootRoute({ component: GuardedRoot });
+    const taskCreateRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/tasks',
+      component: CreateRoute,
+    });
+    const awayRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/away',
+      component: () => <p>Away from creation</p>,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([taskCreateRoute, awayRoute]),
+      history: createMemoryHistory({ initialEntries: ['/tasks'] }),
+    });
+
+    render(<RouterProvider router={router} />, { wrapper: Wrapper });
+    const title = await screen.findByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: created.title } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(taskApi.create).toHaveBeenCalledOnce());
+    await screen.findByRole('button', { name: 'Creating…' });
+    fireEvent.click(screen.getByRole('button', { name: 'Leave create route' }));
+    const prompt = await screen.findByRole('alertdialog');
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Stay here' }));
+    await waitFor(() => expect(title).toHaveFocus());
+
+    await act(async () => {
+      createRequest.resolve({ data: created } as AxiosResponse<TaskDetail>);
+    });
+
+    const createdTitle = await screen.findByRole('button', {
+      name: `Task title: ${created.title}`,
+    });
+    await waitFor(() => expect(createdTitle).toHaveFocus());
   });
 
   it('does not focus the new Task title if the user moved during creation', async () => {

@@ -96,6 +96,7 @@ describe('TaskCreateForm', () => {
     const view = renderForm({ canAutoFocusTitle: false });
     const title = document.querySelector<HTMLInputElement>('#task-create-title');
     expect(title).not.toBeNull();
+    expect(title?.closest('[data-task-draft-scope]')).not.toBeNull();
     expect(title).not.toHaveFocus();
 
     view.rerenderForm({ canAutoFocusTitle: true });

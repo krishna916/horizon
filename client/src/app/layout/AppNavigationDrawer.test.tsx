@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { MouseEventHandler, ReactNode } from 'react';
+import { Dialog } from 'radix-ui';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AppSidebar } from './AppSidebar';
@@ -90,6 +91,52 @@ function ModeChangeDrawerHarness() {
   );
 }
 
+function TaskOverlayDrawerHarness({ withDraft }: { readonly withDraft: boolean }) {
+  const [open, setOpen] = useState(true);
+  const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  return (
+    <>
+      <Dialog.Root open>
+        <Dialog.Content aria-label="Task details" aria-describedby={undefined}>
+          <Dialog.Title>Task details</Dialog.Title>
+          <button type="button">Archive task</button>
+          {withDraft ? (
+            <div data-task-draft-scope>
+              <input aria-label="Task title draft" defaultValue="Draft title" />
+            </div>
+          ) : (
+            <button
+              type="button"
+              aria-label="Task title: Review budget"
+              data-task-field-read="title"
+            >
+              Review budget
+            </button>
+          )}
+        </Dialog.Content>
+      </Dialog.Root>
+      <button ref={triggerRef}>Open navigation</button>
+      {portalContainer && (
+        <AppNavigationDrawer
+          open={open}
+          band="desktop"
+          mode="hidden"
+          logoutError={null}
+          logoutPending={false}
+          triggerRef={triggerRef}
+          portalContainer={portalContainer}
+          onClearLogoutError={vi.fn()}
+          onLogout={vi.fn()}
+          onModeChange={vi.fn()}
+          onOpenChange={setOpen}
+        />
+      )}
+      <div ref={setPortalContainer} />
+    </>
+  );
+}
+
 describe('AppNavigationDrawer', () => {
   it('keeps the in-flow sidebar as a flex column so navigation can shrink above its footer', () => {
     render(
@@ -156,5 +203,35 @@ describe('AppNavigationDrawer', () => {
     const compactMode = screen.getByRole('button', { name: 'Compact sidebar' });
     expect(compactMode).toHaveAttribute('aria-pressed', 'true');
     expect(compactMode).toHaveFocus();
+  });
+
+  it('returns to the Task title after closing the drawer over a Task overlay', async () => {
+    render(<TaskOverlayDrawerHarness withDraft={false} />);
+    const closeButton = await waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>(
+        '[data-navigation-drawer] button[aria-label="Close navigation"]'
+      );
+      if (!button) throw new Error('Close navigation button did not mount');
+      return button;
+    });
+    fireEvent.click(closeButton);
+
+    await waitFor(() => expect(document.querySelector('[data-navigation-drawer]')).toBeNull());
+    expect(document.querySelector('[data-task-field-read="title"]')).toHaveFocus();
+  });
+
+  it('returns to the Task draft field after closing the drawer over an edited Task', async () => {
+    render(<TaskOverlayDrawerHarness withDraft />);
+    const closeButton = await waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>(
+        '[data-navigation-drawer] button[aria-label="Close navigation"]'
+      );
+      if (!button) throw new Error('Close navigation button did not mount');
+      return button;
+    });
+    fireEvent.click(closeButton);
+
+    await waitFor(() => expect(document.querySelector('[data-navigation-drawer]')).toBeNull());
+    expect(document.querySelector('[data-task-draft-scope] input')).toHaveFocus();
   });
 });

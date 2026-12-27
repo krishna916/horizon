@@ -2,6 +2,7 @@ import { PanelLeft, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { Tooltip } from 'radix-ui';
 import type { RefObject } from 'react';
 import { cn } from '@/lib/utils';
+import { useSessionPrivatePortal } from '@/user/session/SessionPrivatePortalContext';
 import { getAvailableSidebarModes } from './shellLayout';
 import type { SidebarMode, ViewportBand } from './shellLayout';
 import type { NavigationSurface } from './AppNavigationContent';
@@ -39,6 +40,7 @@ export function SidebarLayoutSelector({
   onModeChange,
   focusRef,
 }: SidebarLayoutSelectorProps): React.JSX.Element | null {
+  const { portalContainer, portalContainerReady } = useSessionPrivatePortal();
   if (band === 'mobile') return null;
 
   const modes = getAvailableSidebarModes(band);
@@ -78,15 +80,17 @@ export function SidebarLayoutSelector({
                     <Icon aria-hidden="true" className="h-4 w-4" />
                   </button>
                 </Tooltip.Trigger>
-                <Tooltip.Portal>
-                  <Tooltip.Content
-                    side="right"
-                    sideOffset={6}
-                    className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
-                  >
-                    {modeAccessibleLabels[choice]}
-                  </Tooltip.Content>
-                </Tooltip.Portal>
+                {portalContainerReady && (
+                  <Tooltip.Portal container={portalContainer ?? undefined}>
+                    <Tooltip.Content
+                      side="right"
+                      sideOffset={6}
+                      className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                    >
+                      {modeAccessibleLabels[choice]}
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                )}
               </Tooltip.Root>
             );
           })}

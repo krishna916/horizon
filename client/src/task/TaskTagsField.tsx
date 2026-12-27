@@ -55,7 +55,7 @@ export function TaskTagsField({
   }
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" data-task-draft-scope>
       <TaskTagSelector
         value={edit.draft}
         onChange={edit.change}
@@ -73,6 +73,7 @@ export function TaskTagsField({
         <Button
           type="button"
           size="sm"
+          data-task-draft-save
           onClick={onSave}
           aria-disabled={edit.pending}
           className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"

@@ -118,6 +118,8 @@ describe('TaskDescriptionField', () => {
 
     const save = screen.getByRole('button', { name: 'Saving…' });
     const cancel = screen.getByRole('button', { name: 'Cancel' });
+    expect(screen.getByLabelText('Edit task description')).toHaveAttribute('data-task-draft-scope');
+    expect(save).toHaveAttribute('data-task-draft-save');
     expect(save).toHaveAttribute('aria-disabled', 'true');
     expect(cancel).toHaveAttribute('aria-disabled', 'true');
     expect(save).not.toBeDisabled();

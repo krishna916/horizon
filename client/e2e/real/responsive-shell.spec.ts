@@ -1250,64 +1250,64 @@ test.describe('AC-100 Task detail transitions and guards', () => {
         allowBodyFocus: true,
       });
 
-      // See the test.fail test for known defect #140.
-      // g4-exempt: known defect #140
-      await page.keyboard.press('Escape');
-      await expect(drawer).toHaveCount(0);
-      await expect
-        .poll(() => taskDialog.evaluate((element) => element.contains(document.activeElement)))
-        .toBe(true);
-      await expectUiInvariants(page, { step: 'after Escape closes drawer over Task overlay' });
-    }
-  );
-
-  // Known defect #140: Escape from a drawer over a Task overlay currently focuses Archive task.
-  test.fail(
-    'restores focus to the Task title when Escape closes a drawer over a Task overlay',
-    async ({ api, page }) => {
-      const title = uniqueTitle('Task overlay drawer focus');
-      const task = await api.createTask({ title });
-      await page.goto('/tasks');
-      const allTasks = page.getByRole('heading', { name: 'All Tasks', exact: true });
-      await expect(allTasks).toBeVisible();
-      await expectUiInvariants(page, {
-        step: 'initial Task list in #140 focus test',
-        allowBodyFocus: true,
-      });
-      await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
-      await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
-      await expectUiInvariants(page, { step: 'after hiding sidebar in #140 focus test' });
-      await page.goto(`/tasks?task=${task.id}`);
-      await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
-      await expectUiInvariants(page, {
-        step: 'after opening Task overlay route in #140 focus test',
-        allowBodyFocus: true,
-      });
-      await openDrawer(page);
-      const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
-      const closeNavigation = drawer.getByRole('button', {
-        name: 'Close navigation',
-        exact: true,
-      });
-      await expect(closeNavigation).toBeFocused();
-
-      await page.setViewportSize({ width: 844, height: 844 });
-      const taskDialog = page.locator('[role="dialog"][aria-label="Task details"]');
-      await expect(taskDialog).toBeVisible();
-      await expect(drawer).toBeVisible();
-      await expectUiInvariants(page, {
-        step: 'after resizing Task overlay focus test to 844px',
-        allowBodyFocus: true,
-      });
-      const taskTitleButton = page.getByRole('button', {
+      const taskTitleButton = taskDialog.getByRole('button', {
         name: `Task title: ${title}`,
         exact: true,
       });
       await pressAndExpectFocus(page, 'Escape', taskTitleButton, {
-        step: 'restore focus to Task title after Escape closes drawer over Task overlay',
+        step: 'close the drawer over a Task overlay and focus the Task title',
       });
+      await expect(drawer).toHaveCount(0);
+      await expectUiInvariants(page, { step: 'after Escape closes drawer over Task overlay' });
     }
   );
+
+  test('restores focus to the Task title when Escape closes a drawer over a Task overlay', async ({
+    api,
+    page,
+  }) => {
+    const title = uniqueTitle('Task overlay drawer focus');
+    const task = await api.createTask({ title });
+    await page.goto('/tasks');
+    const allTasks = page.getByRole('heading', { name: 'All Tasks', exact: true });
+    await expect(allTasks).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'initial Task list in #140 focus test',
+      allowBodyFocus: true,
+    });
+    await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
+    await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCount(0);
+    await expectUiInvariants(page, { step: 'after hiding sidebar in #140 focus test' });
+    await page.goto(`/tasks?task=${task.id}`);
+    await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after opening Task overlay route in #140 focus test',
+      allowBodyFocus: true,
+    });
+    await openDrawer(page);
+    const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
+    const closeNavigation = drawer.getByRole('button', {
+      name: 'Close navigation',
+      exact: true,
+    });
+    await expect(closeNavigation).toBeFocused();
+
+    await page.setViewportSize({ width: 844, height: 844 });
+    const taskDialog = page.locator('[role="dialog"][aria-label="Task details"]');
+    await expect(taskDialog).toBeVisible();
+    await expect(drawer).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after resizing Task overlay focus test to 844px',
+      allowBodyFocus: true,
+    });
+    const taskTitleButton = page.getByRole('button', {
+      name: `Task title: ${title}`,
+      exact: true,
+    });
+    await pressAndExpectFocus(page, 'Escape', taskTitleButton, {
+      step: 'restore focus to Task title after Escape closes drawer over Task overlay',
+    });
+  });
 
   test(
     'preserves Task draft, focus, caret and scroll through 844/845 workspace transitions',
@@ -1608,7 +1608,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(titleInput).toHaveValue(draftTitle);
       await expect(shellNavigationTrigger).toBeVisible();
-      await expect(shellNavigationTrigger).toBeFocused();
+      await expect(titleInput).toBeFocused();
       await expectUiInvariants(page, { step: 'after keeping Task draft from navigation guard' });
 
       await openDrawer(page);
@@ -1628,7 +1628,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
       await expect(titleInput).toHaveValue(draftTitle);
       await expect(shellNavigationTrigger).toBeVisible();
-      await expect(shellNavigationTrigger).toBeFocused();
+      await expect(titleInput).toBeFocused();
       await expectUiInvariants(page, { step: 'after keeping Task draft from guard again' });
 
       await openDrawer(page);
@@ -1716,6 +1716,7 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       expect(logoutRequests).toBe(0);
       await expect(taskGuard).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${task.id}$`));
+      await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toBeFocused();
       await expectUiInvariants(page, { step: 'after cancelling sign out and keeping Task draft' });
 
       await openDrawer(page);

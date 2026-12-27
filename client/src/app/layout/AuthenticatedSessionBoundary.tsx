@@ -1,8 +1,9 @@
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { useSessionReturnFocus } from '@/user/session/useSessionReturnFocus';
+import { SessionPrivatePortalContext } from '@/user/session/SessionPrivatePortalContext';
 import { discardActiveTaskDrafts } from '@/task/TaskDraftNavigationGuard';
 
 export function AuthenticatedSessionBoundary({ children }: { readonly children: ReactNode }) {
@@ -10,6 +11,18 @@ export function AuthenticatedSessionBoundary({ children }: { readonly children: 
   const { privateContentRef, retryButtonRef } = useSessionReturnFocus();
   const navigate = useNavigate();
   const privateContentHidden = phase !== 'verified';
+  const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
+  const setPrivateContentElement = useCallback(
+    (element: HTMLDivElement | null) => {
+      privateContentRef.current = element;
+      setPortalContainer(element);
+    },
+    [privateContentRef]
+  );
+  const portalContext = useMemo(
+    () => ({ portalContainer, privateContentHidden }),
+    [portalContainer, privateContentHidden]
+  );
 
   useEffect(() => {
     if (phase === 'unauthenticated') {
@@ -21,21 +34,23 @@ export function AuthenticatedSessionBoundary({ children }: { readonly children: 
   return (
     <>
       <div
-        ref={privateContentRef}
+        ref={setPrivateContentElement}
         data-testid="private-content"
         aria-hidden={privateContentHidden}
         inert={privateContentHidden ? true : undefined}
         className={privateContentHidden ? 'invisible pointer-events-none' : undefined}
       >
-        {children}
+        <SessionPrivatePortalContext.Provider value={portalContext}>
+          {children}
+        </SessionPrivatePortalContext.Provider>
       </div>
       {phase === 'verifying' && (
-        <output className="fixed inset-0 z-50 flex items-center justify-center bg-background">
+        <output className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-background">
           Verifying session…
         </output>
       )}
       {phase === 'retryable-error' && (
-        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-background">
+        <div className="pointer-events-auto fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-background">
           <p role="alert">We couldn't verify your session. Your private content is hidden.</p>
           <button ref={retryButtonRef} type="button" onClick={() => void verifySession()}>
             Retry session verification
@@ -43,7 +58,7 @@ export function AuthenticatedSessionBoundary({ children }: { readonly children: 
         </div>
       )}
       {phase === 'unauthenticated' && (
-        <output className="fixed inset-0 z-50 flex items-center justify-center bg-background">
+        <output className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-background">
           Your session has ended. Redirecting to Login…
         </output>
       )}

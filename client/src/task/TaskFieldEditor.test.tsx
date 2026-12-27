@@ -70,8 +70,12 @@ describe('TaskFieldEditor read controls', () => {
       />
     );
 
-    expect(screen.getByLabelText('Due date')).toHaveAttribute('type', 'date');
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const dueDate = screen.getByLabelText('Due date');
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(dueDate).toHaveAttribute('type', 'date');
+    expect(dueDate.closest('[data-task-draft-scope]')).toBeInTheDocument();
+    expect(save).toHaveAttribute('data-task-draft-save');
+    fireEvent.click(save);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onCancel).toHaveBeenCalledTimes(1);

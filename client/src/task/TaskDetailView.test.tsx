@@ -327,7 +327,12 @@ describe('TaskDetailView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit tags' }));
 
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Add tags' })).toHaveFocus());
+    const tagInput = screen.getByRole('combobox', { name: 'Add tags' });
+    await waitFor(() => expect(tagInput).toHaveFocus());
+    expect(tagInput.closest('[data-task-draft-scope]')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save tags' })).toHaveAttribute(
+      'data-task-draft-save'
+    );
   });
 
   it('discards tag edits without a request and keeps the original tags visible', () => {

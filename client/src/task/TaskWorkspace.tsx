@@ -330,6 +330,12 @@ export function TaskWorkspace({
     const onFocusIn = (event: FocusEvent) => {
       const pending = createdTaskFocusStateRef.current;
       if (!pending || event.target === pending.origin || event.target === document.body) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[data-task-draft-navigation-dialog]')
+      ) {
+        return;
+      }
       const originDialog =
         pending.origin instanceof Element
           ? pending.origin.closest<HTMLElement>('[role="dialog"][data-state="open"]')

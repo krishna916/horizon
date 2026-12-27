@@ -3,6 +3,10 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
+import {
+  preventPrivateLayerDismissal,
+  useSessionPrivatePortal,
+} from '@/user/session/SessionPrivatePortalContext';
 import { taskApi } from './api';
 import type { TaskDetail, TaskSummary } from './types';
 
@@ -252,54 +256,63 @@ export function TaskCompletionGateDialog({
   readonly onRestoreFocus: () => void;
 }) {
   const open = unfinishedCount !== null;
+  const { portalContainer, portalContainerReady, privateContentHidden } = useSessionPrivatePortal();
   return (
     <Dialog.Root open={open} onOpenChange={(nextOpen) => !nextOpen && onCancel()}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/45" />
-        <Dialog.Content
-          role="alertdialog"
-          aria-describedby="task-completion-gate-description"
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            onRestoreFocus();
-          }}
-          className="fixed left-1/2 top-1/2 z-[101] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
-        >
-          <Dialog.Title className="text-base font-semibold text-foreground">
-            Complete {taskKey} with unfinished items?
-          </Dialog.Title>
-          <Dialog.Description
-            id="task-completion-gate-description"
-            className="mt-2 text-sm text-muted-foreground"
+      {portalContainerReady && (
+        <Dialog.Portal container={portalContainer ?? undefined}>
+          <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/45" />
+          <Dialog.Content
+            role="alertdialog"
+            aria-describedby="task-completion-gate-description"
+            onEscapeKeyDown={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
+            onInteractOutside={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
+            onPointerDownOutside={(event) =>
+              preventPrivateLayerDismissal(event, privateContentHidden)
+            }
+            onFocusOutside={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              onRestoreFocus();
+            }}
+            className="fixed left-1/2 top-1/2 z-[101] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
           >
-            {unfinishedCount === 1
-              ? '1 checklist item is unfinished. You can still complete this task.'
-              : `${unfinishedCount} checklist items are unfinished. You can still complete this task.`}
-          </Dialog.Description>
-          <div className="mt-6 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                onCancel();
-                onRestoreFocus();
-              }}
-              className="rounded-md border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            <Dialog.Title className="text-base font-semibold text-foreground">
+              Complete {taskKey} with unfinished items?
+            </Dialog.Title>
+            <Dialog.Description
+              id="task-completion-gate-description"
+              className="mt-2 text-sm text-muted-foreground"
             >
-              Cancel completion
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onConfirm();
-                onRestoreFocus();
-              }}
-              className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Complete Anyway
-            </button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
+              {unfinishedCount === 1
+                ? '1 checklist item is unfinished. You can still complete this task.'
+                : `${unfinishedCount} checklist items are unfinished. You can still complete this task.`}
+            </Dialog.Description>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onCancel();
+                  onRestoreFocus();
+                }}
+                className="rounded-md border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Cancel completion
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onConfirm();
+                  onRestoreFocus();
+                }}
+                className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Complete Anyway
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      )}
     </Dialog.Root>
   );
 }

@@ -1210,25 +1210,29 @@ test.describe('BUG-144.32 Retry of a failed move to Trash', { tag: ['@BUG-144.32
   });
 });
 
-test.fail(
-  'known defect #144: Keep editing keeps focus on a control in split view',
-  async ({ api, page }) => {
-    const { target } = await createTrashTasks(api);
-    const requests = logTaskRequests(page, target);
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto(`/tasks?task=${target.id}`);
-    const pane = page.getByTestId('task-detail-pane');
-    await expect(pane.locator('[data-task-field-read="title"]')).toContainText(target.title);
-    const editor = await startDescriptionDraft(page);
-    await pane.getByRole('button', { name: 'Move to Trash', exact: true }).click();
-    const prompt = draftPrompt(page);
-    await expect(prompt).toContainText('Your task draft has unsaved changes');
-    await prompt.getByRole('button', { name: 'Keep editing', exact: true }).click();
-    await expect(prompt).toHaveCount(0);
-    await settleRequests(page);
-    expect(requests.deletes()).toBe(0);
-    await expect(editor).toContainText(DRAFT_TEXT);
-    await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${target.id}$`));
-    await expect(page.locator('body')).not.toBeFocused();
+test('Keep editing returns focus to the description editor in split view', async ({
+  api,
+  page,
+}) => {
+  const { target } = await createTrashTasks(api);
+  const requests = logTaskRequests(page, target);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`/tasks?task=${target.id}`);
+  const pane = page.getByTestId('task-detail-pane');
+  await expect(pane.locator('[data-task-field-read="title"]')).toContainText(target.title);
+  const editor = await startDescriptionDraft(page);
+  await pane.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  const prompt = draftPrompt(page);
+  await expect(prompt).toContainText('Your task draft has unsaved changes');
+  await prompt.getByRole('button', { name: 'Keep editing', exact: true }).click();
+  await expect(prompt).toHaveCount(0);
+  await settleRequests(page);
+  expect(requests.deletes()).toBe(0);
+  await expect(editor).toContainText(DRAFT_TEXT);
+  await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${target.id}$`));
+  await expect(editor).toBeFocused();
+  for (const key of ['Space', 'c', 'o', 'n', 't', 'i', 'n', 'u', 'e', 'd']) {
+    await pressAndExpectFocus(page, key, editor);
   }
-);
+  await expect(editor).toContainText(`${DRAFT_TEXT} continued`);
+});
