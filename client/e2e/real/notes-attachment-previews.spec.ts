@@ -184,11 +184,8 @@ async function expectUiOriginalDownload(
   const downloadedPath = await download.path();
   if (!downloadedPath) throw new Error(`The ${fixture.name} download did not produce a file.`);
   expect(await readFile(downloadedPath)).toEqual(fixture.buffer);
-  // known defect #144: disabling Download can leave focus on body.
-  await expectUiInvariants(page, {
-    step: `after downloading ${fixture.name}`,
-    allowBodyFocus: true,
-  });
+  await expect(button).toBeFocused();
+  await expectUiInvariants(page, { step: `after downloading ${fixture.name}` });
 }
 
 async function expectHiddenFileResponse(
@@ -791,10 +788,11 @@ test(
     const rowDownloadPath = await rowDownload.path();
     if (!rowDownloadPath) throw new Error('The row download did not produce a file');
     expect(await readFile(rowDownloadPath)).toEqual(unicodeFixture.buffer);
-    // known defect #144: disabling Download can leave focus on body.
+    await expect(
+      page.getByRole('button', { name: `Download ${unicodeFixture.name}`, exact: true })
+    ).toBeFocused();
     await expectUiInvariants(page, {
       step: `after downloading ${unicodeFixture.name} from its row`,
-      allowBodyFocus: true,
     });
 
     const officeFixture = files.downloadOnly.find((fixture) => fixture.name.endsWith('.docx'));
@@ -834,10 +832,11 @@ test(
     const modalDownloadPath = await originalFromModal.path();
     if (!modalDownloadPath) throw new Error('The modal download did not produce a file');
     expect(await readFile(modalDownloadPath)).toEqual(officeFixture.buffer);
-    // known defect #144: disabling Download can leave focus on body.
+    await expect(
+      officeDialog.getByRole('button', { name: 'Download original', exact: true })
+    ).toBeFocused();
     await expectUiInvariants(page, {
       step: `after downloading ${officeFixture.name} from its preview`,
-      allowBodyFocus: true,
     });
     await officeDialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);

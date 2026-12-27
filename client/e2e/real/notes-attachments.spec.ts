@@ -1084,31 +1084,30 @@ test(
   }
 );
 
-// Known defect #144 (GitHub issue #144): attachment-row removal can leave focus on body.
-test.fail('moves focus off body after removing an attachment row', async ({ api, page }) => {
-  const title = uniqueTitle('Attachment row focus');
-  const created = await api.createNote({ title });
-  await api.uploadAttachment(created.id, TEXT_FILE, created.version);
+test(
+  'focuses Attach files after removing the only attachment row',
+  { tag: ['@BUG-144.46'] },
+  async ({ api, page }) => {
+    const title = uniqueTitle('Attachment row focus');
+    const created = await api.createNote({ title });
+    await api.uploadAttachment(created.id, TEXT_FILE, created.version);
 
-  await page.goto(`/notes/${created.id}`);
-  const attachedFiles = page.getByRole('list', { name: 'Attached files' });
-  await expect(attachedFiles.getByRole('listitem')).toHaveCount(1);
-  await page.getByRole('button', { name: `Remove ${TEXT_FILE.name}`, exact: true }).click();
-  const dialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: 'Remove file', exact: true }).click();
-  await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
-  expect(
-    await page.evaluate(
-      () => document.activeElement === document.body || document.activeElement === null
-    )
-  ).toBe(false);
-});
+    await page.goto(`/notes/${created.id}`);
+    const attachedFiles = page.getByRole('list', { name: 'Attached files' });
+    await expect(attachedFiles.getByRole('listitem')).toHaveCount(1);
+    await page.getByRole('button', { name: `Remove ${TEXT_FILE.name}`, exact: true }).click();
+    const dialog = page.getByRole('alertdialog', { name: 'Remove this file?' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Remove file', exact: true }).click();
+    await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toBeFocused();
+  }
+);
 
-// Known defect #144 (GitHub issue #144): disabling Download can leave focus on body.
-test.fail(
-  'moves focus off body after downloading an attachment from its row',
+test(
+  'keeps focus on Download after downloading an attachment from its row',
+  { tag: ['@BUG-144.46'] },
   async ({ api, page }) => {
     const created = await api.createNote({ title: uniqueTitle('Attachment download focus') });
     await api.uploadAttachment(created.id, TEXT_FILE, created.version);
@@ -1125,11 +1124,7 @@ test.fail(
     const downloadPath = await download.path();
     if (!downloadPath) throw new Error('The attachment download did not produce a file');
     expect(await readFile(downloadPath)).toEqual(TEXT_FILE.buffer);
-    expect(
-      await page.evaluate(
-        () => document.activeElement === document.body || document.activeElement === null
-      )
-    ).toBe(false);
+    await expect(downloadButton).toBeFocused();
   }
 );
 
@@ -1172,11 +1167,8 @@ test(
     await expectUiInvariants(page, { step: 'after reopening the attachment removal guard' });
     await dialog.getByRole('button', { name: 'Remove file', exact: true }).click();
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
-    // known defect #144: removing an attachment row can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after confirming attachment removal',
-      allowBodyFocus: true,
-    });
+    await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toBeFocused();
+    await expectUiInvariants(page, { step: 'after confirming attachment removal' });
     expect(deleteRequests).toEqual([`/api/v1/notes/${created.id}/files/${attached.fileId}`]);
 
     const removed = await requireNote(api, created.id);
@@ -1278,11 +1270,8 @@ test(
     expect(removedNote.version).toBe(attached.note.version + 2);
 
     await expect(attachedFiles.getByRole('listitem')).toHaveCount(0);
-    // known defect #144: removing an attachment row can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after saving the title and removing its attachment',
-      allowBodyFocus: true,
-    });
+    await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toBeFocused();
+    await expectUiInvariants(page, { step: 'after saving the title and removing its attachment' });
     await page.reload();
     await expect(page).toHaveURL(new RegExp(`/notes/${created.id}$`));
     await expect(titleInput).toHaveValue(updatedTitle);
@@ -1371,11 +1360,10 @@ test(
     const downloadPath = await download.path();
     if (!downloadPath) throw new Error('The attachment download did not produce a file');
     expect(await readFile(downloadPath)).toEqual(TEXT_FILE.buffer);
-    // known defect #144: disabling Download can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after downloading the attached original',
-      allowBodyFocus: true,
-    });
+    await expect(
+      page.getByRole('button', { name: `Download ${TEXT_FILE.name}`, exact: true })
+    ).toBeFocused();
+    await expectUiInvariants(page, { step: 'after downloading the attached original' });
     expect(downloadRequests).toEqual([
       {
         origin: appOrigin,
@@ -1389,11 +1377,8 @@ test(
     await expectUiInvariants(page, { step: 'after opening the attachment removal guard' });
     await dialog.getByRole('button', { name: 'Remove file', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
-    // known defect #144: removing an attachment row can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after removing the attachment from its Note',
-      allowBodyFocus: true,
-    });
+    await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toBeFocused();
+    await expectUiInvariants(page, { step: 'after removing the attachment from its Note' });
     expect((await requireNote(api, created.id)).attachmentCount).toBe(0);
 
     await page.getByRole('button', { name: 'Back to Notes', exact: true }).click();
@@ -1772,10 +1757,11 @@ test(
     if (!downloadPath) throw new Error('The mobile attachment download did not produce a file');
     expect(download.suggestedFilename()).toBe(MOBILE_GEOMETRY_FILENAME);
     expect(await readFile(downloadPath)).toEqual(TEXT_FILE.buffer);
-    // known defect #144: disabling Download can leave focus on body.
+    await expect(
+      page.getByRole('button', { name: `Download ${MOBILE_GEOMETRY_FILENAME}`, exact: true })
+    ).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after downloading the promoted mobile Note attachment',
-      allowBodyFocus: true,
     });
 
     const remove = page.getByRole('button', {
@@ -1821,11 +1807,8 @@ test(
       },
     ]);
     await expect(page.getByRole('heading', { name: 'Files 0' })).toBeVisible();
-    // known defect #144: removing an attachment row can leave focus on body.
-    await expectUiInvariants(page, {
-      step: 'after detaching the mobile Note attachment',
-      allowBodyFocus: true,
-    });
+    await expect(page.getByRole('button', { name: 'Attach files', exact: true })).toBeFocused();
+    await expectUiInvariants(page, { step: 'after detaching the mobile Note attachment' });
     const removedNote = await requireNote(api, noteId);
     expect(removedNote.attachmentCount).toBe(0);
     expect((await api.listAttachments(noteId)).items).toEqual([]);
