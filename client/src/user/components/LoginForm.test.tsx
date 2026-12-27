@@ -80,18 +80,28 @@ describe('LoginForm', () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith({ to: '/' }));
   });
 
-  it('keeps the focused heading mounted while sign-out is pending and restores the form after', () => {
+  it('keeps sign-out pending content mounted but invisible and inert, then restores it', () => {
     vi.mocked(useSignOutPending).mockReturnValue(true);
-    const { rerender } = render(<LoginForm />);
+    const { container, rerender } = render(<LoginForm />);
     const heading = screen.getByRole('heading', { name: 'Signing out…' });
 
     heading.focus();
     expect(heading).toHaveFocus();
-    expect(screen.queryByText('Sign in to continue.')).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText('name@example.com')).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText('Enter your password')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Sign In' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Create Account' })).not.toBeInTheDocument();
+    const subtitle = screen.getByText('Sign in to continue.');
+    const form = container.querySelector('form');
+    const createAccount = container.querySelector('a[href="/register"]');
+    const createAccountSection = createAccount?.closest('div.w-full');
+
+    expect(subtitle).toHaveClass('invisible');
+    expect(form).toBeInTheDocument();
+    expect(form).toHaveClass('invisible');
+    expect(form).toHaveAttribute('inert');
+    expect(container.querySelector('input[placeholder="name@example.com"]')).toBeInTheDocument();
+    expect(container.querySelector('input[placeholder="Enter your password"]')).toBeInTheDocument();
+    expect(form?.querySelector('button[type="submit"]')).toBeInTheDocument();
+    expect(createAccount).toBeInTheDocument();
+    expect(createAccountSection).toHaveClass('invisible');
+    expect(createAccountSection).toHaveAttribute('inert');
 
     vi.mocked(useSignOutPending).mockReturnValue(false);
     rerender(<LoginForm />);
@@ -99,7 +109,13 @@ describe('LoginForm', () => {
     const restoredHeading = screen.getByRole('heading', { name: 'Welcome back' });
     expect(restoredHeading).toBe(heading);
     expect(restoredHeading).toHaveFocus();
+    expect(subtitle).not.toHaveClass('invisible');
+    expect(form).not.toHaveClass('invisible');
+    expect(form).not.toHaveAttribute('inert');
+    expect(createAccountSection).not.toHaveClass('invisible');
+    expect(createAccountSection).not.toHaveAttribute('inert');
     expect(screen.getByPlaceholderText('name@example.com')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Enter your password')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Create Account' })).toBe(createAccount);
   });
 });

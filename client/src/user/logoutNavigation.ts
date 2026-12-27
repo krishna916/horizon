@@ -3,7 +3,12 @@ let logoutFailure: string | null = null;
 
 export const LOGOUT_FAILURE_MESSAGE = 'Sign out failed. Please try again.';
 
+export function clearLogoutFailure(): void {
+  logoutFailure = null;
+}
+
 export function beginLogoutNavigation() {
+  clearLogoutFailure();
   logoutNavigationGeneration += 1;
   return logoutNavigationGeneration;
 }

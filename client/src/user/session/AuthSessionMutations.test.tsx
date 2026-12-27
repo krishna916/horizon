@@ -7,6 +7,12 @@ import { useLogoutUser } from '../hooks/useLogoutUser';
 import { useRegisterUser } from '../hooks/useRegisterUser';
 import { AuthSessionProvider, useAuthSession } from './AuthSessionProvider';
 import { SESSION_MARKER_KEY } from './sessionMarker';
+import {
+  beginLogoutNavigation,
+  consumeLogoutFailure,
+  hasLogoutFailure,
+  saveLogoutFailure,
+} from '../logoutNavigation';
 
 vi.mock('../api', () => ({
   userApi: {
@@ -60,6 +66,7 @@ function renderControls() {
 
 describe('auth mutation session changes', () => {
   beforeEach(() => {
+    consumeLogoutFailure();
     localStorage.clear();
     vi.mocked(userApi.getCurrentUser).mockResolvedValue({
       data: { id: 1, email: 'one@example.com' },
@@ -73,7 +80,55 @@ describe('auth mutation session changes', () => {
     vi.mocked(userApi.logout).mockResolvedValue({} as Awaited<ReturnType<typeof userApi.logout>>);
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    consumeLogoutFailure();
+    vi.restoreAllMocks();
+  });
+
+  it('clears a stored sign-out failure when a new sign-out navigation begins', () => {
+    saveLogoutFailure();
+    expect(hasLogoutFailure()).toBe(true);
+
+    beginLogoutNavigation();
+
+    expect(hasLogoutFailure()).toBe(false);
+  });
+
+  it('clears a stored sign-out failure after successful login', async () => {
+    saveLogoutFailure();
+    renderControls();
+    await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('verified:1'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Login B' }));
+
+    await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('verified:2'));
+    expect(hasLogoutFailure()).toBe(false);
+  });
+
+  it('clears a stored sign-out failure after successful registration', async () => {
+    saveLogoutFailure();
+    renderControls();
+    await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('verified:1'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Register C' }));
+
+    await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('verified:3'));
+    expect(hasLogoutFailure()).toBe(false);
+  });
+
+  it('preserves a stored sign-out failure after a failed login', async () => {
+    saveLogoutFailure();
+    vi.mocked(userApi.login).mockRejectedValueOnce({ response: { status: 401 } });
+    renderControls();
+    await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('verified:1'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Login B' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('login-status')).toHaveTextContent('login error')
+    );
+    expect(hasLogoutFailure()).toBe(true);
+  });
 
   it('updates the sender and publishes exactly one marker after successful login and registration', async () => {
     const nativeSetItem = Storage.prototype.setItem;
