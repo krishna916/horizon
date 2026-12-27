@@ -4,6 +4,7 @@ import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { NotesBrowseProvider } from './NotesBrowseContext';
 import { NoteLifecycleProvider } from './NoteLifecycleProvider';
 import { NoteLifecycleNoticeList } from './NoteLifecycleNoticeList';
+import { NoteFocusProvider } from './NoteFocusContext';
 import { NoteEditorPage } from './NoteEditorPage';
 import { NoteImageResourcesProvider } from './images/NoteImageResourcesContext';
 import { isTrustedNoteOrigin, parseNoteId } from './noteNavigation';
@@ -117,59 +118,63 @@ export function NotesRoute() {
           key={`${owner.ownerRevision}:${owner.userId}`}
           ownerId={owner.userId}
         >
-          <div className="mx-auto w-full max-w-[808px] px-5 pt-3 sm:px-8">
-            <NoteLifecycleNoticeList />
-          </div>
-          {isNoteEditorPath(pathname) ? (
-            <NoteEditorPage
-              routeNoteId={routeNoteId}
-              ownerId={owner.userId}
-              identityKey={editorIdentity}
-              onBack={async (options) => {
-                const routeNoteId = getEditorRouteNoteId(pathname);
-                const noteId = routeNoteId === null ? undefined : parseNoteId(routeNoteId);
-                const trustedOrigin =
-                  routeNoteId === null
-                    ? isTrustedNoteOrigin(router.state.location.state.horizonNoteNavigation)
-                    : noteId !== null &&
-                      isTrustedNoteOrigin(
-                        router.state.location.state.horizonNoteNavigation,
-                        noteId
-                      );
-                if (options?.focusCollection) {
-                  const clearOverride = override(() => resolveNotesFocusTarget(null, 'collection'));
-                  try {
+          <NoteFocusProvider>
+            <div className="mx-auto w-full max-w-[808px] px-5 pt-3 sm:px-8">
+              <NoteLifecycleNoticeList />
+            </div>
+            {isNoteEditorPath(pathname) ? (
+              <NoteEditorPage
+                routeNoteId={routeNoteId}
+                ownerId={owner.userId}
+                identityKey={editorIdentity}
+                onBack={async (options) => {
+                  const routeNoteId = getEditorRouteNoteId(pathname);
+                  const noteId = routeNoteId === null ? undefined : parseNoteId(routeNoteId);
+                  const trustedOrigin =
+                    routeNoteId === null
+                      ? isTrustedNoteOrigin(router.state.location.state.horizonNoteNavigation)
+                      : noteId !== null &&
+                        isTrustedNoteOrigin(
+                          router.state.location.state.horizonNoteNavigation,
+                          noteId
+                        );
+                  if (options?.focusCollection) {
+                    const clearOverride = override(() =>
+                      resolveNotesFocusTarget(null, 'collection')
+                    );
+                    try {
+                      await navigate({ to: '/notes', replace: true });
+                    } finally {
+                      clearOverride();
+                    }
+                  } else if (trustedOrigin) {
+                    router.history.back();
+                  } else {
                     await navigate({ to: '/notes', replace: true });
-                  } finally {
-                    clearOverride();
                   }
-                } else if (trustedOrigin) {
-                  router.history.back();
-                } else {
-                  await navigate({ to: '/notes', replace: true });
-                }
-              }}
-              onCreated={(note: NoteDetail) => {
-                setPromotedCreatedNote({ id: note.id, sourceIdentity: editorIdentity });
-                void navigate({
-                  to: '/notes/$id',
-                  params: { id: String(note.id) },
-                  replace: true,
-                  state: {
-                    horizonNotePromotion: {
-                      noteId: note.id,
-                      fromLocationKey: readHistoryLocationKey(router.state.location.state) ?? '',
+                }}
+                onCreated={(note: NoteDetail) => {
+                  setPromotedCreatedNote({ id: note.id, sourceIdentity: editorIdentity });
+                  void navigate({
+                    to: '/notes/$id',
+                    params: { id: String(note.id) },
+                    replace: true,
+                    state: {
+                      horizonNotePromotion: {
+                        noteId: note.id,
+                        fromLocationKey: readHistoryLocationKey(router.state.location.state) ?? '',
+                      },
+                      horizonNoteNavigation: trustedNewOrigin
+                        ? { kind: 'from-workspace', noteId: note.id }
+                        : undefined,
                     },
-                    horizonNoteNavigation: trustedNewOrigin
-                      ? { kind: 'from-workspace', noteId: note.id }
-                      : undefined,
-                  },
-                });
-              }}
-            />
-          ) : (
-            <Outlet />
-          )}
+                  });
+                }}
+              />
+            ) : (
+              <Outlet />
+            )}
+          </NoteFocusProvider>
         </NoteLifecycleProvider>
       </NotesBrowseProvider>
     </NoteImageResourcesProvider>

@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useState } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useLayoutEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { NoteSummary } from './types';
 import { NoteCard } from './NoteCard';
+import { NoteFocusProvider, useNoteFocus } from './NoteFocusContext';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
 
 const lifecycle = vi.hoisted(() => ({
   ownerId: 12,
@@ -50,6 +52,44 @@ const summary = (overrides: Partial<NoteSummary> = {}): NoteSummary => ({
   updatedAt: '2026-11-09T10:00:00Z',
   ...overrides,
 });
+
+function TestNoteFocusOwner({ children }: { readonly children: ReactNode }) {
+  const noteFocus = useNoteFocus();
+  const { request } = useFocusHandoff();
+
+  useLayoutEffect(
+    () =>
+      noteFocus?.registerWorkspaceFocus((candidateNoteIds, origin) => {
+        const activeElement = document.activeElement;
+        if (
+          activeElement !== origin &&
+          !(activeElement === document.body && origin !== null && !origin.isConnected)
+        )
+          return;
+
+        request(() => {
+          for (const noteId of candidateNoteIds) {
+            const target = document.querySelector<HTMLElement>(
+              `[data-note-id="${noteId}"] a[href]`
+            );
+            if (target) return target;
+          }
+          return null;
+        });
+      }),
+    [noteFocus, request]
+  );
+
+  return children;
+}
+
+function renderWithNoteFocus(ui: ReactNode) {
+  return render(
+    <NoteFocusProvider>
+      <TestNoteFocusOwner>{ui}</TestNoteFocusOwner>
+    </NoteFocusProvider>
+  );
+}
 
 describe('NoteCard', () => {
   // @covers AC-70.4
@@ -128,8 +168,12 @@ describe('NoteCard', () => {
 
   it('keeps lifecycle actions outside the note link and archives without opening the note', async () => {
     lifecycle.run.mockClear();
-    lifecycle.run.mockResolvedValueOnce({ kind: 'note' } as never);
-    render(
+    let resolveArchive!: (result: { kind: 'note' }) => void;
+    const pendingArchive = new Promise<{ kind: 'note' }>((resolve) => {
+      resolveArchive = resolve;
+    });
+    lifecycle.run.mockReturnValueOnce(pendingArchive as never);
+    renderWithNoteFocus(
       <ul>
         <li data-note-row>
           <NoteCard note={summary()} />
@@ -153,6 +197,10 @@ describe('NoteCard', () => {
         'archive'
       )
     );
+    await waitFor(() => expect(menu).toHaveFocus());
+    expect(menu).toHaveAttribute('aria-disabled', 'true');
+    expect((menu as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => resolveArchive({ kind: 'note' }));
     await waitFor(() => expect(screen.getByRole('link', { name: /Next note/ })).toHaveFocus());
   });
 
@@ -189,12 +237,18 @@ describe('NoteCard', () => {
   });
 
   it('focuses the next connected Card after a confirmed removal', async () => {
+    const removeNote = vi.fn<() => void>();
+    lifecycle.run.mockImplementationOnce(async () => {
+      removeNote();
+      return { kind: 'deleted' } as never;
+    });
     function Cards() {
       const [notes, setNotes] = useState([summary(), summary({ id: 8, title: 'Next note' })]);
-      lifecycle.run.mockImplementationOnce(async () => {
-        setNotes((current) => current.filter((note) => note.id !== 7));
-        return { kind: 'deleted' } as never;
-      });
+      useLayoutEffect(() => {
+        removeNote.mockImplementation(() =>
+          setNotes((current) => current.filter((note) => note.id !== 7))
+        );
+      }, [setNotes]);
       return (
         <div>
           {notes.map((note) => (
@@ -203,7 +257,7 @@ describe('NoteCard', () => {
         </div>
       );
     }
-    render(<Cards />);
+    renderWithNoteFocus(<Cards />);
     const next = screen.getByRole('link', { name: /Next note/ });
     fireEvent.keyDown(screen.getByRole('button', { name: 'More actions for Trip notes' }), {
       key: 'Enter',
@@ -215,6 +269,57 @@ describe('NoteCard', () => {
       expect(screen.queryByRole('link', { name: /Trip notes/ })).not.toBeInTheDocument()
     );
     await waitFor(() => expect(document.activeElement).toBe(next));
+  });
+
+  it('keeps the removal handoff after Escape closes its pending confirmation dialog', async () => {
+    lifecycle.run.mockClear();
+    let resolveDelete!: () => void;
+    const pendingDelete = new Promise<void>((resolve) => {
+      resolveDelete = resolve;
+    });
+    const removeNote = vi.fn<() => void>();
+    lifecycle.run.mockImplementationOnce(async () => {
+      await pendingDelete;
+      removeNote();
+      return { kind: 'deleted' } as never;
+    });
+    function Cards() {
+      const [notes, setNotes] = useState([summary(), summary({ id: 8, title: 'Next note' })]);
+      useLayoutEffect(() => {
+        removeNote.mockImplementation(() =>
+          setNotes((current) => current.filter((note) => note.id !== 7))
+        );
+      }, [setNotes]);
+      return (
+        <div>
+          {notes.map((note) => (
+            <NoteCard key={note.id} note={note} />
+          ))}
+        </div>
+      );
+    }
+    renderWithNoteFocus(<Cards />);
+
+    const trigger = screen.getByRole('button', { name: 'More actions for Trip notes' });
+    const next = screen.getByRole('link', { name: /Next note/ });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to Trash' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Move to Trash' }));
+    await waitFor(() => expect(lifecycle.run).toHaveBeenCalledOnce());
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(document.activeElement).not.toBe(document.body);
+    trigger.focus();
+
+    await act(async () => {
+      resolveDelete();
+      await pendingDelete;
+    });
+    expect(removeNote).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole('link', { name: /Trip notes/ })).toBeNull());
+    await waitFor(() => expect(next).toHaveFocus());
   });
 
   it('keeps safe rich-text links noninteractive inside the card navigation link', () => {

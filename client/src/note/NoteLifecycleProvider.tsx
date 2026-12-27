@@ -83,8 +83,8 @@ interface NoteLifecycleContextValue {
     retryOperation: NoteLifecycleOperation | undefined;
     retryTarget: NoteLifecycleTarget | undefined;
     recoveryRequired: boolean;
-    checkStatus: () => void;
-    retry: () => void;
+    checkStatus: () => Promise<boolean>;
+    retry: () => Promise<NoteLifecycleResult | boolean | null>;
   };
 }
 
@@ -680,10 +680,10 @@ export function NoteLifecycleProvider({
         retryOperation: state?.retryOperation,
         retryTarget: state?.retryTarget,
         recoveryRequired: state?.recoveryRequired ?? false,
-        checkStatus: () => void checkStatus(requestedOwnerId, noteId),
-        retry: () => {
+        checkStatus: () => checkStatus(requestedOwnerId, noteId),
+        retry: async () => {
           const intent = retryIntentsRef.current.get(key);
-          if (!intent) return;
+          if (!intent) return null;
           if (intent.operation === 'delete') {
             const notice = noticesRef.current.find(
               (item) =>
@@ -692,24 +692,22 @@ export function NoteLifecycleProvider({
                 item.kind === 'delete-unconfirmed'
             );
             if (notice) {
-              void retryDelete(notice.id);
-            } else {
-              void run(requestedOwnerId, intent.target, 'delete').then(async (result) => {
-                if (result?.kind !== 'deleted') {
-                  await recoverAfterDefinitiveDeleteRetry(requestedOwnerId, noteId);
-                  return;
-                }
-                const editor = editorGatewaysRef.current.get(key);
-                if (
-                  editor?.ownerRevision === getCurrentOwnerRevision() &&
-                  editor.sessionEpoch === getCurrentSessionEpoch()
-                )
-                  editor.gateway.complete(null);
-              });
+              return retryDelete(notice.id);
             }
-            return;
+            const result = await run(requestedOwnerId, intent.target, 'delete');
+            if (result?.kind !== 'deleted') {
+              await recoverAfterDefinitiveDeleteRetry(requestedOwnerId, noteId);
+              return false;
+            }
+            const editor = editorGatewaysRef.current.get(key);
+            if (
+              editor?.ownerRevision === getCurrentOwnerRevision() &&
+              editor.sessionEpoch === getCurrentSessionEpoch()
+            )
+              editor.gateway.complete(null);
+            return result;
           }
-          void run(requestedOwnerId, intent.target, intent.operation);
+          return run(requestedOwnerId, intent.target, intent.operation);
         },
       };
     },

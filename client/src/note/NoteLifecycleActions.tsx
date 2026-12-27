@@ -2,6 +2,8 @@ import { Archive, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react';
 import { Dialog, DropdownMenu } from 'radix-ui';
 import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
+import { useNoteFocus } from './NoteFocusContext';
 import { useNoteLifecycle } from './NoteLifecycleProvider';
 import type { NoteLifecycleOperation, NoteLifecycleTarget } from './types';
 
@@ -10,6 +12,8 @@ interface NoteLifecycleActionsProps {
   readonly placement: 'card' | 'list' | 'editor';
   readonly label: string;
   readonly disabled?: boolean;
+  readonly pending?: boolean;
+  readonly requestPending?: boolean;
   readonly onExecute?: (
     operation: NoteLifecycleOperation,
     target: NoteLifecycleTarget
@@ -17,7 +21,32 @@ interface NoteLifecycleActionsProps {
   readonly onRetry?: (
     operation: NoteLifecycleOperation,
     target: NoteLifecycleTarget
-  ) => Promise<void>;
+  ) => Promise<boolean>;
+}
+
+function noteIdIn(element: Element | null): number | null {
+  if (!element) return null;
+  const noteRow = element.matches('[data-note-id]')
+    ? element
+    : element.querySelector('[data-note-id]');
+  const noteId = noteRow?.getAttribute('data-note-id');
+  return noteId && /^[1-9]\d*$/.test(noteId) ? Number(noteId) : null;
+}
+
+function captureCandidateNoteIds(trigger: HTMLElement | null): number[] {
+  const nearestRow = trigger?.closest<HTMLElement>('[data-note-row]');
+  const row = nearestRow?.parentElement?.closest<HTMLElement>('[data-note-row]') ?? nearestRow;
+  const following = noteIdIn(row?.nextElementSibling ?? null);
+  const preceding = noteIdIn(row?.previousElementSibling ?? null);
+  return [following, preceding].filter((noteId): noteId is number => noteId !== null);
+}
+
+function actionIsOwned(origin: Element | null): boolean {
+  const activeElement = document.activeElement;
+  return (
+    activeElement === origin ||
+    (activeElement === document.body && origin !== null && !origin.isConnected)
+  );
 }
 
 export function NoteLifecycleActions({
@@ -25,81 +54,151 @@ export function NoteLifecycleActions({
   placement,
   label,
   disabled: disabledByCaller = false,
+  pending: pendingByCaller = false,
+  requestPending: requestPendingByCaller = false,
   onExecute,
   onRetry,
 }: NoteLifecycleActionsProps) {
   const lifecycle = useNoteLifecycle();
+  const noteFocus = useNoteFocus();
+  const { request } = useFocusHandoff();
   const { ownerId } = lifecycle;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [localPending, setLocalPending] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const actionPendingRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const focusDestinationRef = useRef<HTMLElement | null>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
+  const deleteOpenRef = useRef(false);
+  const focusDestinationRef = useRef<readonly number[]>([]);
+  const deleteOriginRef = useRef<Element | null>(null);
   const deleteSucceededRef = useRef(false);
   const state = lifecycle.stateFor(ownerId, target.id);
   const archived = target.archivedAt !== null;
   const operation = archived ? 'restore' : 'archive';
-  const disabled = state.pending || state.recoveryRequired || localPending || disabledByCaller;
+  const pending = state.pending || localPending || pendingByCaller;
+  const requestPending = state.pending || localPending || requestPendingByCaller;
+  const blocked = state.recoveryRequired || disabledByCaller;
   const canRetryUnconfirmedEditorDelete =
     placement === 'editor' && state.outcomeUnknown && state.retryOperation === 'delete';
+  const retryBlocked =
+    state.recoveryRequired || (disabledByCaller && !canRetryUnconfirmedEditorDelete);
+  const retryPending =
+    state.pending || localPending || (pendingByCaller && !canRetryUnconfirmedEditorDelete);
   const editorRouteOwnsDeleteFocus = placement === 'editor' && onExecute !== undefined;
+  const buttonPendingClass = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
 
-  function captureFocusDestination() {
-    const nearestRow = triggerRef.current?.closest<HTMLElement>('[data-note-row]');
-    const row = nearestRow?.parentElement?.closest<HTMLElement>('[data-note-row]') ?? nearestRow;
-    const following = row?.nextElementSibling?.querySelector<HTMLElement>('a, button');
-    const preceding = row?.previousElementSibling?.querySelector<HTMLElement>('a, button');
-    const collectionControl = document.querySelector<HTMLElement>(
-      '[data-note-collection-controls] button'
-    );
-    return following ?? preceding ?? collectionControl;
-  }
-
-  function focusAfterRemoval(destination: HTMLElement | null) {
-    let framesRemaining = 30;
-    const focus = () => {
-      const target = destination?.isConnected
-        ? destination
-        : document.querySelector<HTMLElement>('[data-note-collection-controls] button');
-      if (target) {
-        target.focus();
-      } else if (framesRemaining > 0) {
-        framesRemaining -= 1;
-        requestAnimationFrame(focus);
-      }
-    };
-    requestAnimationFrame(focus);
+  function beginDeleteDialog() {
+    if (blocked || pending || actionPendingRef.current) return;
+    focusDestinationRef.current = captureCandidateNoteIds(triggerRef.current);
+    deleteOriginRef.current = null;
+    deleteSucceededRef.current = false;
+    deleteOpenRef.current = true;
+    setDeleteOpen(true);
   }
 
   async function execute(action: NoteLifecycleOperation) {
-    if (disabled) return;
-    const focusDestination = onExecute ? null : captureFocusDestination();
+    if (blocked || pending || actionPendingRef.current) return;
+    const focusDestination = captureCandidateNoteIds(triggerRef.current);
+    const origin = triggerRef.current;
+    actionPendingRef.current = true;
     setLocalPending(true);
     try {
-      if (onExecute) await onExecute(action, target);
-      else if (await lifecycle.run(ownerId, target, action)) focusAfterRemoval(focusDestination);
+      if (onExecute) {
+        await onExecute(action, target);
+      } else if (await lifecycle.run(ownerId, target, action)) {
+        noteFocus?.requestRemovalFocus(focusDestination, origin);
+      }
     } finally {
+      actionPendingRef.current = false;
       setLocalPending(false);
     }
   }
 
   async function confirmDelete() {
-    if (disabled) return;
+    if (blocked || pending || actionPendingRef.current) return;
+    const triggerOrigin = triggerRef.current;
+    actionPendingRef.current = true;
+    deleteOriginRef.current = document.activeElement;
     setLocalPending(true);
     try {
       if (onExecute) {
         await onExecute('delete', target);
         deleteSucceededRef.current = placement === 'editor' && !triggerRef.current?.isConnected;
-        setDeleteOpen(false);
-        if (deleteSucceededRef.current && !editorRouteOwnsDeleteFocus) {
-          focusAfterRemoval(focusDestinationRef.current);
-        }
+        changeDeleteOpen(false);
       } else if (await lifecycle.run(ownerId, target, 'delete')) {
         deleteSucceededRef.current = true;
-        setDeleteOpen(false);
+        if (deleteOpenRef.current) {
+          changeDeleteOpen(false);
+        } else if (!editorRouteOwnsDeleteFocus) {
+          const origin = triggerOrigin?.isConnected ? triggerOrigin : deleteOriginRef.current;
+          noteFocus?.requestRemovalFocus(focusDestinationRef.current, origin);
+        }
       }
     } finally {
+      actionPendingRef.current = false;
       setLocalPending(false);
     }
+  }
+
+  async function retryLifecycleAction() {
+    if (retryBlocked || retryPending || actionPendingRef.current) return;
+    const retryOperation = state.retryOperation;
+    if (!retryOperation) return;
+
+    const origin = triggerRef.current;
+    focusDestinationRef.current = captureCandidateNoteIds(origin);
+    actionPendingRef.current = true;
+    setLocalPending(true);
+    request(() => triggerRef.current);
+
+    try {
+      let succeeded: boolean;
+      if (placement === 'editor' && onRetry && retryOperation !== 'delete') {
+        succeeded = await onRetry(retryOperation, state.retryTarget ?? target);
+      } else {
+        const retryResult = await state.retry();
+        succeeded = retryResult !== null && retryResult !== false;
+      }
+
+      if (!succeeded) {
+        if (document.activeElement === triggerRef.current) {
+          request(() => retryRef.current);
+        }
+      } else if (placement !== 'editor' && actionIsOwned(origin)) {
+        noteFocus?.requestRemovalFocus(focusDestinationRef.current, origin);
+      }
+    } finally {
+      actionPendingRef.current = false;
+      setLocalPending(false);
+    }
+  }
+
+  async function checkNoteStatus() {
+    if (!state.recoveryRequired || pending || actionPendingRef.current) return;
+    actionPendingRef.current = true;
+    setLocalPending(true);
+    try {
+      await state.checkStatus();
+    } finally {
+      actionPendingRef.current = false;
+      setLocalPending(false);
+    }
+  }
+
+  function cancelDelete() {
+    if (blocked || pending || actionPendingRef.current) return;
+    changeDeleteOpen(false);
+  }
+
+  function changeDeleteOpen(nextOpen: boolean) {
+    deleteOpenRef.current = nextOpen;
+    setDeleteOpen(nextOpen);
+  }
+
+  function changeMenuOpen(nextOpen: boolean) {
+    if (nextOpen && (blocked || pending || actionPendingRef.current)) return;
+    setMenuOpen(nextOpen);
   }
 
   const actions = (
@@ -109,7 +208,8 @@ export function NoteLifecycleActions({
           <Button
             type="button"
             variant="outline"
-            disabled={disabled}
+            aria-disabled={pending || blocked || undefined}
+            className={buttonPendingClass}
             onClick={() => void execute(operation)}
           >
             {archived ? (
@@ -119,7 +219,7 @@ export function NoteLifecycleActions({
             )}
             {archived ? 'Restore from Archive' : 'Archive'}
           </Button>
-          <DropdownMenu.Root>
+          <DropdownMenu.Root open={menuOpen} onOpenChange={changeMenuOpen}>
             <DropdownMenu.Trigger asChild>
               <Button
                 ref={triggerRef}
@@ -127,7 +227,8 @@ export function NoteLifecycleActions({
                 data-session-focus-key="notes-more-actions"
                 variant="outline"
                 size="icon"
-                disabled={disabled}
+                aria-disabled={pending || blocked || undefined}
+                className={buttonPendingClass}
                 aria-label={`More actions for ${label}`}
               >
                 <MoreHorizontal aria-hidden="true" className="size-4" />
@@ -140,11 +241,7 @@ export function NoteLifecycleActions({
                 className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
               >
                 <DropdownMenu.Item
-                  onSelect={() => {
-                    focusDestinationRef.current = captureFocusDestination();
-                    deleteSucceededRef.current = false;
-                    setDeleteOpen(true);
-                  }}
+                  onSelect={beginDeleteDialog}
                   className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
                 >
                   <Trash2 aria-hidden="true" className="size-4" />
@@ -155,7 +252,7 @@ export function NoteLifecycleActions({
           </DropdownMenu.Root>
         </div>
       ) : (
-        <DropdownMenu.Root>
+        <DropdownMenu.Root open={menuOpen} onOpenChange={changeMenuOpen}>
           <DropdownMenu.Trigger asChild>
             <Button
               ref={triggerRef}
@@ -164,8 +261,8 @@ export function NoteLifecycleActions({
               variant="ghost"
               size="icon"
               aria-label={`More actions for ${label}`}
-              disabled={disabled}
-              className="size-8 shrink-0"
+              aria-disabled={pending || blocked || undefined}
+              className={`size-8 shrink-0 ${buttonPendingClass}`}
             >
               <MoreHorizontal aria-hidden="true" className="size-4" />
             </Button>
@@ -183,11 +280,7 @@ export function NoteLifecycleActions({
                 {archived ? 'Restore' : 'Archive'}
               </DropdownMenu.Item>
               <DropdownMenu.Item
-                onSelect={() => {
-                  focusDestinationRef.current = captureFocusDestination();
-                  deleteSucceededRef.current = false;
-                  setDeleteOpen(true);
-                }}
+                onSelect={beginDeleteDialog}
                 className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
               >
                 Move to Trash
@@ -197,9 +290,9 @@ export function NoteLifecycleActions({
         </DropdownMenu.Root>
       )}
 
-      {(disabled || state.error) && (
+      {(requestPending || blocked || state.error) && (
         <output className="sr-only" aria-live="polite">
-          {disabled ? 'Saving note action…' : null}
+          {requestPending ? 'Saving note action…' : null}
         </output>
       )}
       {state.error && (
@@ -207,28 +300,13 @@ export function NoteLifecycleActions({
           <p>{state.error}</p>
           {state.retryOperation && (
             <Button
+              ref={retryRef}
               type="button"
               variant="outline"
               size="sm"
-              disabled={
-                state.pending ||
-                state.recoveryRequired ||
-                localPending ||
-                (disabledByCaller && !canRetryUnconfirmedEditorDelete)
-              }
-              onClick={() => {
-                const retryOperation = state.retryOperation;
-                if (
-                  placement === 'editor' &&
-                  onRetry &&
-                  retryOperation &&
-                  retryOperation !== 'delete'
-                ) {
-                  void onRetry(retryOperation, state.retryTarget ?? target);
-                } else {
-                  state.retry();
-                }
-              }}
+              aria-disabled={retryPending || retryBlocked || undefined}
+              className={buttonPendingClass}
+              onClick={() => void retryLifecycleAction()}
             >
               Retry
             </Button>
@@ -240,14 +318,15 @@ export function NoteLifecycleActions({
           type="button"
           variant="outline"
           size="sm"
-          disabled={state.pending || localPending}
-          onClick={() => state.checkStatus()}
+          aria-disabled={pending || undefined}
+          className={buttonPendingClass}
+          onClick={() => void checkNoteStatus()}
         >
           Check note status
         </Button>
       )}
 
-      <Dialog.Root open={deleteOpen} onOpenChange={setDeleteOpen}>
+      <Dialog.Root open={deleteOpen} onOpenChange={changeDeleteOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[110] bg-black/45" />
           <Dialog.Content
@@ -256,7 +335,12 @@ export function NoteLifecycleActions({
               event.preventDefault();
               if (deleteSucceededRef.current) {
                 deleteSucceededRef.current = false;
-                if (!editorRouteOwnsDeleteFocus) focusAfterRemoval(focusDestinationRef.current);
+                if (!editorRouteOwnsDeleteFocus) {
+                  noteFocus?.requestRemovalFocus(
+                    focusDestinationRef.current,
+                    deleteOriginRef.current
+                  );
+                }
               } else if (triggerRef.current?.isConnected) {
                 triggerRef.current.focus();
               }
@@ -276,7 +360,7 @@ export function NoteLifecycleActions({
                 {state.error}
               </p>
             )}
-            {disabled && (
+            {requestPending && (
               <output className="mt-3 block text-sm text-muted-foreground">
                 Moving note to Trash…
               </output>
@@ -285,18 +369,20 @@ export function NoteLifecycleActions({
               <Button
                 type="button"
                 variant="outline"
-                disabled={disabled}
-                onClick={() => setDeleteOpen(false)}
+                aria-disabled={pending || blocked || undefined}
+                className={buttonPendingClass}
+                onClick={cancelDelete}
               >
                 Cancel
               </Button>
               <Button
                 type="button"
                 variant="destructive"
-                disabled={disabled}
+                aria-disabled={pending || blocked || undefined}
+                className={buttonPendingClass}
                 onClick={() => void confirmDelete()}
               >
-                {disabled ? 'Moving…' : 'Move to Trash'}
+                {requestPending ? 'Moving…' : 'Move to Trash'}
               </Button>
             </div>
           </Dialog.Content>

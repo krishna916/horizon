@@ -24,6 +24,7 @@ import type { NoteDraft } from './noteDraft';
 import type { NoteDraftRecoveryEntry } from './NoteDraftRecoveryProvider';
 import { NoteImagesSection } from './images/NoteImagesSection';
 import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
 
 const blankDraft: NoteDraft = { title: '', content: null, tags: [] };
 
@@ -253,6 +254,7 @@ function ActiveNoteEditor({
 }) {
   const [conflictChoice, setConflictChoice] = useState<'keep-local' | 'load-server' | null>(null);
   const [actionPending, setActionPending] = useState(false);
+  const actionPendingRef = useRef(false);
   const [lifecycleRetryError, setLifecycleRetryError] = useState<string | null>(null);
   const [localLifecycleNote, setLocalLifecycleNote] = useState(initialNote);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -301,6 +303,20 @@ function ActiveNoteEditor({
     null
   );
   const lifecycleBusy = snapshot.lifecycleBusy || actionPending || lifecycleState.recoveryRequired;
+  const lifecycleActionPending =
+    snapshot.lifecycleBusy ||
+    actionPending ||
+    snapshot.phase === 'saving' ||
+    snapshot.attachmentMutationBusy;
+  const lifecycleActionRequestPending =
+    actionPending || snapshot.phase === 'saving' || snapshot.attachmentMutationBusy;
+  const lifecycleActionBlocked =
+    snapshot.phase === 'failed' ||
+    snapshot.phase === 'conflict' ||
+    snapshot.outcomeUncertain ||
+    snapshot.attachmentOutcomeUnknown ||
+    lifecycleState.recoveryRequired;
+  const { request: requestFocus } = useFocusHandoff();
   const attachmentNoteId = persistedNoteIdNow() ?? lifecycleNote?.id ?? null;
   const attachmentListQuery = useNoteAttachmentList(ownerId, attachmentNoteId);
   const attachmentPolicyQuery = useNoteUploadPolicy(ownerId);
@@ -343,20 +359,24 @@ function ActiveNoteEditor({
     operation: NoteLifecycleOperation,
     retryTarget?: NoteLifecycleTarget,
     isRetry = false
-  ) {
+  ): Promise<boolean> {
     if (
       !snapshot.persisted ||
       lifecycleBusy ||
+      lifecycleActionBlocked ||
+      actionPendingRef.current ||
       snapshot.attachmentMutationBusy ||
       snapshot.attachmentOutcomeUnknown
     )
-      return;
+      return false;
+    actionPendingRef.current = true;
     setLifecycleRetryError(null);
     setActionPending(true);
     let prepared = false;
+    let succeeded = false;
     try {
       const preparedTarget = await prepareLifecycleMutation();
-      if (!preparedTarget) return;
+      if (!preparedTarget) return false;
       prepared = true;
       if (
         isRetry &&
@@ -368,7 +388,7 @@ function ActiveNoteEditor({
         setLifecycleRetryError(
           'This note changed elsewhere. Review the latest version before trying again.'
         );
-        return;
+        return false;
       }
       const result = await lifecycle.run(
         ownerId,
@@ -382,9 +402,11 @@ function ActiveNoteEditor({
       if (result?.kind === 'note') {
         setLocalLifecycleNote(result.note);
         completeLifecycleMutation(result.note);
+        succeeded = true;
       } else if (result?.kind === 'deleted') {
         completeLifecycleMutation(null);
         await onBack({ focusCollection: true });
+        succeeded = true;
       } else {
         const outcomeUnknown = lifecycle.stateFor(ownerId, preparedTarget.id).outcomeUnknown;
         if (!outcomeUnknown) cancelLifecycleMutation();
@@ -392,7 +414,24 @@ function ActiveNoteEditor({
     } catch {
       if (prepared) cancelLifecycleMutation();
     } finally {
+      actionPendingRef.current = false;
       setActionPending(false);
+    }
+    return succeeded;
+  }
+
+  async function runSmallRestore() {
+    const origin = document.activeElement;
+    const succeeded = await runLifecycleAction('restore');
+    const stillOwnsFocus =
+      document.activeElement === origin ||
+      (document.activeElement === document.body &&
+        origin instanceof Element &&
+        !origin.isConnected);
+    if (succeeded && stillOwnsFocus) {
+      requestFocus(() =>
+        document.querySelector<HTMLElement>('[data-session-focus-key="notes-more-actions"]')
+      );
     }
   }
 
@@ -464,16 +503,12 @@ function ActiveNoteEditor({
                 }}
                 label={lifecycleNote.title?.trim() || 'Untitled note'}
                 placement="editor"
-                disabled={
-                  lifecycleBusy ||
-                  snapshot.phase === 'saving' ||
-                  snapshot.phase === 'failed' ||
-                  snapshot.phase === 'conflict' ||
-                  snapshot.outcomeUncertain ||
-                  snapshot.attachmentMutationBusy ||
-                  snapshot.attachmentOutcomeUnknown
-                }
-                onExecute={runLifecycleAction}
+                disabled={lifecycleActionBlocked}
+                pending={lifecycleActionPending}
+                requestPending={lifecycleActionRequestPending}
+                onExecute={async (operation, target) => {
+                  await runLifecycleAction(operation, target);
+                }}
                 onRetry={(operation, target) => runLifecycleAction(operation, target, true)}
               />
             )}
@@ -507,9 +542,9 @@ function ActiveNoteEditor({
                 {lifecycleNote.archivedAt && snapshot.persisted && (
                   <button
                     type="button"
-                    disabled={lifecycleBusy}
-                    onClick={() => void runLifecycleAction('restore')}
-                    className="ml-2 underline disabled:opacity-50"
+                    aria-disabled={lifecycleActionBlocked || lifecycleActionPending || undefined}
+                    onClick={() => void runSmallRestore()}
+                    className="ml-2 underline aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                   >
                     Restore
                   </button>

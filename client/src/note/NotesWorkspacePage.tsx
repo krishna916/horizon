@@ -10,14 +10,28 @@ import type { NoteCollection, NoteSort, NoteSummary, NoteViewMode } from './type
 import { useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import { parseNoteId } from './noteNavigation';
 import { usePageFocusTarget } from '@/lib/usePageFocusTarget';
+import { useFocusHandoff } from '@/lib/useFocusHandoff';
+import { isValidFocusTarget } from '@/lib/focus';
 import { resolveNotesFocusTarget } from './notesFocusTarget';
 import type { PageArrival } from '@/lib/PageFocusContext';
+import { useNoteFocus } from './NoteFocusContext';
 
 const skeletonIds = Array.from({ length: 8 }, (_, index) => `note-skeleton-${index + 1}`);
 type NotesListQuery = ReturnType<typeof useNoteList>;
 
 function getMain(element: HTMLElement | null): HTMLElement | null {
   return element?.closest('main') ?? null;
+}
+
+function findNoteLink(noteId: number): HTMLElement | null {
+  for (const candidate of document.querySelectorAll<HTMLElement>('[data-note-id] a[href]')) {
+    if (
+      candidate.closest('[data-note-id]')?.getAttribute('data-note-id') === String(noteId) &&
+      isValidFocusTarget(candidate)
+    )
+      return candidate;
+  }
+  return null;
 }
 
 function recoveryHrefForId(recoveryId: string | null): '/notes/new' | '/notes/$id' | null {
@@ -336,6 +350,8 @@ function NoteResults({
 export function NotesWorkspacePage() {
   const { phase, verifiedUserId, verifySession } = useAuthSession();
   const recoveryContext = useNoteDraftRecovery();
+  const noteFocus = useNoteFocus();
+  const { request } = useFocusHandoff();
   const { state, setCollection, setSort, setView, getScrollTop, rememberScroll } = useNotesBrowse();
   const userId = phase === 'verified' ? (verifiedUserId ?? undefined) : undefined;
   const query = useNoteList(userId, state.collection, state.sort);
@@ -353,6 +369,35 @@ export function NotesWorkspacePage() {
     ? recovery.editorRoute.slice('/notes/'.length)
     : null;
   const recoveryHref = recoveryHrefForId(recoveryId);
+
+  const focusAfterRemoval = useCallback(
+    (candidateNoteIds: readonly number[], origin: Element | null) => {
+      const activeElement = document.activeElement;
+      if (
+        activeElement !== origin &&
+        !(activeElement === document.body && origin?.isConnected === false)
+      )
+        return;
+
+      request(() => {
+        for (const noteId of candidateNoteIds) {
+          const target = findNoteLink(noteId);
+          if (target) return target;
+        }
+
+        const collectionButton = document.querySelector<HTMLElement>(
+          '[data-note-collection-controls] button'
+        );
+        return collectionButton && isValidFocusTarget(collectionButton) ? collectionButton : null;
+      });
+    },
+    [request]
+  );
+
+  useLayoutEffect(
+    () => noteFocus?.registerWorkspaceFocus(focusAfterRemoval),
+    [focusAfterRemoval, noteFocus]
+  );
 
   useLayoutEffect(() => {
     const main = getMain(rootRef.current);

@@ -4,8 +4,9 @@ import type { AxiosResponse } from 'axios';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { noteApi } from './api';
-import type { NoteListResponse, NoteSummary } from './types';
+import type { NoteDetail, NoteListResponse, NoteSummary } from './types';
 import { NotesBrowseProvider } from './NotesBrowseContext';
+import { NoteFocusProvider } from './NoteFocusContext';
 import { NotesWorkspacePage } from './NotesWorkspacePage';
 import { NoteLifecycleProvider } from './NoteLifecycleProvider';
 import { PageFocusContext } from '@/lib/PageFocusContext';
@@ -112,7 +113,9 @@ function renderWorkspace(arrivalFrom?: string) {
         <PageFocusContext.Provider value={focusContext}>
           <NotesBrowseProvider userId={1}>
             <NoteLifecycleProvider ownerId={1}>
-              <main className="overflow-y-auto">{children}</main>
+              <NoteFocusProvider>
+                <main className="overflow-y-auto">{children}</main>
+              </NoteFocusProvider>
             </NoteLifecycleProvider>
           </NotesBrowseProvider>
         </PageFocusContext.Provider>
@@ -226,6 +229,168 @@ describe('NotesWorkspacePage', () => {
     expect(titles[0]).toBe('Note 1');
     expect(titles[19]).toBe('Note 20');
     expect(titles[20]).toBe('Note 21');
+  });
+
+  it('does not steal focus when an archived Note leaves after the user moves on', async () => {
+    let listedNotes = [summary(1), summary(2), summary(3)];
+    vi.spyOn(noteApi, 'list').mockImplementation(async () => page(listedNotes, 0, false));
+    let resolveArchive!: (response: AxiosResponse<NoteSummary & { content: null }>) => void;
+    vi.spyOn(noteApi, 'archive').mockImplementation(
+      () => new Promise((resolve) => (resolveArchive = resolve)) as never
+    );
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 3/ });
+    const menu = screen.getByRole('button', { name: 'More actions for Note 2' });
+    fireEvent.keyDown(menu, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
+    await waitFor(() => expect(resolveArchive).toBeTypeOf('function'));
+
+    const sort = screen.getByRole('combobox', { name: 'Sort notes' });
+    sort.focus();
+    expect(sort).toHaveFocus();
+    listedNotes = [summary(1), summary(3)];
+    await act(async () =>
+      resolveArchive({
+        data: { ...summary(2), archivedAt: '2026-11-21T11:00:00Z', content: null },
+      } as never)
+    );
+
+    await waitFor(() => expect(screen.queryByRole('link', { name: /Note 2/ })).toBeNull());
+    expect(sort).toHaveFocus();
+  });
+
+  it('resolves the previous Note when the captured next Note disappears before handoff', async () => {
+    let listedNotes = [summary(1), summary(2), summary(3), summary(4)];
+    vi.spyOn(noteApi, 'list').mockImplementation(async () => page(listedNotes, 0, false));
+    let resolveArchive!: (response: AxiosResponse<NoteSummary & { content: null }>) => void;
+    vi.spyOn(noteApi, 'archive').mockImplementation(
+      () => new Promise((resolve) => (resolveArchive = resolve)) as never
+    );
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 4/ });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions for Note 2' }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
+    await waitFor(() => expect(resolveArchive).toBeTypeOf('function'));
+
+    listedNotes = [summary(1), summary(4)];
+    await act(async () =>
+      resolveArchive({
+        data: { ...summary(2), archivedAt: '2026-11-21T11:00:00Z', content: null },
+      } as never)
+    );
+
+    const previousNote = await screen.findByRole('link', { name: /Note 1/ });
+    await waitFor(() => expect(previousNote).toHaveFocus());
+  });
+
+  it('keeps More actions focused during a card Retry and returns to Retry after another failure', async () => {
+    let rejectRetry!: (reason?: unknown) => void;
+    const pendingRetry = new Promise<AxiosResponse<NoteDetail>>((_, reject) => {
+      rejectRetry = reject;
+    });
+    const archive = vi
+      .spyOn(noteApi, 'archive')
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockReturnValueOnce(pendingRetry as never);
+    vi.spyOn(noteApi, 'list').mockResolvedValue(
+      page([summary(1), summary(2), summary(3)], 0, false)
+    );
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 3/ });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions for Note 2' }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    const moreActions = screen.getByRole('button', { name: 'More actions for Note 2' });
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(archive).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(moreActions).toHaveFocus());
+    expect(moreActions).toHaveAttribute('aria-disabled', 'true');
+    expect((moreActions as HTMLButtonElement).disabled).toBe(false);
+
+    await act(async () => rejectRetry(new Error('timeout')));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus());
+  });
+
+  it('ignores a second card Retry and keeps focus where the user moved during the save', async () => {
+    let listedNotes = [summary(1), summary(2), summary(3)];
+    let resolveRetry!: (response: AxiosResponse<NoteDetail>) => void;
+    const pendingRetry = new Promise<AxiosResponse<NoteDetail>>((resolve) => {
+      resolveRetry = resolve;
+    });
+    const archive = vi
+      .spyOn(noteApi, 'archive')
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockReturnValueOnce(pendingRetry as never);
+    vi.spyOn(noteApi, 'list').mockImplementation(async () => page(listedNotes, 0, false));
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 3/ });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions for Note 2' }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() => expect(archive).toHaveBeenCalledTimes(2));
+
+    const moreActions = screen.getByRole('button', { name: 'More actions for Note 2' });
+    await waitFor(() => expect(moreActions).toHaveFocus());
+    expect(moreActions).toHaveAttribute('aria-disabled', 'true');
+    expect((moreActions as HTMLButtonElement).disabled).toBe(false);
+
+    const sort = screen.getByRole('combobox', { name: 'Sort notes' });
+    sort.focus();
+    listedNotes = [summary(1), summary(3)];
+    await act(async () =>
+      resolveRetry({
+        data: { ...summary(2), archivedAt: '2026-11-21T11:00:00Z', content: null },
+      } as never)
+    );
+
+    await waitFor(() => expect(screen.queryByRole('link', { name: /Note 2/ })).toBeNull());
+    expect(sort).toHaveFocus();
+    expect(archive).toHaveBeenCalledTimes(2);
+  });
+
+  it('focuses the next Note when a successful card Retry removes its Note', async () => {
+    let listedNotes = [summary(1), summary(2), summary(3)];
+    let resolveRetry!: (response: AxiosResponse<NoteDetail>) => void;
+    const pendingRetry = new Promise<AxiosResponse<NoteDetail>>((resolve) => {
+      resolveRetry = resolve;
+    });
+    const archive = vi
+      .spyOn(noteApi, 'archive')
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockReturnValueOnce(pendingRetry as never);
+    vi.spyOn(noteApi, 'list').mockImplementation(async () => page(listedNotes, 0, false));
+    renderWorkspace();
+
+    await screen.findByRole('link', { name: /Note 3/ });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions for Note 2' }), {
+      key: 'Enter',
+    });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(archive).toHaveBeenCalledTimes(2));
+
+    listedNotes = [summary(1), summary(3)];
+    await act(async () =>
+      resolveRetry({
+        data: { ...summary(2), archivedAt: '2026-11-21T11:00:00Z', content: null },
+      } as never)
+    );
+
+    await waitFor(() => expect(screen.queryByRole('link', { name: /Note 2/ })).toBeNull());
+    await waitFor(() => expect(screen.getByRole('link', { name: /Note 3/ })).toHaveFocus());
   });
 
   it('does not restore the old scroll position again when another page is appended', async () => {

@@ -171,7 +171,7 @@ describe('NoteLifecycleNoticeList', () => {
   });
 
   // @covers AC-73.5
-  it('disables same-Note Card/List actions while Undo is pending and re-enables them afterward', async () => {
+  it('marks same-Note Card/List actions aria-disabled while Undo is pending and re-enables them afterward', async () => {
     vi.spyOn(noteApi, 'archive').mockResolvedValue({
       data: note(7, 9, '2026-11-21T11:00:00Z'),
     } as never);
@@ -186,7 +186,8 @@ describe('NoteLifecycleNoticeList', () => {
 
     fireEvent.click(undo);
     await waitFor(() => expect(restore).toHaveBeenCalledWith(7, 9));
-    expect(actions).toBeDisabled();
+    expect(actions).toHaveAttribute('aria-disabled', 'true');
+    expect((actions as HTMLButtonElement).disabled).toBe(false);
 
     await act(async () => restoreDeferred.resolve({ data: note(10) } as never));
     await waitFor(() => expect(actions).toBeEnabled());

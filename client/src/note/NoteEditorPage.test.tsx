@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NoteEditorPage } from './NoteEditorPage';
 import type { NoteDraft } from './noteDraft';
@@ -47,11 +47,13 @@ const state = vi.hoisted(() => ({
     error: null as string | null,
     note: undefined as NoteDetail | undefined,
     outcomeUnknown: false,
+    recoveryRequired: false,
     retryOperation: undefined as 'archive' | 'restore' | 'delete' | undefined,
     retryTarget: undefined as
       { id: number; version: number; archivedAt: string | null } | undefined,
     retry: vi.fn(),
   },
+  lifecycleCheckStatus: vi.fn(),
   onBack: vi.fn(),
   edit: vi.fn(),
   retry: vi.fn(),
@@ -148,7 +150,7 @@ vi.mock('./NoteLifecycleProvider', () => ({
     ownerId: 12,
     run: state.lifecycleRun,
     registerEditor: () => () => {},
-    stateFor: () => state.lifecycleState,
+    stateFor: () => ({ ...state.lifecycleState, checkStatus: state.lifecycleCheckStatus }),
   }),
 }));
 vi.mock('./NoteDraftRecoveryProvider', () => ({
@@ -278,12 +280,14 @@ describe('NoteEditorPage', () => {
     };
     state.onBack.mockReset();
     state.prepareLifecycleMutation.mockReset().mockResolvedValue(null);
+    state.lifecycleCheckStatus.mockReset();
     state.lifecycleRun.mockReset().mockResolvedValue(null);
     state.lifecycleState = {
       pending: false,
       error: null,
       note: undefined,
       outcomeUnknown: false,
+      recoveryRequired: false,
       retryOperation: undefined,
       retryTarget: undefined,
       retry: vi.fn(),
@@ -395,6 +399,222 @@ describe('NoteEditorPage', () => {
     ).toBeInTheDocument();
   });
 
+  it('keeps lifecycle controls aria-disabled and natively enabled during an autosave', () => {
+    state.note = { ...archivedNote, title: 'Autosaving note', archivedAt: null };
+    state.snapshot = {
+      ...state.snapshot,
+      phase: 'saving',
+      lifecycleBusy: true,
+      persisted: { id: archivedNote.id, version: 2 },
+    };
+    renderEditor(String(archivedNote.id));
+
+    const archive = screen.getByRole('button', { name: 'Archive' });
+    const moreActions = screen.getByRole('button', { name: 'More actions for Autosaving note' });
+    expect(archive).toHaveAttribute('aria-disabled', 'true');
+    expect((archive as HTMLButtonElement).disabled).toBe(false);
+    expect(moreActions).toHaveAttribute('aria-disabled', 'true');
+    expect((moreActions as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(archive);
+    fireEvent.click(archive);
+    expect(state.prepareLifecycleMutation).not.toHaveBeenCalled();
+  });
+
+  it('sends one lifecycle request when Archive is activated twice while preparation is held', async () => {
+    state.note = { ...archivedNote, title: 'Held archive', archivedAt: null };
+    state.snapshot = { ...state.snapshot, persisted: { id: archivedNote.id, version: 2 } };
+    let releasePreparation!: (target: { id: number; version: number } | null) => void;
+    state.prepareLifecycleMutation.mockImplementationOnce(
+      () => new Promise((resolve) => (releasePreparation = resolve))
+    );
+    state.lifecycleRun.mockResolvedValueOnce({ kind: 'note', note: state.note });
+    renderEditor(String(archivedNote.id));
+
+    const archive = screen.getByRole('button', { name: 'Archive' });
+    fireEvent.click(archive);
+    fireEvent.click(archive);
+
+    await waitFor(() => expect(state.prepareLifecycleMutation).toHaveBeenCalledOnce());
+    expect(archive).toHaveAttribute('aria-disabled', 'true');
+    expect((archive as HTMLButtonElement).disabled).toBe(false);
+    releasePreparation({ id: archivedNote.id, version: 3 });
+    await waitFor(() => expect(state.lifecycleRun).toHaveBeenCalledOnce());
+  });
+
+  it.each(['failed', 'conflict'] as const)(
+    'keeps lifecycle controls focused and inert when autosave is %s',
+    (phase) => {
+      state.note = { ...archivedNote, title: 'Blocked archive', archivedAt: null };
+      state.snapshot = { ...state.snapshot, persisted: { id: archivedNote.id, version: 2 } };
+      const view = renderEditor(String(archivedNote.id));
+      const archive = screen.getByRole('button', { name: 'Archive' });
+      const moreActions = screen.getByRole('button', {
+        name: 'More actions for Blocked archive',
+      });
+
+      archive.focus();
+      state.snapshot = { ...state.snapshot, phase };
+      view.rerender(
+        <NoteEditorPage
+          routeNoteId={String(archivedNote.id)}
+          ownerId={12}
+          onBack={state.onBack}
+          onCreated={vi.fn()}
+        />
+      );
+
+      expect(archive).toHaveAttribute('aria-disabled', 'true');
+      expect((archive as HTMLButtonElement).disabled).toBe(false);
+      expect(archive).toHaveFocus();
+      fireEvent.click(archive);
+      expect(state.prepareLifecycleMutation).not.toHaveBeenCalled();
+
+      moreActions.focus();
+      expect(moreActions).toHaveAttribute('aria-disabled', 'true');
+      expect((moreActions as HTMLButtonElement).disabled).toBe(false);
+      for (const key of ['Enter', ' ', 'ArrowDown']) {
+        fireEvent.keyDown(moreActions, { key });
+        fireEvent.click(moreActions);
+      }
+      expect(moreActions).toHaveFocus();
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(state.prepareLifecycleMutation).not.toHaveBeenCalled();
+      expect(state.lifecycleRun).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['failed', { phase: 'failed' as const }],
+    ['conflict', { phase: 'conflict' as const }],
+    ['uncertain outcome', { outcomeUncertain: true }],
+    ['unknown attachment outcome', { attachmentOutcomeUnknown: true }],
+    ['attachment mutation', { attachmentMutationBusy: true }],
+    ['recovery required', { recoveryRequired: true }],
+  ])('does not run small Restore while lifecycle work is blocked by %s', (_name, override) => {
+    state.note = archivedNote;
+    state.snapshot = {
+      ...state.snapshot,
+      persisted: { id: archivedNote.id, version: 2 },
+      ...override,
+    };
+    if ('recoveryRequired' in override) {
+      state.lifecycleState = { ...state.lifecycleState, recoveryRequired: true };
+    }
+    renderEditor(String(archivedNote.id));
+
+    const restore = screen.getByRole('button', { name: /^Restore$/ });
+    expect(restore).toHaveAttribute('aria-disabled', 'true');
+    expect((restore as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(restore);
+    expect(state.prepareLifecycleMutation).not.toHaveBeenCalled();
+    expect(state.lifecycleRun).not.toHaveBeenCalled();
+  });
+
+  it.each(['failed', 'conflict'] as const)(
+    'keeps Trash dialog controls natively enabled and blocked while autosave is %s',
+    (phase) => {
+      state.note = { ...archivedNote, title: 'Blocked trash', archivedAt: null };
+      state.snapshot = { ...state.snapshot, persisted: { id: archivedNote.id, version: 2 } };
+      const view = renderEditor(String(archivedNote.id));
+      const trigger = screen.getByRole('button', { name: 'More actions for Blocked trash' });
+      fireEvent.keyDown(trigger, { key: 'Enter' });
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+
+      state.snapshot = { ...state.snapshot, phase };
+      view.rerender(
+        <NoteEditorPage
+          routeNoteId={String(archivedNote.id)}
+          ownerId={12}
+          onBack={state.onBack}
+          onCreated={vi.fn()}
+        />
+      );
+
+      const cancel = screen.getByRole('button', { name: 'Cancel' });
+      const confirm = screen.getByRole('button', { name: 'Move to Trash' });
+      for (const button of [cancel, confirm]) {
+        expect(button).toHaveAttribute('aria-disabled', 'true');
+        expect((button as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.click(button);
+      }
+      expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+      expect(state.prepareLifecycleMutation).not.toHaveBeenCalled();
+      expect(state.lifecycleRun).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps blocked lifecycle Retry natively enabled and ignores activation', () => {
+    state.note = { ...archivedNote, title: 'Blocked retry', archivedAt: null };
+    state.snapshot = {
+      ...state.snapshot,
+      phase: 'failed',
+      persisted: { id: archivedNote.id, version: 2 },
+    };
+    state.lifecycleState = {
+      ...state.lifecycleState,
+      error: 'Request timed out.',
+      retryOperation: 'archive',
+      retryTarget: { id: archivedNote.id, version: 2, archivedAt: null },
+    };
+    renderEditor(String(archivedNote.id));
+
+    const retry = within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' });
+    expect(retry).toHaveAttribute('aria-disabled', 'true');
+    expect((retry as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(retry);
+    expect(state.prepareLifecycleMutation).not.toHaveBeenCalled();
+    expect(state.lifecycleRun).not.toHaveBeenCalled();
+    expect(state.lifecycleState.retry).not.toHaveBeenCalled();
+  });
+
+  it('keeps Check note status aria-disabled and ignores a second activation while checking', async () => {
+    state.note = { ...archivedNote, title: 'Recovering note', archivedAt: null };
+    state.snapshot = { ...state.snapshot, persisted: { id: archivedNote.id, version: 2 } };
+    state.lifecycleState = {
+      pending: false,
+      error: 'Editing remains paused.',
+      note: undefined,
+      outcomeUnknown: false,
+      recoveryRequired: true,
+      retryOperation: undefined,
+      retryTarget: undefined,
+      retry: vi.fn(),
+    };
+    let resolveCheck!: (succeeded: boolean) => void;
+    state.lifecycleCheckStatus.mockReturnValueOnce(
+      new Promise((resolve) => (resolveCheck = resolve))
+    );
+    renderEditor(String(archivedNote.id));
+
+    const checkStatus = screen.getByRole('button', { name: 'Check note status' });
+    fireEvent.click(checkStatus);
+    fireEvent.click(checkStatus);
+
+    await waitFor(() => expect(state.lifecycleCheckStatus).toHaveBeenCalledOnce());
+    expect(checkStatus).toHaveAttribute('aria-disabled', 'true');
+    expect((checkStatus as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => resolveCheck(true));
+    await waitFor(() => expect(checkStatus).not.toHaveAttribute('aria-disabled', 'true'));
+  });
+
+  it('moves focus from the small Restore control to More actions when Restore removes it', async () => {
+    state.note = archivedNote;
+    state.snapshot = { ...state.snapshot, persisted: { id: archivedNote.id, version: 2 } };
+    state.prepareLifecycleMutation.mockResolvedValueOnce({ id: archivedNote.id, version: 2 });
+    const restored = { ...archivedNote, version: 3, archivedAt: null };
+    state.lifecycleRun.mockResolvedValueOnce({ kind: 'note', note: restored });
+    renderEditor(String(archivedNote.id));
+
+    fireEvent.click(screen.getByRole('button', { name: /^Restore$/ }));
+
+    const moreActions = screen.getByRole('button', {
+      name: 'More actions for Untitled note',
+    });
+    await waitFor(() => expect(moreActions).toHaveFocus());
+    expect(screen.queryByRole('button', { name: /^Restore$/ })).not.toBeInTheDocument();
+  });
+
   it('requires Trash confirmation and Cancel dispatches no lifecycle request', async () => {
     state.note = { ...archivedNote, title: 'Recoverable note' };
     state.snapshot = { ...state.snapshot, persisted: { id: 6, version: 2 } };
@@ -501,6 +721,7 @@ describe('NoteEditorPage', () => {
       error: 'Request timed out.',
       note: undefined,
       outcomeUnknown: false,
+      recoveryRequired: false,
       retryOperation: 'archive',
       retryTarget: { id: archivedNote.id, version: 4, archivedAt: null },
       retry: vi.fn(),
@@ -521,29 +742,113 @@ describe('NoteEditorPage', () => {
     );
     expect(state.completeLifecycleMutation).toHaveBeenCalledWith(archived);
     expect(state.lifecycleState.retry).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'More actions for Untitled note' })).toHaveFocus()
+    );
   });
 
-  it('keeps unknown Delete retry on the provider receipt path, never archive or restore', () => {
+  it('returns focus to editor Retry after a repeated lifecycle failure', async () => {
     state.note = { ...archivedNote, archivedAt: null };
     state.snapshot = { ...state.snapshot, persisted: { id: archivedNote.id, version: 4 } };
+    state.lifecycleState = {
+      pending: false,
+      error: 'Request timed out.',
+      note: undefined,
+      outcomeUnknown: false,
+      recoveryRequired: false,
+      retryOperation: 'archive',
+      retryTarget: { id: archivedNote.id, version: 4, archivedAt: null },
+      retry: vi.fn(),
+    };
+    state.prepareLifecycleMutation.mockResolvedValueOnce({ id: archivedNote.id, version: 4 });
+    state.lifecycleRun.mockResolvedValueOnce(null);
+    renderEditor(String(archivedNote.id));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus());
+  });
+
+  it('keeps unknown Delete retry on the provider receipt path, never archive or restore', async () => {
+    state.note = { ...archivedNote, archivedAt: null };
+    state.snapshot = {
+      ...state.snapshot,
+      persisted: { id: archivedNote.id, version: 4 },
+      outcomeUncertain: true,
+      lifecycleBusy: true,
+    };
+    let resolveDeleteRetry!: (result: {
+      kind: 'deleted';
+      receipt: { id: number; version: number };
+    }) => void;
+    const pendingDeleteRetry = new Promise<{
+      kind: 'deleted';
+      receipt: { id: number; version: number };
+    }>((resolve) => (resolveDeleteRetry = resolve));
+    const retryDelete = vi.fn(() => pendingDeleteRetry);
     state.lifecycleState = {
       pending: false,
       error: 'Could not confirm delete.',
       note: undefined,
       outcomeUnknown: true,
+      recoveryRequired: false,
       retryOperation: 'delete',
       retryTarget: { id: archivedNote.id, version: 4, archivedAt: null },
-      retry: vi.fn(),
+      retry: retryDelete,
     };
     renderEditor(String(archivedNote.id));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const lifecycleRetry = within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' });
+    const archive = screen.getByRole('button', { name: 'Archive' });
+    const moreActions = screen.getByRole('button', { name: 'More actions for Untitled note' });
+    expect(lifecycleRetry).not.toHaveAttribute('aria-disabled', 'true');
+    expect((lifecycleRetry as HTMLButtonElement).disabled).toBe(false);
+    expect(archive).toHaveAttribute('aria-disabled', 'true');
+    expect(moreActions).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByText('Saving note action…')).not.toBeInTheDocument();
+    expect(screen.queryByText('Moving note to Trash…')).not.toBeInTheDocument();
 
-    expect(state.lifecycleState.retry).toHaveBeenCalledOnce();
+    fireEvent.click(lifecycleRetry);
+    fireEvent.click(lifecycleRetry);
+    await waitFor(() => expect(retryDelete).toHaveBeenCalledOnce());
+    expect(lifecycleRetry).toHaveAttribute('aria-disabled', 'true');
     expect(state.lifecycleRun).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveDeleteRetry({ kind: 'deleted', receipt: { id: archivedNote.id, version: 5 } });
+      await pendingDeleteRetry;
+    });
+    expect(retryDelete).toHaveBeenCalledOnce();
   });
 
-  it('disables lifecycle Retry while the editor is saving', () => {
+  it('does not announce a held Delete dialog as a request in progress', () => {
+    state.note = { ...archivedNote, title: 'Held delete', archivedAt: null };
+    state.snapshot = { ...state.snapshot, persisted: { id: archivedNote.id, version: 4 } };
+    const view = renderEditor(String(archivedNote.id));
+    const trigger = screen.getByRole('button', { name: 'More actions for Held delete' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }));
+
+    state.snapshot = { ...state.snapshot, lifecycleBusy: true };
+    view.rerender(
+      <NoteEditorPage
+        routeNoteId={String(archivedNote.id)}
+        ownerId={12}
+        onBack={state.onBack}
+        onCreated={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    const dialogButtons = within(screen.getByRole('alertdialog')).getAllByRole('button');
+    const confirm = dialogButtons[1]!;
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    expect(confirm).toHaveTextContent('Move to Trash');
+    expect(screen.queryByText('Saving note action…')).not.toBeInTheDocument();
+    expect(screen.queryByText('Moving note to Trash…')).not.toBeInTheDocument();
+  });
+
+  it('keeps lifecycle Retry aria-disabled and natively enabled while the editor is saving', () => {
     state.note = { ...archivedNote, archivedAt: null };
     state.snapshot = {
       ...state.snapshot,
@@ -558,7 +863,12 @@ describe('NoteEditorPage', () => {
       retryTarget: { id: archivedNote.id, version: 4, archivedAt: null },
     };
     renderEditor(String(archivedNote.id));
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled();
+    const retryButton = screen.getByRole('button', { name: 'Retry' });
+    expect(retryButton).toHaveAttribute('aria-disabled', 'true');
+    expect((retryButton as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(retryButton);
+    expect(state.lifecycleState.retry).not.toHaveBeenCalled();
+    expect(state.lifecycleRun).not.toHaveBeenCalled();
   });
 
   it('disables title, Tags, and content while the lifecycle preparation is pending', async () => {
