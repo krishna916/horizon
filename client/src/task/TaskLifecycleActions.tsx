@@ -1,7 +1,7 @@
 import { Archive, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react';
 import { Dialog, DropdownMenu } from 'radix-ui';
 import { useContext, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { focusTargetSafely } from '@/lib/focus';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
 import { Button } from '@/components/ui/button';
@@ -18,6 +18,52 @@ interface TaskLifecycleActionsProps {
   readonly placement: 'row' | 'header';
   readonly onDeleted?: () => void;
   readonly trailingActions?: ReactNode;
+}
+
+interface TaskLifecyclePendingMessageProps {
+  readonly pending: boolean;
+  readonly hasError: boolean;
+  readonly operation: 'archive' | 'restore';
+}
+
+function TaskLifecyclePendingMessage({
+  pending,
+  hasError,
+  operation,
+}: TaskLifecyclePendingMessageProps) {
+  if (!pending && !hasError) return null;
+
+  return (
+    <div className="sr-only" aria-live="polite">
+      {pending ? (operation === 'archive' ? 'Archiving task…' : 'Restoring task…') : null}
+    </div>
+  );
+}
+
+interface TaskLifecycleErrorMessageProps {
+  readonly error: string;
+  readonly placement: 'row' | 'header';
+  readonly retryButtonRef: RefObject<HTMLButtonElement | null>;
+  readonly onRetry: () => void;
+}
+
+function TaskLifecycleErrorMessage({
+  error,
+  placement,
+  retryButtonRef,
+  onRetry,
+}: TaskLifecycleErrorMessageProps) {
+  return (
+    <div
+      role="alert"
+      className={`flex min-w-0 max-w-full flex-wrap items-center gap-2 text-sm text-destructive ${placement === 'header' ? 'mt-1 w-full' : 'basis-full'}`}
+    >
+      <p className="min-w-0 flex-1 break-words">{error}</p>
+      <Button ref={retryButtonRef} type="button" variant="outline" size="sm" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
 }
 
 function startingListControl(
@@ -273,41 +319,14 @@ export function TaskLifecycleActions({
       ref={deleteButtonRef}
       type="button"
       variant="ghost"
-      size={placement === 'header' ? 'icon' : 'sm'}
-      aria-label={placement === 'header' ? 'Move to Trash' : undefined}
+      size="icon"
+      aria-label="Move to Trash"
       aria-disabled={state.pending}
       onClick={requestDelete}
       className="shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
     >
-      {placement === 'header' ? (
-        <Trash2 aria-hidden="true" className="size-4" />
-      ) : (
-        <span>Move to Trash</span>
-      )}
+      <Trash2 aria-hidden="true" className="size-4" />
     </Button>
-  );
-
-  const pendingMessage = (state.pending || state.error) && (
-    <div className="sr-only" aria-live="polite">
-      {state.pending ? (operation === 'archive' ? 'Archiving task…' : 'Restoring task…') : null}
-    </div>
-  );
-  const errorMessage = state.error && (
-    <div
-      role="alert"
-      className={`flex min-w-0 max-w-full flex-wrap items-center gap-2 text-sm text-destructive ${placement === 'header' ? 'mt-1 w-full' : 'basis-full'}`}
-    >
-      <p className="min-w-0 flex-1 break-words">{state.error}</p>
-      <Button
-        ref={retryButtonRef}
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={retryLifecycleAction}
-      >
-        Retry
-      </Button>
-    </div>
   );
 
   return (
@@ -362,8 +381,19 @@ export function TaskLifecycleActions({
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
-          {pendingMessage}
-          {errorMessage}
+          <TaskLifecyclePendingMessage
+            pending={state.pending}
+            hasError={Boolean(state.error)}
+            operation={operation}
+          />
+          {state.error && (
+            <TaskLifecycleErrorMessage
+              error={state.error}
+              placement={placement}
+              retryButtonRef={retryButtonRef}
+              onRetry={retryLifecycleAction}
+            />
+          )}
         </>
       ) : (
         <div
@@ -378,8 +408,19 @@ export function TaskLifecycleActions({
             {deleteButton}
             {trailingActions}
           </div>
-          {pendingMessage}
-          {errorMessage}
+          <TaskLifecyclePendingMessage
+            pending={state.pending}
+            hasError={Boolean(state.error)}
+            operation={operation}
+          />
+          {state.error && (
+            <TaskLifecycleErrorMessage
+              error={state.error}
+              placement={placement}
+              retryButtonRef={retryButtonRef}
+              onRetry={retryLifecycleAction}
+            />
+          )}
         </div>
       )}
 
