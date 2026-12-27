@@ -400,7 +400,7 @@ for (const viewport of [
 
 for (const field of ['title', 'description'] as const) {
   test(
-    `failed ${field} Save and continue keeps the matching field focused`,
+    `failed ${field} Save and continue keeps that button focused`,
     { tag: ['@BUG-144.62'] },
     async ({ page }) => {
       const title = `Failed ${field} continue focus`;

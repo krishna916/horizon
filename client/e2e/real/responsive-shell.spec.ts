@@ -1688,12 +1688,12 @@ test.describe('AC-100 Task detail transitions and guards', () => {
       await expectUiInvariants(page, { step: 'after Escape keeps Task draft from guard again' });
       await pressAndExpectFocus(page, 'y', titleInput, {
         target: titleInput,
-        step: 'type at the restored title caret after Escape from Sign out',
+        step: 'type at the restored title caret after Escape from Notes',
       });
       draftTitle = `${draftTitle.slice(0, escapeCaret)}y${draftTitle.slice(escapeCaret)}`;
       await expect(titleInput).toHaveValue(draftTitle);
       await expectUiInvariants(page, {
-        step: 'after typing at the restored sign-out Escape caret',
+        step: 'after typing at the restored Escape caret',
       });
 
       await openDrawer(page);

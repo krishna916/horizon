@@ -180,7 +180,7 @@ criteria:
     text: 'An archived Note small Restore is not aria-disabled during a plain autosave.'
     level: any
   - id: BUG-144.61
-    text: 'Keep editing, Escape and Stay here return to the field being edited.'
+    text: 'Keep editing and Escape in the Task draft prompt return to the field being edited with its caret, and so does Stay here while a Task is being created.'
     level: any
   - id: BUG-144.62
     text: 'Save/Discard and continue land where the plain action lands, and a failed Save and continue keeps focus on that button.'
