@@ -100,12 +100,11 @@ function findNearestUsableChecklistMove(
   return nearest;
 }
 
-function resolveDraftFocusTarget(
+function resolveRememberedDraftFocusTarget(
   remembered: HTMLElement | null,
-  registration: TaskDraftRegistration | null
+  rememberedScope: HTMLElement | null,
+  rememberedIsReorderControl: boolean
 ): DraftFocusTarget | null {
-  const rememberedScope = remembered?.closest<HTMLElement>(TASK_DRAFT_SCOPE_SELECTOR) ?? null;
-  const rememberedIsReorderControl = remembered ? isChecklistReorderControl(remembered) : false;
   if (
     remembered &&
     rememberedScope &&
@@ -118,17 +117,24 @@ function resolveDraftFocusTarget(
     const nearestMove = findNearestUsableChecklistMove(remembered, rememberedScope);
     if (nearestMove) return { element: nearestMove, scope: rememberedScope };
   }
+  return null;
+}
 
-  const scopes = Array.from(document.querySelectorAll<HTMLElement>(TASK_DRAFT_SCOPE_SELECTOR));
-  if (registration?.kind === 'field' && registration.pending) {
-    for (const scope of scopes) {
-      const saveButton = scope.querySelector<HTMLElement>('[data-task-draft-save]');
-      if (saveButton && isValidFocusTarget(saveButton, scope, { allowAriaDisabled: true })) {
-        return { element: saveButton, scope, allowAriaDisabled: true };
-      }
+function resolvePendingFieldSaveFocusTarget(
+  scopes: HTMLElement[],
+  registration: TaskDraftRegistration | null
+): DraftFocusTarget | null {
+  if (registration?.kind !== 'field' || !registration.pending) return null;
+  for (const scope of scopes) {
+    const saveButton = scope.querySelector<HTMLElement>('[data-task-draft-save]');
+    if (saveButton && isValidFocusTarget(saveButton, scope, { allowAriaDisabled: true })) {
+      return { element: saveButton, scope, allowAriaDisabled: true };
     }
   }
+  return null;
+}
 
+function findFirstUsableScopedEditableFocusTarget(scopes: HTMLElement[]): DraftFocusTarget | null {
   for (const scope of scopes) {
     if (!isValidFocusTarget(scope, scope)) continue;
     for (const element of scope.querySelectorAll<HTMLElement>(TASK_DRAFT_EDITABLE_SELECTOR)) {
@@ -137,16 +143,44 @@ function resolveDraftFocusTarget(
       }
     }
   }
+  return null;
+}
 
-  const title = document.querySelector<HTMLElement>('[data-task-field-read="title"]');
-  if (isValidFocusTarget(title)) return { element: title, scope: null };
-
+function resolveTaskCloseFocusTarget(
+  registration: TaskDraftRegistration | null
+): DraftFocusTarget | null {
   const closeSelector =
     registration?.kind === 'create'
       ? '[aria-label="Close create task"]'
       : '[aria-label="Close task details"]';
   const closeButton = document.querySelector<HTMLElement>(closeSelector);
   return isValidFocusTarget(closeButton) ? { element: closeButton, scope: null } : null;
+}
+
+function resolveDraftFocusTarget(
+  remembered: HTMLElement | null,
+  registration: TaskDraftRegistration | null
+): DraftFocusTarget | null {
+  const rememberedScope = remembered?.closest<HTMLElement>(TASK_DRAFT_SCOPE_SELECTOR) ?? null;
+  const rememberedIsReorderControl = remembered ? isChecklistReorderControl(remembered) : false;
+  const rememberedTarget = resolveRememberedDraftFocusTarget(
+    remembered,
+    rememberedScope,
+    rememberedIsReorderControl
+  );
+  if (rememberedTarget) return rememberedTarget;
+
+  const scopes = Array.from(document.querySelectorAll<HTMLElement>(TASK_DRAFT_SCOPE_SELECTOR));
+  const pendingSaveTarget = resolvePendingFieldSaveFocusTarget(scopes, registration);
+  if (pendingSaveTarget) return pendingSaveTarget;
+
+  const scopedEditableTarget = findFirstUsableScopedEditableFocusTarget(scopes);
+  if (scopedEditableTarget) return scopedEditableTarget;
+
+  const title = document.querySelector<HTMLElement>('[data-task-field-read="title"]');
+  if (isValidFocusTarget(title)) return { element: title, scope: null };
+
+  return resolveTaskCloseFocusTarget(registration);
 }
 
 export function discardActiveTaskDrafts(): void {
