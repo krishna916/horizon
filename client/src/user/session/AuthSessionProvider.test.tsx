@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userApi } from '../api';
 import { SESSION_MARKER_KEY } from './sessionMarker';
@@ -85,6 +86,26 @@ function PrivateQueryProbe({
   readonly queryFn: () => Promise<string>;
 }) {
   useQuery({ queryKey, queryFn, staleTime: 5 * 60 * 1000, refetchOnMount: false });
+  return null;
+}
+
+function SessionRefreshProbe({
+  beforeRefresh,
+  afterRefresh,
+}: {
+  beforeRefresh: () => void;
+  afterRefresh: () => void;
+}) {
+  const session = useAuthSession();
+  const registerBeforeAndAfterRefresh = session.registerBeforeAndAfterRefresh;
+  useEffect(
+    () =>
+      registerBeforeAndAfterRefresh?.({
+        beforeRefresh,
+        afterRefresh: () => afterRefresh(),
+      }),
+    [afterRefresh, beforeRefresh, registerBeforeAndAfterRefresh]
+  );
   return null;
 }
 
@@ -343,6 +364,45 @@ describe('AuthSessionProvider', () => {
     expect(staleInactive).toHaveBeenCalledTimes(1);
     expect(queryClient.getQueryData(['tasks', 1, 'list'])).toBe('refreshed');
     expect(queryClient.getQueryData(['notes', 1, 'list'])).toBe('old-note');
+  });
+
+  it('runs all registered refresh callbacks for the same confirmed return', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const beforeFocusRestore = vi.fn();
+    const afterFocusRestore = vi.fn();
+    const beforeNoteVersionCheck = vi.fn();
+    const afterNoteVersionCheck = vi.fn();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pending.promise);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <SessionState />
+          <SessionRefreshProbe
+            beforeRefresh={beforeFocusRestore}
+            afterRefresh={afterFocusRestore}
+          />
+          <SessionRefreshProbe
+            beforeRefresh={beforeNoteVersionCheck}
+            afterRefresh={afterNoteVersionCheck}
+          />
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId('confirmed')).toHaveTextContent('true'));
+
+    act(() => loseAndReturn());
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    await act(async () => pending.resolve(user(1)));
+    await waitFor(() => {
+      expect(afterFocusRestore).toHaveBeenCalledOnce();
+      expect(afterNoteVersionCheck).toHaveBeenCalledOnce();
+    });
+    expect(beforeFocusRestore).toHaveBeenCalledOnce();
+    expect(beforeNoteVersionCheck).toHaveBeenCalledOnce();
   });
 
   it('confirms the session before an active private refetch settles', async () => {

@@ -42,7 +42,7 @@ interface BeforeVerificationCapture {
 }
 
 interface SessionRefreshCallbacks {
-  readonly beforeRefresh: () => void;
+  readonly beforeRefresh?: () => void;
   readonly afterRefresh: (isCurrentRefresh: () => boolean) => void;
 }
 
@@ -94,7 +94,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   const beforeVerificationCaptureIdRef = useRef(0);
   const beforeVerificationCaptureRef = useRef<BeforeVerificationCapture | null>(null);
   const sessionRefreshCallbackIdRef = useRef(0);
-  const sessionRefreshCallbacksRef = useRef<RegisteredSessionRefreshCallbacks | null>(null);
+  const sessionRefreshCallbacksRef = useRef(new Map<number, RegisteredSessionRefreshCallbacks>());
 
   const updateState = useCallback((next: AuthSessionState) => {
     stateRef.current = next;
@@ -125,13 +125,54 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
 
   const registerBeforeAndAfterRefresh = useCallback((callbacks: SessionRefreshCallbacks) => {
     const id = ++sessionRefreshCallbackIdRef.current;
-    sessionRefreshCallbacksRef.current = { id, callbacks };
+    const registration = { id, callbacks };
+    sessionRefreshCallbacksRef.current.set(id, registration);
     return () => {
-      if (sessionRefreshCallbacksRef.current?.id === id) {
-        sessionRefreshCallbacksRef.current = null;
-      }
+      sessionRefreshCallbacksRef.current.delete(id);
     };
   }, []);
+
+  const startStalePrivateRefresh = useCallback(
+    (generation: number, user: CurrentUserResponse) => {
+      updateState({ ...stateRef.current, sessionCheckPending: false });
+      const refreshRegistrations = [...sessionRefreshCallbacksRef.current.values()];
+      for (const registration of refreshRegistrations) {
+        try {
+          registration.callbacks.beforeRefresh?.();
+        } catch {
+          // Focus capture must not turn a confirmed session into a failed check.
+        }
+      }
+
+      const isCurrentRefresh = (registration: RegisteredSessionRefreshCallbacks) =>
+        generation === generationRef.current &&
+        stateRef.current.phase === 'verified' &&
+        stateRef.current.userId === user.id &&
+        lastVerifiedUserIdRef.current === user.id &&
+        sessionRefreshCallbacksRef.current.get(registration.id) === registration;
+      const finishRefresh = () => {
+        for (const registration of refreshRegistrations) {
+          const isCurrentRegistration = () => isCurrentRefresh(registration);
+          if (!isCurrentRegistration()) continue;
+          try {
+            registration.callbacks.afterRefresh(isCurrentRegistration);
+          } catch {
+            // Refresh callbacks must not affect session state.
+          }
+        }
+      };
+      void Promise.resolve()
+        .then(() =>
+          queryClient.refetchQueries({
+            type: 'active',
+            stale: true,
+            predicate: (query) => isPrivateQuery(query.queryKey),
+          })
+        )
+        .then(finishRefresh, finishRefresh);
+    },
+    [queryClient, updateState]
+  );
 
   const acceptVerifiedUser = useCallback(
     (user: CurrentUserResponse, epoch: number) => {
@@ -252,42 +293,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
           lastVerifiedUserIdRef.current === response.data.id
         ) {
           queryClient.setQueryData(['me'], response.data);
-          updateState({ ...stateRef.current, sessionCheckPending: false });
-          const refreshRegistration = sessionRefreshCallbacksRef.current;
-          try {
-            refreshRegistration?.callbacks.beforeRefresh();
-          } catch {
-            // Focus capture must not turn a confirmed session into a failed check.
-          }
-
-          const isCurrentRefresh = () =>
-            generation === generationRef.current &&
-            stateRef.current.phase === 'verified' &&
-            stateRef.current.userId === response.data.id &&
-            lastVerifiedUserIdRef.current === response.data.id &&
-            sessionRefreshCallbacksRef.current?.id === refreshRegistration?.id;
-          const finishRefresh = () => {
-            if (
-              sessionRefreshCallbacksRef.current?.id !== refreshRegistration?.id ||
-              !isCurrentRefresh()
-            ) {
-              return;
-            }
-            try {
-              refreshRegistration?.callbacks.afterRefresh(isCurrentRefresh);
-            } catch {
-              // Focus restoration must not affect session state.
-            }
-          };
-          void Promise.resolve()
-            .then(() =>
-              queryClient.refetchQueries({
-                type: 'active',
-                stale: true,
-                predicate: (query) => isPrivateQuery(query.queryKey),
-              })
-            )
-            .then(finishRefresh, finishRefresh);
+          startStalePrivateRefresh(generation, response.data);
           return;
         }
 
@@ -306,7 +312,13 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
         }
       }
     },
-    [acceptVerifiedUser, handleVerificationFailure, queryClient, updateState]
+    [
+      acceptVerifiedUser,
+      handleVerificationFailure,
+      queryClient,
+      startStalePrivateRefresh,
+      updateState,
+    ]
   );
 
   const acceptLocalAuthentication = useCallback(

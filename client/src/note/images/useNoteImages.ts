@@ -39,6 +39,10 @@ function identity(session: ReturnType<typeof useAuthSession>, ownerId: number): 
   ].join(':');
 }
 
+function isVerifiedOwner(session: ReturnType<typeof useAuthSession>, ownerId: number): boolean {
+  return session.phase === 'verified' && session.verifiedUserId === ownerId;
+}
+
 function createRuntime(session: ReturnType<typeof useAuthSession>, ownerId: number) {
   let currentSession = session;
   let currentOwnerId = ownerId;
@@ -70,6 +74,9 @@ export function useNoteImages({
   const imageResources = useNoteImageResources();
   const identityRef = useRef(identity(session, ownerId));
   const recoveryRef = useRef<NoteImageRecoveryState | undefined>(recovery ?? undefined);
+  const recoveryPropRef = useRef(recovery);
+  const lastSessionRef = useRef({ session, ownerId });
+  const explicitLogoutRevisionRef = useRef(session.explicitLogoutRevision);
   const onRecoverySnapshotRef = useRef(onRecoverySnapshot);
   const adapterRef = useRef<NoteImageEditorAdapter | null>(null);
   const suppressRecoveryCallback = useRef(false);
@@ -141,7 +148,10 @@ export function useNoteImages({
 
   useLayoutEffect(() => {
     runtime.update(session, ownerId);
-    if (recovery) recoveryRef.current = recovery;
+    if (recoveryPropRef.current !== recovery) {
+      recoveryPropRef.current = recovery;
+      recoveryRef.current = recovery ?? undefined;
+    }
     onRecoverySnapshotRef.current = onRecoverySnapshot;
   }, [ownerId, onRecoverySnapshot, recovery, runtime, session]);
 
@@ -149,20 +159,29 @@ export function useNoteImages({
     const nextIdentity = identity(session, ownerId);
     if (identityRef.current !== nextIdentity) {
       imageResources?.invalidateAll();
-      const canCapture = session.phase === 'verifying' || session.phase === 'retryable-error';
-      if (canCapture) {
-        const currentRecovery = coordinator.recoverySnapshot();
-        recoveryRef.current = currentRecovery;
-        onRecoverySnapshotRef.current?.(recoveryRef.current);
-      } else if (!(session.phase === 'verified' && session.verifiedUserId === ownerId)) {
+      const previous = lastSessionRef.current;
+      const explicitLogout = explicitLogoutRevisionRef.current !== session.explicitLogoutRevision;
+      const ownerChanged = previous.ownerId !== ownerId;
+      const verifiedOwner = isVerifiedOwner(session, ownerId);
+      const leftVerifiedOwner =
+        !ownerChanged && isVerifiedOwner(previous.session, ownerId) && !verifiedOwner;
+      if (explicitLogout || ownerChanged || (session.phase === 'verified' && !verifiedOwner)) {
         recoveryRef.current = undefined;
+        onRecoverySnapshotRef.current?.(undefined);
+      } else if (leftVerifiedOwner) {
+        recoveryRef.current = coordinator.recoverySnapshot();
+        onRecoverySnapshotRef.current?.(recoveryRef.current);
+      } else if (session.phase !== 'verified') {
+        onRecoverySnapshotRef.current?.(recoveryRef.current);
       }
       suppressRecoveryCallback.current = true;
       coordinator.reset();
       suppressRecoveryCallback.current = false;
       identityRef.current = nextIdentity;
     }
-    if (session.phase === 'verified' && session.verifiedUserId === ownerId && adapterRef.current) {
+    explicitLogoutRevisionRef.current = session.explicitLogoutRevision;
+    lastSessionRef.current = { session, ownerId };
+    if (isVerifiedOwner(session, ownerId) && adapterRef.current) {
       coordinator.restore(adapterRef.current, recoveryRef.current);
     }
   }, [coordinator, imageResources, ownerId, session]);

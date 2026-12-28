@@ -76,6 +76,8 @@ interface NoteSaveCoordinatorOptions {
   onUpdated?: (note: NoteDetail) => void;
   onServerReconciled?: (note: NoteDetail) => void;
   canDispatch?: () => boolean;
+  waitForSessionConfirmation?: (signal: AbortSignal) => Promise<boolean>;
+  isCurrentSessionConfirmed?: () => boolean;
   debounceMs?: number;
   recovery?: {
     persistedVersion?: { id: number; version: number };
@@ -167,6 +169,8 @@ export class NoteSaveCoordinator {
   private readonly onUpdated?: (note: NoteDetail) => void;
   private readonly onServerReconciled?: (note: NoteDetail) => void;
   private readonly canDispatch?: () => boolean;
+  private readonly waitForSessionConfirmation?: (signal: AbortSignal) => Promise<boolean>;
+  private readonly isCurrentSessionConfirmed?: () => boolean;
   private readonly debounceMs: number;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private debounceElapsed = false;
@@ -177,7 +181,9 @@ export class NoteSaveCoordinator {
   private knownTags: Tag[];
   private resolvingConflict = false;
   private pendingCreate: FrozenCreate | null = null;
+  private pendingCreateIntent: 'FILE_FIRST' | null = null;
   private pendingUpdate: FrozenNoteUpdate | null = null;
+  private sessionConfirmationAbortController: AbortController | null = null;
   private paused = false;
   private navigationHeld = false;
   private disposed = false;
@@ -204,6 +210,8 @@ export class NoteSaveCoordinator {
     this.onUpdated = options.onUpdated;
     this.onServerReconciled = options.onServerReconciled;
     this.canDispatch = options.canDispatch;
+    this.waitForSessionConfirmation = options.waitForSessionConfirmation;
+    this.isCurrentSessionConfirmed = options.isCurrentSessionConfirmed;
     this.debounceMs = options.debounceMs ?? 900;
     this.restorePendingCreate(options);
     this.restorePendingUpdate(options);
@@ -233,7 +241,12 @@ export class NoteSaveCoordinator {
 
     if (this.phase === 'conflict' || this.phase === 'failed' || this.paused) {
       this.phase = this.paused ? 'paused' : this.phase;
-    } else if (!this.persisted && !hasMeaningfulNoteDraft(this.draft) && !this.pendingCreate) {
+    } else if (
+      !this.persisted &&
+      !hasMeaningfulNoteDraft(this.draft) &&
+      !this.pendingCreate &&
+      !this.pendingCreateIntent
+    ) {
       this.confirmedRevision = this.localRevision;
       this.phase = 'clean';
       this.clearTimer();
@@ -303,26 +316,7 @@ export class NoteSaveCoordinator {
     if (this.persisted) return { ...this.persisted };
     if (this.phase === 'failed' && !this.outcomeUncertain && this.tagValidationError) return null;
 
-    if (!this.pendingCreate) {
-      let key: string;
-      try {
-        key = createNoteRequestId();
-      } catch (error) {
-        this.requestIdError =
-          error instanceof Error
-            ? error.message
-            : 'Secure random generation is unavailable. Use a supported browser and try again.';
-        this.outcomeUncertain = false;
-        this.phase = 'failed';
-        this.publish();
-        return null;
-      }
-      this.pendingCreate = {
-        body: { ...normalizeNoteDraft(this.draft), creationIntent: 'FILE_FIRST' },
-        key,
-        revision: this.localRevision,
-      };
-    }
+    if (!this.pendingCreate) this.pendingCreateIntent = 'FILE_FIRST';
 
     this.requestIdError = null;
     this.phase = 'dirty';
@@ -900,9 +894,29 @@ export class NoteSaveCoordinator {
     await this.flush();
   }
 
+  discardLocalChanges(): void {
+    if (this.disposed) return;
+    this.generation += 1;
+    this.sessionConfirmationAbortController?.abort();
+    this.clearTimer();
+    this.pendingCreate = null;
+    this.pendingCreateIntent = null;
+    this.pendingUpdate = null;
+    this.outcomeUncertain = false;
+    this.tagValidationError = null;
+    this.requestIdError = null;
+    this.draft = this.persisted ? { ...this.baseline } : { title: '', content: null, tags: [] };
+    this.localRevision += 1;
+    this.confirmedRevision = this.localRevision;
+    this.debounceElapsed = false;
+    this.paused = true;
+    this.publish();
+  }
+
   pause(): void {
     if (this.disposed || this.paused) return;
     this.paused = true;
+    this.sessionConfirmationAbortController?.abort();
     this.clearTimer();
     this.phase = 'paused';
     this.publish();
@@ -937,6 +951,7 @@ export class NoteSaveCoordinator {
     if (this.disposed) return;
     this.disposed = true;
     this.generation += 1;
+    this.sessionConfirmationAbortController?.abort();
     this.clearTimer();
   }
 
@@ -1094,9 +1109,93 @@ export class NoteSaveCoordinator {
     }
   }
 
+  async checkVersionAfterReturn(isCurrentRefresh: () => boolean): Promise<void> {
+    const persisted = this.persisted;
+    const generation = this.generation;
+    if (!persisted || !this.isIdleForReturnVersionCheck() || !isCurrentRefresh()) return;
+
+    try {
+      const latest = await this.transport.get(persisted.id);
+      if (
+        this.disposed ||
+        this.paused ||
+        generation !== this.generation ||
+        this.persisted !== persisted ||
+        !this.isIdleForReturnVersionCheck() ||
+        !isCurrentRefresh()
+      ) {
+        return;
+      }
+      if (latest.id === persisted.id && latest.version > persisted.version) {
+        this.phase = 'conflict';
+        this.publish();
+      }
+    } catch {
+      // This check is advisory; a later save or explicit conflict action handles fetch errors.
+    }
+  }
+
+  private isIdleForReturnVersionCheck(): boolean {
+    return (
+      !this.disposed &&
+      !this.paused &&
+      !this.navigationHeld &&
+      this.inFlight === null &&
+      !this.lifecyclePreparing &&
+      !this.lifecycleHeld &&
+      !this.lifecycleDeleted &&
+      !this.attachmentMutationPreparing &&
+      !this.attachmentMutationHeld &&
+      this.attachmentMutationOwner === null &&
+      this.attachmentMutationPreparingOwner === null &&
+      !this.attachmentOutcomeUnknown &&
+      !this.imageMutationConflictNeedsServer &&
+      this.phase !== 'saving' &&
+      this.phase !== 'failed' &&
+      this.phase !== 'conflict' &&
+      !this.outcomeUncertain
+    );
+  }
+
+  private async waitForCurrentSession(generation: number): Promise<boolean> {
+    if (!this.waitForSessionConfirmation) return true;
+    if (this.isCurrentSessionConfirmed?.() === true) return true;
+
+    const controller = new AbortController();
+    this.sessionConfirmationAbortController = controller;
+    try {
+      while (true) {
+        if (
+          controller.signal.aborted ||
+          this.disposed ||
+          this.paused ||
+          generation !== this.generation
+        )
+          return false;
+        const currentConfirmation = this.isCurrentSessionConfirmed?.();
+        if (currentConfirmation === true) return true;
+
+        const confirmed = await this.waitForSessionConfirmation(controller.signal);
+        if (!confirmed) return false;
+        if (this.isCurrentSessionConfirmed?.() === undefined) return true;
+      }
+    } catch {
+      return false;
+    } finally {
+      if (this.sessionConfirmationAbortController === controller) {
+        this.sessionConfirmationAbortController = null;
+      }
+    }
+  }
+
   private async createNote(generation: number): Promise<void> {
+    if (this.waitForSessionConfirmation) {
+      if (!(await this.waitForCurrentSession(generation))) return;
+    }
+    if (this.disposed || this.paused || generation !== this.generation) return;
+
     if (!this.pendingCreate) {
-      if (!hasMeaningfulNoteDraft(this.draft)) {
+      if (!hasMeaningfulNoteDraft(this.draft) && !this.pendingCreateIntent) {
         this.confirmedRevision = this.localRevision;
         this.phase = 'clean';
         this.publish();
@@ -1115,11 +1214,15 @@ export class NoteSaveCoordinator {
         this.publish();
         return;
       }
+      const body = normalizeNoteDraft(this.draft);
       this.pendingCreate = {
-        body: normalizeNoteDraft(this.draft),
+        body: this.pendingCreateIntent
+          ? { ...body, creationIntent: this.pendingCreateIntent }
+          : body,
         key,
         revision: this.localRevision,
       };
+      this.pendingCreateIntent = null;
     }
 
     const request = this.pendingCreate;
@@ -1129,6 +1232,7 @@ export class NoteSaveCoordinator {
       this.outcomeUncertain = false;
       this.requestIdError = null;
       this.pendingCreate = null;
+      this.pendingCreateIntent = null;
       this.persisted = { id: created.id, version: created.version };
       this.knownTags = [...created.tags];
       this.tagValidationError = null;
@@ -1142,7 +1246,10 @@ export class NoteSaveCoordinator {
       if (this.disposed || generation !== this.generation) return;
       this.outcomeUncertain = errorStatus(error) !== 400;
       this.tagValidationError = tagValidationMessage(error);
-      if (!this.outcomeUncertain) this.pendingCreate = null;
+      if (!this.outcomeUncertain) {
+        if (request.body.creationIntent === 'FILE_FIRST') this.pendingCreateIntent = 'FILE_FIRST';
+        this.pendingCreate = null;
+      }
       this.phase = 'failed';
       this.publish();
     }
@@ -1291,7 +1398,7 @@ export class NoteSaveCoordinator {
   }
 
   private hasWork(): boolean {
-    if (this.pendingCreate || this.pendingUpdate) return true;
+    if (this.pendingCreate || this.pendingCreateIntent || this.pendingUpdate) return true;
     if (!this.persisted) return hasMeaningfulNoteDraft(this.draft);
     return !noteDraftsEqual(this.draft, this.baseline);
   }
