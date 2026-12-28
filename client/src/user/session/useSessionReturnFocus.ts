@@ -104,6 +104,19 @@ function applyReturnFocus(snapshot: SessionFocusSnapshot, target: HTMLElement): 
   return Boolean(focusedTarget);
 }
 
+function restoreFocusAfterRemovedPrivateElement(
+  snapshot: SessionFocusSnapshot | null,
+  session: SessionFocusState,
+  pageFocus: PageFocusContextValue | null
+): void {
+  if (!snapshot || !belongsToCurrentOwner(snapshot, session.verifiedUserId, session.ownerRevision))
+    return;
+  if (snapshot.element.isConnected || document.activeElement !== document.body) return;
+  if (!remainsOnCurrentPage(snapshot, pageFocus)) return;
+  const target = resolveReturnFocusTarget(snapshot, pageFocus);
+  if (target) applyReturnFocus(snapshot, target);
+}
+
 function isTextControl(element: HTMLElement): element is HTMLInputElement | HTMLTextAreaElement {
   return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
 }
@@ -205,6 +218,7 @@ export function useSessionReturnFocus(): {
 } {
   const session = useAuthSession();
   const registerBeforeVerification = session.registerBeforeVerification;
+  const registerBeforeAndAfterRefresh = session.registerBeforeAndAfterRefresh;
   const pageFocus = useContext(PageFocusContext);
   const retryButtonRef = useRef<HTMLButtonElement>(null);
   const privateContentRef = useRef<HTMLDivElement>(null);
@@ -212,6 +226,8 @@ export function useSessionReturnFocus(): {
   const pageFocusRef = useRef(pageFocus);
   const pendingReturnFocusRef = useRef<SessionFocusSnapshot | null>(null);
   const returnFocusCheckRef = useRef(false);
+  const pendingRefreshSnapshotRef = useRef<SessionFocusSnapshot | null>(null);
+  const refreshFrameRef = useRef<number | null>(null);
 
   useLayoutEffect(() => {
     sessionRef.current = session;
@@ -249,13 +265,46 @@ export function useSessionReturnFocus(): {
       };
     };
 
-    return registerBeforeVerification?.(() => {
+    const unregisterBeforeVerification = registerBeforeVerification?.(() => {
       const activeElement = document.activeElement;
       pendingReturnFocusRef.current =
         activeElement instanceof HTMLElement ? capture(activeElement) : null;
       returnFocusCheckRef.current = true;
     });
-  }, [registerBeforeVerification]);
+
+    const unregisterRefreshCallbacks = registerBeforeAndAfterRefresh?.({
+      beforeRefresh: () => {
+        const activeElement = document.activeElement;
+        pendingRefreshSnapshotRef.current =
+          activeElement instanceof HTMLElement ? capture(activeElement) : null;
+      },
+      afterRefresh: (isCurrentRefresh) => {
+        const snapshot = pendingRefreshSnapshotRef.current;
+        pendingRefreshSnapshotRef.current = null;
+        if (refreshFrameRef.current !== null) {
+          window.cancelAnimationFrame(refreshFrameRef.current);
+        }
+        refreshFrameRef.current = window.requestAnimationFrame(() => {
+          refreshFrameRef.current = null;
+          if (!isCurrentRefresh()) return;
+          restoreFocusAfterRemovedPrivateElement(
+            snapshot,
+            sessionRef.current,
+            pageFocusRef.current
+          );
+        });
+      },
+    });
+
+    return () => {
+      if (refreshFrameRef.current !== null) {
+        window.cancelAnimationFrame(refreshFrameRef.current);
+        refreshFrameRef.current = null;
+      }
+      unregisterBeforeVerification?.();
+      unregisterRefreshCallbacks?.();
+    };
+  }, [registerBeforeAndAfterRefresh, registerBeforeVerification]);
 
   useLayoutEffect(() => {
     const snapshot = pendingReturnFocusRef.current;

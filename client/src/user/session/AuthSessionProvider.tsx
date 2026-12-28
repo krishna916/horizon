@@ -33,11 +33,22 @@ interface AuthSessionValue {
   acceptLocalLogout: () => void;
   isCurrentSessionConfirmed: () => boolean;
   registerBeforeVerification?: (capture: () => void) => () => void;
+  registerBeforeAndAfterRefresh?: (callbacks: SessionRefreshCallbacks) => () => void;
 }
 
 interface BeforeVerificationCapture {
   readonly id: number;
   readonly capture: () => void;
+}
+
+interface SessionRefreshCallbacks {
+  readonly beforeRefresh: () => void;
+  readonly afterRefresh: (isCurrentRefresh: () => boolean) => void;
+}
+
+interface RegisteredSessionRefreshCallbacks {
+  readonly id: number;
+  readonly callbacks: SessionRefreshCallbacks;
 }
 
 interface AuthSessionState {
@@ -76,12 +87,14 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   const stateRef = useRef(state);
   const generationRef = useRef(0);
   const lastMarkerRef = useRef(readSessionMarker());
-  const blurredIntoFrameRef = useRef(false);
+  const leftDuringSilentCheckRef = useRef(false);
   const silentCheckRef = useRef<number | null>(null);
   const lastVerifiedUserIdRef = useRef<number | null>(null);
   const inFlightRef = useRef<{ generation: number; promise: Promise<void> } | null>(null);
   const beforeVerificationCaptureIdRef = useRef(0);
   const beforeVerificationCaptureRef = useRef<BeforeVerificationCapture | null>(null);
+  const sessionRefreshCallbackIdRef = useRef(0);
+  const sessionRefreshCallbacksRef = useRef<RegisteredSessionRefreshCallbacks | null>(null);
 
   const updateState = useCallback((next: AuthSessionState) => {
     stateRef.current = next;
@@ -106,6 +119,16 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     return () => {
       if (beforeVerificationCaptureRef.current?.id === id) {
         beforeVerificationCaptureRef.current = null;
+      }
+    };
+  }, []);
+
+  const registerBeforeAndAfterRefresh = useCallback((callbacks: SessionRefreshCallbacks) => {
+    const id = ++sessionRefreshCallbackIdRef.current;
+    sessionRefreshCallbacksRef.current = { id, callbacks };
+    return () => {
+      if (sessionRefreshCallbacksRef.current?.id === id) {
+        sessionRefreshCallbacksRef.current = null;
       }
     };
   }, []);
@@ -166,6 +189,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     async (cancelCurrentUserQuery = true): Promise<void> => {
       const generation = ++generationRef.current;
       silentCheckRef.current = null;
+      leftDuringSilentCheckRef.current = false;
       const previous = stateRef.current;
       if (previous.phase === 'verified') beforeVerificationCaptureRef.current?.capture();
       const epoch = previous.epoch + 1;
@@ -204,42 +228,86 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     [acceptVerifiedUser, handleVerificationFailure, queryClient, updateState]
   );
 
-  const revalidateSessionSilently = useCallback(async (): Promise<void> => {
-    if (inFlightRef.current || silentCheckRef.current !== null) return;
+  const revalidateSessionSilently = useCallback(
+    async (restart = false): Promise<void> => {
+      if (inFlightRef.current || (silentCheckRef.current !== null && !restart)) return;
 
-    const generation = ++generationRef.current;
-    silentCheckRef.current = generation;
-    updateState({ ...stateRef.current, sessionCheckPending: true });
-    try {
-      await queryClient.cancelQueries({ queryKey: ['me'], exact: true });
-      if (generation !== generationRef.current) return;
-
-      const response = await userApi.getCurrentUser();
-      if (generation !== generationRef.current) return;
-
-      const current = stateRef.current;
-      if (
-        current.phase === 'verified' &&
-        current.userId === response.data.id &&
-        lastVerifiedUserIdRef.current === response.data.id
-      ) {
-        queryClient.setQueryData(['me'], response.data);
-        return;
+      const generation = ++generationRef.current;
+      silentCheckRef.current = generation;
+      leftDuringSilentCheckRef.current = false;
+      if (!stateRef.current.sessionCheckPending) {
+        updateState({ ...stateRef.current, sessionCheckPending: true });
       }
+      try {
+        await queryClient.cancelQueries({ queryKey: ['me'], exact: true });
+        if (generation !== generationRef.current) return;
 
-      acceptVerifiedUser(response.data, current.epoch + 1);
-    } catch (error) {
-      if (generation !== generationRef.current) return;
-      handleVerificationFailure(error, stateRef.current.epoch + 1);
-    } finally {
-      if (silentCheckRef.current === generation) {
-        silentCheckRef.current = null;
-        if (generationRef.current === generation && stateRef.current.sessionCheckPending) {
+        const response = await userApi.getCurrentUser();
+        if (generation !== generationRef.current) return;
+
+        const current = stateRef.current;
+        if (
+          current.phase === 'verified' &&
+          current.userId === response.data.id &&
+          lastVerifiedUserIdRef.current === response.data.id
+        ) {
+          queryClient.setQueryData(['me'], response.data);
           updateState({ ...stateRef.current, sessionCheckPending: false });
+          const refreshRegistration = sessionRefreshCallbacksRef.current;
+          try {
+            refreshRegistration?.callbacks.beforeRefresh();
+          } catch {
+            // Focus capture must not turn a confirmed session into a failed check.
+          }
+
+          const isCurrentRefresh = () =>
+            generation === generationRef.current &&
+            stateRef.current.phase === 'verified' &&
+            stateRef.current.userId === response.data.id &&
+            lastVerifiedUserIdRef.current === response.data.id &&
+            sessionRefreshCallbacksRef.current?.id === refreshRegistration?.id;
+          const finishRefresh = () => {
+            if (
+              sessionRefreshCallbacksRef.current?.id !== refreshRegistration?.id ||
+              !isCurrentRefresh()
+            ) {
+              return;
+            }
+            try {
+              refreshRegistration?.callbacks.afterRefresh(isCurrentRefresh);
+            } catch {
+              // Focus restoration must not affect session state.
+            }
+          };
+          void Promise.resolve()
+            .then(() =>
+              queryClient.refetchQueries({
+                type: 'active',
+                stale: true,
+                predicate: (query) => isPrivateQuery(query.queryKey),
+              })
+            )
+            .then(finishRefresh, finishRefresh);
+          return;
+        }
+
+        acceptVerifiedUser(response.data, current.epoch + 1);
+      } catch (error) {
+        if (generation !== generationRef.current) return;
+        if (!isUnauthorized(error)) beforeVerificationCaptureRef.current?.capture();
+        handleVerificationFailure(error, stateRef.current.epoch + 1);
+      } finally {
+        if (silentCheckRef.current === generation) {
+          silentCheckRef.current = null;
+          leftDuringSilentCheckRef.current = false;
+          if (generationRef.current === generation && stateRef.current.sessionCheckPending) {
+            updateState({ ...stateRef.current, sessionCheckPending: false });
+          }
         }
       }
-    }
-  }, [acceptVerifiedUser, handleVerificationFailure, queryClient, updateState]);
+    },
+    [acceptVerifiedUser, handleVerificationFailure, queryClient, updateState]
+  );
 
   const acceptLocalAuthentication = useCallback(
     (user: CurrentUserResponse) => {
@@ -248,6 +316,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       const changedOwner = priorOwnerId !== null && priorOwnerId !== user.id;
       generationRef.current += 1;
       silentCheckRef.current = null;
+      leftDuringSilentCheckRef.current = false;
       inFlightRef.current = null;
       void queryClient.cancelQueries({ queryKey: ['me'], exact: true });
       if (changedOwner) {
@@ -272,6 +341,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     const previous = stateRef.current;
     generationRef.current += 1;
     silentCheckRef.current = null;
+    leftDuringSilentCheckRef.current = false;
     lastVerifiedUserIdRef.current = null;
     signalExplicitLogout();
     inFlightRef.current = null;
@@ -294,6 +364,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
 
       generationRef.current += 1;
       silentCheckRef.current = null;
+      leftDuringSilentCheckRef.current = false;
       lastVerifiedUserIdRef.current = null;
       inFlightRef.current = null;
       queryClient.removeQueries({ queryKey: ['me'], exact: true });
@@ -322,36 +393,33 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       if (event.key !== SESSION_MARKER_KEY || event.newValue === null) return;
       observeMarker(event.newValue);
     };
-    const handleBlur = () => {
-      const activeElement = document.activeElement;
-      blurredIntoFrameRef.current =
-        document.visibilityState !== 'hidden' &&
-        (activeElement instanceof HTMLIFrameElement ||
-          activeElement instanceof HTMLEmbedElement ||
-          activeElement instanceof HTMLObjectElement);
+    const markWindowLeave = () => {
+      if (silentCheckRef.current !== null) leftDuringSilentCheckRef.current = true;
     };
     const handleResume = () => {
       const marker = readSessionMarker();
       const markerChanged = observeMarker(marker);
-      const returnedFromFrame = blurredIntoFrameRef.current;
-      blurredIntoFrameRef.current = false;
-      if (markerChanged || inFlightRef.current) return;
-      if (returnedFromFrame) {
-        void revalidateSessionSilently();
+      if (markerChanged) return;
+      if (inFlightRef.current) return;
+
+      if (stateRef.current.phase === 'verified') {
+        const restart = silentCheckRef.current !== null && leftDuringSilentCheckRef.current;
+        if (silentCheckRef.current !== null && !restart) return;
+        void revalidateSessionSilently(restart);
         return;
       }
       void verifySession();
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        blurredIntoFrameRef.current = false;
+        markWindowLeave();
         return;
       }
       if (document.visibilityState === 'visible') handleResume();
     };
 
     window.addEventListener('storage', handleStorage);
-    window.addEventListener('blur', handleBlur);
+    window.addEventListener('blur', markWindowLeave);
     window.addEventListener('focus', handleResume);
     document.addEventListener('visibilitychange', handleVisibility);
     const unsubscribeUnauthorized = subscribeToSessionUnauthorized(handleProtectedUnauthorized);
@@ -360,7 +428,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     return () => {
       unsubscribeUnauthorized();
       window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('blur', markWindowLeave);
       window.removeEventListener('focus', handleResume);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
@@ -379,6 +447,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       acceptLocalLogout,
       isCurrentSessionConfirmed,
       registerBeforeVerification,
+      registerBeforeAndAfterRefresh,
     }),
     [
       state,
@@ -388,6 +457,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       acceptLocalLogout,
       isCurrentSessionConfirmed,
       registerBeforeVerification,
+      registerBeforeAndAfterRefresh,
     ]
   );
 
