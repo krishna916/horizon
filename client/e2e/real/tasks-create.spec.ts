@@ -206,7 +206,7 @@ test(
       await settleRequests(page);
       expect(createRequests).toHaveLength(0);
       expect(await api.listTasks()).toHaveLength(0);
-      // #144 follow-up: Stay here currently drops focus, so no focus invariant is asserted here.
+      await expect(titleInput).toBeFocused();
     } finally {
       heldCheck.released();
     }
@@ -217,20 +217,30 @@ test(
     const created = await taskForTitle(api, title);
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${created.id}$`));
-    // #144 follow-up: the prompt can drop focus after Stay here, so this case checks creation only.
+    await expect(
+      page.getByRole('button', { name: `Task title: ${title}`, exact: true })
+    ).toBeFocused();
   }
 );
 
-test.fail(
-  'known defect #144: keeps the Create title focused after staying in a pending creation guard',
-  async ({ page, owner }) => {
+test(
+  'BUG-144.61 Keep editing stays on Create Title and a successful held create opens on its title',
+  { tag: ['@BUG-144.61'] },
+  async ({ api, page, owner }) => {
     void owner;
     const form = await openTaskCreateForm(page);
+    const title = uniqueTitle('Held create prompt focus');
+    let createRequests = 0;
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/tasks') {
+        createRequests += 1;
+      }
+    });
     await expectUiInvariants(page, { step: 'after opening Create for the prompt focus defect' });
     const titleInput = form.getByRole('textbox', { name: 'Title', exact: true });
-    await titleInput.fill(uniqueTitle('Held create prompt focus'));
+    await titleInput.fill(title);
     await expectUiInvariants(page, { step: 'after entering the prompt focus defect title' });
-    const heldCreate = await holdRequest(page, '**/api/v1/tasks');
+    const heldCreate = await holdRequest(page, '**/api/v1/tasks', 0, 'POST');
     try {
       await pressAndExpectFocus(page, 'Enter', titleInput, { target: titleInput });
       await heldCreate.seen;
@@ -245,14 +255,28 @@ test.fail(
         pendingGuard.getByRole('button', { name: 'Discard draft', exact: true })
       ).toHaveCount(0);
       await expectUiInvariants(page, { step: 'after the ordinary pending Create guard opens' });
-      await stayButton.click();
+      await pressAndExpectFocus(page, 'Enter', titleInput, {
+        target: stayButton,
+        step: 'Stay here returns to Create Title while the POST is held',
+      });
       await expect(pendingGuard).toHaveCount(0);
       await expect(page).toHaveURL(/\/tasks\?create=true$/);
       await expect(form).toBeVisible();
       await expect(titleInput).toBeFocused();
+      await expectUiInvariants(page, { step: 'after Stay here returns to held Create Title' });
     } finally {
       heldCreate.released();
     }
+    await expect(page).toHaveURL(/\/tasks\?task=\d+$/);
+    expect(createRequests).toBe(1);
+    const created = await taskForTitle(api, title);
+    const createdTitle = page.getByRole('button', {
+      name: `Task title: ${title}`,
+      exact: true,
+    });
+    await expect(createdTitle).toBeFocused();
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${created.id}$`));
+    await expectUiInvariants(page, { step: 'after the held Create opens the new Task title' });
   }
 );
 

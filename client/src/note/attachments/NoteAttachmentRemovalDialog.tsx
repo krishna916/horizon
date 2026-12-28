@@ -82,7 +82,6 @@ export function NoteAttachmentRemovalDialog({
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       className="m-auto w-[min(100%-2rem,28rem)] rounded-xl border border-border bg-card p-0 text-card-foreground shadow-xl backdrop:bg-black/50"
-      onClose={cancel}
     >
       <div className="space-y-4 p-5 sm:p-6">
         <div>

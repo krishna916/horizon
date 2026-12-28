@@ -344,7 +344,12 @@ export function ChecklistSection({
   }
 
   return (
-    <section ref={sectionRef} aria-labelledby="task-checklist-heading" className="space-y-3">
+    <section
+      ref={sectionRef}
+      aria-labelledby="task-checklist-heading"
+      className="space-y-3"
+      data-task-draft-scope={isChecklistEditing ? 'true' : undefined}
+    >
       <header className="flex items-center justify-between gap-3">
         <h2
           id="task-checklist-heading"

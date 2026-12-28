@@ -6,6 +6,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -19,6 +20,10 @@ import {
 } from '@/lib/focus';
 import { cancelPendingLogoutNavigations } from '@/user/logoutNavigation';
 import { useOptionalAuthSession } from '@/user/session/AuthSessionProvider';
+import {
+  preventPrivateLayerDismissal,
+  useSessionPrivatePortal,
+} from '@/user/session/SessionPrivatePortalContext';
 
 export interface TaskDraftRegistration {
   id: string;
@@ -48,6 +53,135 @@ interface DraftGuardApi {
 
 const DraftGuardContext = createContext<DraftGuardApi | null>(null);
 const activeTaskDraftGuards = new Set<() => void>();
+const TASK_DRAFT_SCOPE_SELECTOR = '[data-task-draft-scope]';
+const TASK_DRAFT_EDITABLE_SELECTOR =
+  'input:not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="hidden"]), textarea, select, [contenteditable="true"]';
+
+interface DraftFocusTarget {
+  readonly element: HTMLElement;
+  readonly scope: HTMLElement | null;
+  readonly allowAriaDisabled?: boolean;
+}
+
+function isEditableDraftControl(element: HTMLElement): boolean {
+  if (element instanceof HTMLInputElement) {
+    return !['button', 'submit', 'reset', 'image', 'hidden'].includes(element.type);
+  }
+  return (
+    element instanceof HTMLTextAreaElement ||
+    element instanceof HTMLSelectElement ||
+    element.isContentEditable ||
+    element.getAttribute('contenteditable') === 'true'
+  );
+}
+
+function isChecklistReorderControl(element: HTMLElement): boolean {
+  return element.matches('[data-checklist-move]');
+}
+
+function findNearestUsableChecklistMove(
+  remembered: HTMLElement,
+  scope: HTMLElement
+): HTMLElement | null {
+  const controls = Array.from(scope.querySelectorAll<HTMLElement>('[data-checklist-move]'));
+  const rememberedIndex = controls.indexOf(remembered);
+  let nearest: HTMLElement | null = null;
+  let nearestDistance = Number.POSITIVE_INFINITY;
+
+  controls.forEach((control, index) => {
+    if (!isValidFocusTarget(control, scope)) return;
+    const distance = Math.abs(index - rememberedIndex);
+    if (distance < nearestDistance) {
+      nearest = control;
+      nearestDistance = distance;
+    }
+  });
+
+  return nearest;
+}
+
+function resolveRememberedDraftFocusTarget(
+  remembered: HTMLElement | null,
+  rememberedScope: HTMLElement | null,
+  rememberedIsReorderControl: boolean
+): DraftFocusTarget | null {
+  if (
+    remembered &&
+    rememberedScope &&
+    (isEditableDraftControl(remembered) || rememberedIsReorderControl) &&
+    isValidFocusTarget(remembered, rememberedScope)
+  ) {
+    return { element: remembered, scope: rememberedScope };
+  }
+  if (remembered && rememberedScope && rememberedIsReorderControl) {
+    const nearestMove = findNearestUsableChecklistMove(remembered, rememberedScope);
+    if (nearestMove) return { element: nearestMove, scope: rememberedScope };
+  }
+  return null;
+}
+
+function resolvePendingFieldSaveFocusTarget(
+  scopes: HTMLElement[],
+  registration: TaskDraftRegistration | null
+): DraftFocusTarget | null {
+  if (registration?.kind !== 'field' || !registration.pending) return null;
+  for (const scope of scopes) {
+    const saveButton = scope.querySelector<HTMLElement>('[data-task-draft-save]');
+    if (saveButton && isValidFocusTarget(saveButton, scope, { allowAriaDisabled: true })) {
+      return { element: saveButton, scope, allowAriaDisabled: true };
+    }
+  }
+  return null;
+}
+
+function findFirstUsableScopedEditableFocusTarget(scopes: HTMLElement[]): DraftFocusTarget | null {
+  for (const scope of scopes) {
+    if (!isValidFocusTarget(scope, scope)) continue;
+    for (const element of scope.querySelectorAll<HTMLElement>(TASK_DRAFT_EDITABLE_SELECTOR)) {
+      if (isEditableDraftControl(element) && isValidFocusTarget(element, scope)) {
+        return { element, scope };
+      }
+    }
+  }
+  return null;
+}
+
+function resolveTaskCloseFocusTarget(
+  registration: TaskDraftRegistration | null
+): DraftFocusTarget | null {
+  const closeSelector =
+    registration?.kind === 'create'
+      ? '[aria-label="Close create task"]'
+      : '[aria-label="Close task details"]';
+  const closeButton = document.querySelector<HTMLElement>(closeSelector);
+  return isValidFocusTarget(closeButton) ? { element: closeButton, scope: null } : null;
+}
+
+function resolveDraftFocusTarget(
+  remembered: HTMLElement | null,
+  registration: TaskDraftRegistration | null
+): DraftFocusTarget | null {
+  const rememberedScope = remembered?.closest<HTMLElement>(TASK_DRAFT_SCOPE_SELECTOR) ?? null;
+  const rememberedIsReorderControl = remembered ? isChecklistReorderControl(remembered) : false;
+  const rememberedTarget = resolveRememberedDraftFocusTarget(
+    remembered,
+    rememberedScope,
+    rememberedIsReorderControl
+  );
+  if (rememberedTarget) return rememberedTarget;
+
+  const scopes = Array.from(document.querySelectorAll<HTMLElement>(TASK_DRAFT_SCOPE_SELECTOR));
+  const pendingSaveTarget = resolvePendingFieldSaveFocusTarget(scopes, registration);
+  if (pendingSaveTarget) return pendingSaveTarget;
+
+  const scopedEditableTarget = findFirstUsableScopedEditableFocusTarget(scopes);
+  if (scopedEditableTarget) return scopedEditableTarget;
+
+  const title = document.querySelector<HTMLElement>('[data-task-field-read="title"]');
+  if (isValidFocusTarget(title)) return { element: title, scope: null };
+
+  return resolveTaskCloseFocusTarget(registration);
+}
 
 export function discardActiveTaskDrafts(): void {
   activeTaskDraftGuards.forEach((discard) => discard());
@@ -61,7 +195,12 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     afterDialogClose: boolean;
   };
   const registrationRef = useRef<TaskDraftRegistration | null>(null);
+  const lastFocusedDraftControlRef = useRef<HTMLElement | null>(null);
+  const promptOpenerRef = useRef<HTMLElement | null>(null);
+  const returnToDraftFieldRef = useRef(false);
+  const closeBeforeContinueRef = useRef(false);
   const ownerRevision = useOptionalAuthSession()?.ownerRevision;
+  const { portalContainer, privateContentHidden, portalContainerReady } = useSessionPrivatePortal();
   const ownerRevisionRef = useRef(ownerRevision);
   const registrationOwnerRevisionRef = useRef(ownerRevision);
   const registrationGenerationRef = useRef(0);
@@ -71,8 +210,58 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
   const saveInProgressRef = useRef(false);
   const skipBlocker = useRef(false);
   const [registrationState, setRegistrationState] = useState<TaskDraftRegistration | null>(null);
+  const previousRegistrationStateRef = useRef(registrationState);
   const [queuedAction, setQueuedAction] = useState<QueuedAction | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [closeBeforeContinue, setCloseBeforeContinue] = useState(false);
+
+  useEffect(() => {
+    const rememberEditableDraftControl = (event: FocusEvent) => {
+      const target = event.target;
+      if (
+        !(target instanceof HTMLElement) ||
+        !target.closest(TASK_DRAFT_SCOPE_SELECTOR) ||
+        (!isEditableDraftControl(target) && !isChecklistReorderControl(target))
+      ) {
+        return;
+      }
+      lastFocusedDraftControlRef.current = target;
+    };
+    document.addEventListener('focusin', rememberEditableDraftControl);
+    return () => {
+      document.removeEventListener('focusin', rememberEditableDraftControl);
+      lastFocusedDraftControlRef.current = null;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const previous = previousRegistrationStateRef.current;
+    previousRegistrationStateRef.current = registrationState;
+    if (
+      !previous?.pending ||
+      !registrationState ||
+      registrationState.id !== previous.id ||
+      registrationState.pending ||
+      !registrationState.dirty ||
+      registrationState.kind !== 'field'
+    ) {
+      return;
+    }
+
+    const activeElement = document.activeElement;
+    if (
+      !(activeElement instanceof HTMLElement) ||
+      !activeElement.matches('[data-task-draft-save]')
+    ) {
+      return;
+    }
+
+    const remembered = lastFocusedDraftControlRef.current;
+    const scope = remembered?.closest<HTMLElement>(TASK_DRAFT_SCOPE_SELECTOR) ?? null;
+    if (remembered && scope && isValidFocusTarget(remembered, scope)) {
+      focusTargetSafely(remembered, scope);
+    }
+  }, [registrationState]);
   const shouldBlockNavigation = useCallback(
     () =>
       !skipBlocker.current &&
@@ -92,14 +281,42 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     blockerRef.current = blocker;
   }, [blocker]);
 
+  useLayoutEffect(() => {
+    const promptIsOpen =
+      (!closeBeforeContinue && blocker.status === 'blocked') || queuedAction !== null;
+    if (!saveFailed || !promptIsOpen) return;
+
+    const dialogContent = document.querySelector<HTMLElement>(
+      '[data-task-draft-navigation-dialog]'
+    );
+    const activeElement = document.activeElement;
+    if (
+      activeElement !== dialogContent &&
+      activeElement !== document.body &&
+      (activeElement instanceof HTMLElement ? activeElement.isConnected : Boolean(activeElement))
+    ) {
+      return;
+    }
+
+    const saveAndContinue =
+      dialogContent?.querySelector<HTMLElement>('[data-task-draft-save-continue]') ?? null;
+    if (isValidFocusTarget(saveAndContinue, dialogContent)) {
+      focusTargetSafely(saveAndContinue, dialogContent);
+    }
+  }, [blocker.status, closeBeforeContinue, queuedAction, registrationState?.pending, saveFailed]);
+
   useEffect(() => {
     const discardDraft = () => {
       registrationRef.current?.discard();
       registrationRef.current = null;
+      lastFocusedDraftControlRef.current = null;
+      returnToDraftFieldRef.current = false;
       registrationGenerationRef.current += 1;
       queuedActionRef.current = null;
       actionAfterDialogCloseRef.current = null;
       setQueuedAction(null);
+      closeBeforeContinueRef.current = false;
+      setCloseBeforeContinue(false);
       setRegistrationState(null);
       setSaveFailed(false);
       if (blockerRef.current.status === 'blocked') blockerRef.current.reset();
@@ -115,10 +332,14 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     ownerRevisionRef.current = ownerRevision;
     registrationRef.current?.discard();
     registrationRef.current = null;
+    lastFocusedDraftControlRef.current = null;
+    returnToDraftFieldRef.current = false;
     registrationGenerationRef.current += 1;
     queuedActionRef.current = null;
     actionAfterDialogCloseRef.current = null;
     setQueuedAction(null);
+    closeBeforeContinueRef.current = false;
+    setCloseBeforeContinue(false);
     setRegistrationState(null);
     setSaveFailed(false);
     if (blockerRef.current.status === 'blocked') blockerRef.current.reset();
@@ -127,6 +348,10 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
   const register = useCallback((registration: TaskDraftRegistration | null) => {
     const previous = registrationRef.current;
     registrationRef.current = registration;
+    if (previous?.id && previous.id !== registration?.id) {
+      lastFocusedDraftControlRef.current = null;
+    }
+    if (!registration) lastFocusedDraftControlRef.current = null;
     if (registration) registrationOwnerRevisionRef.current = ownerRevisionRef.current;
     if (previous?.id !== registration?.id) {
       registrationGenerationRef.current += 1;
@@ -147,7 +372,12 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     ) {
       setRegistrationState(registration);
     }
-    if (!registration?.dirty && !registration?.pending && blockerRef.current.status === 'blocked') {
+    if (
+      !registration?.dirty &&
+      !registration?.pending &&
+      blockerRef.current.status === 'blocked' &&
+      !closeBeforeContinueRef.current
+    ) {
       blockerRef.current.reset();
     }
   }, []);
@@ -209,8 +439,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
           registrationRef.current === null &&
           registrationGenerationRef.current === queued.generation + 1))
     ) {
-      if (queued.afterDialogClose) actionAfterDialogCloseRef.current = queued.action;
-      else void queued.action();
+      actionAfterDialogCloseRef.current = queued.action;
     }
   }, []);
 
@@ -225,6 +454,9 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     'create' in blocker.current.search &&
     blocker.current.search.create === true;
   const keepEditing = useCallback(() => {
+    if (blocker.status === 'blocked' || queuedActionRef.current !== null) {
+      returnToDraftFieldRef.current = true;
+    }
     cancelPendingLogoutNavigations();
     setSaveFailed(false);
     queuedActionRef.current = null;
@@ -282,11 +514,20 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
     active?.discard();
     setSaveFailed(false);
     registrationRef.current = null;
+    lastFocusedDraftControlRef.current = null;
     setRegistrationState(null);
-    if (blocker.status === 'blocked') blocker.proceed();
     if (queuedAction && queuedActionIsCurrent) {
-      if (queuedAction.afterDialogClose) actionAfterDialogCloseRef.current = queuedAction.action;
-      else void queuedAction.action();
+      actionAfterDialogCloseRef.current = queuedAction.action;
+    }
+    if (blocker.status === 'blocked') {
+      const queuedAfterClose = actionAfterDialogCloseRef.current;
+      actionAfterDialogCloseRef.current = async () => {
+        await queuedAfterClose?.();
+        const currentBlocker = blockerRef.current;
+        if (currentBlocker.status === 'blocked') await currentBlocker.proceed();
+      };
+      closeBeforeContinueRef.current = true;
+      setCloseBeforeContinue(true);
     }
   }
 
@@ -320,10 +561,23 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
       setSaveFailed(false);
       if (queuedActionRef.current) takeQueuedAction(true);
       registrationRef.current = null;
+      lastFocusedDraftControlRef.current = null;
       setRegistrationState(null);
       if (currentBlocker.status === 'blocked') {
-        if (currentBlocker.proceed === originalProceed) currentBlocker.proceed();
-        else currentBlocker.reset();
+        if (currentBlocker.proceed === originalProceed) {
+          const queuedAfterClose = actionAfterDialogCloseRef.current;
+          actionAfterDialogCloseRef.current = async () => {
+            await queuedAfterClose?.();
+            const latestBlocker = blockerRef.current;
+            if (latestBlocker.status !== 'blocked') return;
+            if (latestBlocker.proceed === originalProceed) await latestBlocker.proceed();
+            else latestBlocker.reset();
+          };
+          closeBeforeContinueRef.current = true;
+          setCloseBeforeContinue(true);
+        } else {
+          currentBlocker.reset();
+        }
       }
     } finally {
       saveInProgressRef.current = false;
@@ -333,114 +587,177 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
   return (
     <DraftGuardContext.Provider value={api}>
       {children}
-      <Dialog.Root open={blocker.status === 'blocked' || queuedAction !== null}>
-        <Dialog.Portal>
-          <Dialog.Overlay
-            data-testid="task-draft-navigation-backdrop"
-            className="fixed inset-0 z-[100] bg-black/45"
-          />
-          <Dialog.Content
-            role="alertdialog"
-            aria-describedby="task-draft-description"
-            onKeyDownCapture={(event) => {
-              if (event.key === 'Escape') keepEditingFromEscape(event.nativeEvent);
-            }}
-            onCloseAutoFocus={(event) => {
-              const dialogContent = event.currentTarget as HTMLElement;
-              const pendingAction = actionAfterDialogCloseRef.current;
-              actionAfterDialogCloseRef.current = null;
-              const runPendingAction = () => {
-                if (pendingAction) queueMicrotask(() => void pendingAction());
-              };
-              const activeModal = findOpenModal(dialogContent);
-              if (activeModal) {
-                event.preventDefault();
-                if (!activeModal.contains(document.activeElement)) focusFirstInScope(activeModal);
-                runPendingAction();
-                return;
-              }
+      <Dialog.Root
+        open={(!closeBeforeContinue && blocker.status === 'blocked') || queuedAction !== null}
+      >
+        {portalContainerReady && (
+          <Dialog.Portal container={portalContainer ?? undefined}>
+            <Dialog.Overlay
+              data-testid="task-draft-navigation-backdrop"
+              className="fixed inset-0 z-[100] bg-black/45"
+              onPointerDown={(event) => event.preventDefault()}
+            />
+            <Dialog.Content
+              role="alertdialog"
+              aria-describedby="task-draft-description"
+              data-task-draft-navigation-dialog
+              onOpenAutoFocus={() => {
+                promptOpenerRef.current =
+                  document.activeElement instanceof HTMLElement ? document.activeElement : null;
+              }}
+              onKeyDownCapture={(event) => {
+                if (event.key === 'Escape' && !privateContentHidden) {
+                  keepEditingFromEscape(event.nativeEvent);
+                }
+              }}
+              onCloseAutoFocus={(event) => {
+                const dialogContent = event.currentTarget as HTMLElement;
+                const promptOpener = promptOpenerRef.current;
+                promptOpenerRef.current = null;
+                const returnToDraftField = returnToDraftFieldRef.current;
+                returnToDraftFieldRef.current = false;
+                const pendingAction = actionAfterDialogCloseRef.current;
+                const runPendingAction = () => {
+                  if (pendingAction) {
+                    queueMicrotask(() => {
+                      void bypass(pendingAction).finally(() => {
+                        if (actionAfterDialogCloseRef.current === pendingAction) {
+                          actionAfterDialogCloseRef.current = null;
+                        }
+                        closeBeforeContinueRef.current = false;
+                        setCloseBeforeContinue(false);
+                      });
+                    });
+                  }
+                };
+                if (returnToDraftField) {
+                  const target = resolveDraftFocusTarget(
+                    lastFocusedDraftControlRef.current,
+                    registrationRef.current
+                  );
+                  if (target) {
+                    event.preventDefault();
+                    focusTargetSafely(target.element, target.scope, {
+                      allowAriaDisabled: target.allowAriaDisabled,
+                    });
+                    runPendingAction();
+                    return;
+                  }
+                }
+                const activeModal = findOpenModal(dialogContent);
+                if (activeModal) {
+                  event.preventDefault();
+                  if (!activeModal.contains(document.activeElement)) focusFirstInScope(activeModal);
+                  runPendingAction();
+                  return;
+                }
 
-              const activeElement = document.activeElement;
-              if (
-                activeElement instanceof HTMLElement &&
-                activeElement !== document.body &&
-                !dialogContent.contains(activeElement) &&
-                isValidFocusTarget(activeElement)
-              ) {
-                runPendingAction();
-                return;
-              }
+                if (pendingAction) {
+                  event.preventDefault();
+                  if (!activeModal && isValidFocusTarget(promptOpener)) {
+                    focusTargetSafely(promptOpener);
+                  }
+                  runPendingAction();
+                  return;
+                }
 
-              const fallback = document.querySelector<HTMLButtonElement>(
-                '[data-shell-navigation-trigger]'
-              );
-              if (isValidFocusTarget(fallback)) {
-                event.preventDefault();
-                focusTargetSafely(fallback);
+                const activeElement = document.activeElement;
+                if (
+                  activeElement instanceof HTMLElement &&
+                  activeElement !== document.body &&
+                  !dialogContent.contains(activeElement) &&
+                  isValidFocusTarget(activeElement)
+                ) {
+                  runPendingAction();
+                  return;
+                }
+
+                const fallback = document.querySelector<HTMLButtonElement>(
+                  '[data-shell-navigation-trigger]'
+                );
+                if (isValidFocusTarget(fallback)) {
+                  event.preventDefault();
+                  focusTargetSafely(fallback);
+                }
+                runPendingAction();
+              }}
+              onEscapeKeyDown={(event) => {
+                if (!preventPrivateLayerDismissal(event, privateContentHidden)) {
+                  keepEditingFromEscape(event);
+                }
+              }}
+              onInteractOutside={(event) =>
+                preventPrivateLayerDismissal(event, privateContentHidden)
               }
-              runPendingAction();
-            }}
-            onEscapeKeyDown={(event) => {
-              keepEditingFromEscape(event);
-            }}
-            className="fixed left-1/2 top-1/2 z-[101] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
-          >
-            <Dialog.Title className="text-base font-semibold text-foreground">
-              {isPending
-                ? current?.kind === 'create'
-                  ? 'Creating task…'
-                  : current?.kind === 'checklist'
-                    ? 'Saving checklist…'
-                    : 'Saving field…'
-                : 'Discard draft?'}
-            </Dialog.Title>
-            <Dialog.Description
-              id="task-draft-description"
-              className="mt-2 text-sm text-muted-foreground"
+              onPointerDownOutside={(event) =>
+                preventPrivateLayerDismissal(event, privateContentHidden)
+              }
+              onFocusOutside={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
+              className="fixed left-1/2 top-1/2 z-[101] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
             >
-              {isPending
-                ? 'Your changes are being saved. Stay here while the request finishes.'
-                : saveFailed
-                  ? current?.kind === 'checklist'
-                    ? 'Could not save this checklist. Your draft is still here. Try saving again.'
-                    : 'Could not save this field. Your draft is still here. Try saving again.'
-                  : 'Your task draft has unsaved changes.'}
-            </Dialog.Description>
-            <div
-              role="group"
-              aria-label="Draft actions"
-              className="mt-6 flex flex-wrap justify-end gap-2"
-            >
-              {isPending ? (
-                <Button type="button" variant="outline" onClick={keepEditing}>
-                  Stay here
-                </Button>
-              ) : (
-                <>
+              <Dialog.Title className="text-base font-semibold text-foreground">
+                {isPending
+                  ? current?.kind === 'create'
+                    ? 'Creating task…'
+                    : current?.kind === 'checklist'
+                      ? 'Saving checklist…'
+                      : 'Saving field…'
+                  : 'Discard draft?'}
+              </Dialog.Title>
+              <Dialog.Description
+                id="task-draft-description"
+                className="mt-2 text-sm text-muted-foreground"
+              >
+                {isPending
+                  ? 'Your changes are being saved. Stay here while the request finishes.'
+                  : saveFailed
+                    ? current?.kind === 'checklist'
+                      ? 'Could not save this checklist. Your draft is still here. Try saving again.'
+                      : 'Could not save this field. Your draft is still here. Try saving again.'
+                    : 'Your task draft has unsaved changes.'}
+              </Dialog.Description>
+              <div
+                role="group"
+                aria-label="Draft actions"
+                className="mt-6 flex flex-wrap justify-end gap-2"
+              >
+                {isPending ? (
                   <Button type="button" variant="outline" onClick={keepEditing}>
-                    Keep editing
+                    Stay here
                   </Button>
-                  {(current?.kind === 'field' || current?.kind === 'checklist') && current.save && (
-                    <Button type="button" variant="outline" onClick={() => void saveAndProceed()}>
-                      Save and continue
+                ) : (
+                  <>
+                    <Button type="button" variant="outline" onClick={keepEditing}>
+                      Keep editing
                     </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    onClick={() => void discardAndProceed()}
-                  >
-                    {current?.kind === 'field'
-                      ? 'Discard and continue'
-                      : current?.kind === 'checklist'
-                        ? 'Discard checklist draft'
-                        : 'Discard draft'}
-                  </Button>
-                </>
-              )}
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
+                    {(current?.kind === 'field' || current?.kind === 'checklist') &&
+                      current.save && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          data-task-draft-save-continue
+                          onClick={() => void saveAndProceed()}
+                        >
+                          Save and continue
+                        </Button>
+                      )}
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      onClick={() => void discardAndProceed()}
+                    >
+                      {current?.kind === 'field'
+                        ? 'Discard and continue'
+                        : current?.kind === 'checklist'
+                          ? 'Discard checklist draft'
+                          : 'Discard draft'}
+                    </Button>
+                  </>
+                )}
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        )}
       </Dialog.Root>
     </DraftGuardContext.Provider>
   );

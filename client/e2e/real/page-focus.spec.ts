@@ -103,7 +103,6 @@ async function returnFromSecondPage(
   options: {
     readonly blurActive?: boolean;
     readonly expectedOutcome?: 'exposed' | 'signed-out';
-    readonly focusDuringCheck?: Locator;
     readonly whileHidden?: (page: Page) => Promise<void>;
     readonly whileAway?: (secondPage: Page) => Promise<void>;
   } = {}
@@ -126,7 +125,7 @@ async function returnFromSecondPage(
       });
     }
     await options.whileHidden?.(page);
-    await expect(options.focusDuringCheck ?? page.locator('body')).toBeFocused();
+    await expect(page.locator('body')).toBeFocused();
     await expectUiInvariants(page, {
       step: 'while same-owner session verification hides the page after tab return',
       allowBodyFocus: true,
@@ -1156,7 +1155,7 @@ test(
 );
 
 test(
-  'BUG-144.19 keeps the native Note leave guard focused inside its dialog after tab return',
+  'BUG-144.19 hides the native Note leave guard during tab return and restores Stay',
   { tag: ['@BUG-144.19'] },
   async ({ owner, page }) => {
     void owner;
@@ -1178,7 +1177,9 @@ test(
     await expectUiInvariants(page, { step: 'after opening the native Note leave guard' });
 
     await returnFromSecondPage(page, {
-      focusDuringCheck: page.locator('dialog[open] button').filter({ hasText: 'Stay' }),
+      whileHidden: async (currentPage) => {
+        await expect(currentPage.locator('dialog[open]')).toHaveCount(0);
+      },
     });
 
     await expect(stay).toBeFocused();

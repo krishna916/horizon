@@ -459,27 +459,21 @@ const CASES: readonly LayerCase[] = [
     action: 'Escape',
     reProvesAc1006: true,
     setup: setupTaskGuard,
-    act: async ({ page, navigationTrigger }) => {
-      await pressAndExpectFocus(
-        page,
-        'Escape',
-        requireValue(navigationTrigger, 'Navigation trigger')
-      );
+    act: async ({ page, titleInput }) => {
+      await pressAndExpectFocus(page, 'Escape', requireValue(titleInput, 'Task title input'));
     },
-    expectAfter: async ({ page, taskGuard, titleInput, title, navigationTrigger }) => {
+    expectAfter: async ({ page, taskGuard, titleInput, title }) => {
       await expect(requireValue(taskGuard, 'Task guard')).toHaveCount(0);
       await expect(page).toHaveURL(/[?&]task=\d+(?:&|$)/);
       await expect(requireValue(titleInput, 'Task title input')).toHaveValue(
         `${requireValue(title, 'Task title')} kept in draft`
       );
-      await expect(requireValue(navigationTrigger, 'Navigation trigger')).toBeFocused();
+      await expect(requireValue(titleInput, 'Task title input')).toBeFocused();
     },
   },
   {
-    // Known defect #143: split-mode Task guard backdrop click drops focus to body.
     layer: 'Task guard',
     action: 'backdrop click',
-    knownDefect: { issue: 143 },
     setup: async (ctx) => {
       await setupTaskGuard(ctx);
       await expect(ctx.page.getByTestId('task-split-view')).toHaveAttribute('data-layout', 'split');
@@ -496,9 +490,7 @@ const CASES: readonly LayerCase[] = [
       await expect(page.locator('textarea[aria-label="Title"]')).toHaveValue(
         `${requireValue(title, 'Task title')} kept in draft`
       );
-      await expect
-        .poll(() => guard.evaluate((element) => element.contains(document.activeElement)))
-        .toBe(true);
+      await expect(guard.getByRole('button', { name: 'Keep editing', exact: true })).toBeFocused();
     },
   },
   ...(['Enter', 'Space'] as const).map((key): LayerCase => ({
@@ -507,21 +499,21 @@ const CASES: readonly LayerCase[] = [
     key,
     reProvesAc1006: true,
     setup: setupTaskGuard,
-    act: async ({ page, taskGuard, navigationTrigger }) => {
-      await pressAndExpectFocus(page, key, requireValue(navigationTrigger, 'Navigation trigger'), {
+    act: async ({ page, taskGuard, titleInput }) => {
+      await pressAndExpectFocus(page, key, requireValue(titleInput, 'Task title input'), {
         target: requireValue(taskGuard, 'Task guard').getByRole('button', {
           name: 'Keep editing',
           exact: true,
         }),
       });
     },
-    expectAfter: async ({ page, taskGuard, titleInput, title, navigationTrigger }) => {
+    expectAfter: async ({ page, taskGuard, titleInput, title }) => {
       await expect(requireValue(taskGuard, 'Task guard')).toHaveCount(0);
       await expect(page).toHaveURL(/[?&]task=\d+(?:&|$)/);
       await expect(requireValue(titleInput, 'Task title input')).toHaveValue(
         `${requireValue(title, 'Task title')} kept in draft`
       );
-      await expect(requireValue(navigationTrigger, 'Navigation trigger')).toBeFocused();
+      await expect(requireValue(titleInput, 'Task title input')).toBeFocused();
     },
   })),
   {
@@ -673,17 +665,18 @@ const CASES: readonly LayerCase[] = [
       await ctx.page.setViewportSize({ width: 844, height: 844 });
       await expect(getTaskDialog(ctx.page)).toBeVisible();
     },
-    act: async ({ page }) => {
-      // g4-exempt: known defect #140
-      await page.keyboard.press('Escape');
-    },
-    expectAfter: async ({ drawer, page }) => {
-      await expect(requireValue(drawer, 'Navigation drawer')).toHaveCount(0);
-      const taskDialog = getTaskDialog(page);
-      await expect(taskDialog).toBeVisible();
-      expect(await taskDialog.evaluate((element) => element.contains(document.activeElement))).toBe(
-        true
+    act: async ({ page, taskTitleButton }) => {
+      await pressAndExpectFocus(
+        page,
+        'Escape',
+        requireValue(taskTitleButton, 'Task title button'),
+        { step: 'close the drawer over a Task overlay and focus the Task title' }
       );
+    },
+    expectAfter: async ({ drawer, page, taskTitleButton }) => {
+      await expect(requireValue(drawer, 'Navigation drawer')).toHaveCount(0);
+      await expect(getTaskDialog(page)).toBeVisible();
+      await expect(requireValue(taskTitleButton, 'Task title button')).toBeFocused();
     },
   },
   {
@@ -766,14 +759,34 @@ function runLayerCase(layerCase: LayerCase) {
 
 test.describe('Shell layer matrix re-proving AC-100.6', { tag: ['@AC-100.6'] }, () => {
   for (const layerCase of CASES.filter((candidate) => candidate.reProvesAc1006)) {
-    test(cellName(layerCase), async ({ api, page }) => {
-      await runLayerCase(layerCase)({ api, page });
-    });
+    if (layerCase.layer === 'Task guard' && layerCase.action !== 'resize across 845px') {
+      test(cellName(layerCase), { tag: ['@BUG-144.61'] }, async ({ api, page }) => {
+        await runLayerCase(layerCase)({ api, page });
+      });
+    } else {
+      test(cellName(layerCase), async ({ api, page }) => {
+        await runLayerCase(layerCase)({ api, page });
+      });
+    }
   }
 });
 
+test.describe('Task prompt backdrop focus', { tag: ['@BUG-143.1'] }, () => {
+  const backdrop = CASES.find(
+    (candidate) => candidate.layer === 'Task guard' && candidate.action === 'backdrop click'
+  );
+  if (!backdrop) throw new Error('Task guard backdrop scenario is missing from the layer matrix');
+  test(cellName(backdrop), async ({ api, page }) => {
+    await runLayerCase(backdrop)({ api, page });
+  });
+});
+
 test.describe('Additional shell layer matrix cells', () => {
-  for (const layerCase of CASES.filter((candidate) => !candidate.reProvesAc1006)) {
+  for (const layerCase of CASES.filter(
+    (candidate) =>
+      !candidate.reProvesAc1006 &&
+      !(candidate.layer === 'Task guard' && candidate.action === 'backdrop click')
+  )) {
     const cell = cellName(layerCase);
     if (layerCase.knownDefect) {
       test.fail(cell, async ({ api, page }) => {

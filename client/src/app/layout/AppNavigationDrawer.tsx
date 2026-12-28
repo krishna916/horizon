@@ -7,6 +7,10 @@ import {
   focusTargetSafely,
   isValidFocusTarget,
 } from '@/lib/focus';
+import {
+  preventPrivateLayerDismissal,
+  useSessionPrivatePortal,
+} from '@/user/session/SessionPrivatePortalContext';
 import { AppNavigationContent } from './AppNavigationContent';
 import type { AppNavigationContentProps } from './AppNavigationContent';
 
@@ -20,6 +24,18 @@ export interface AppNavigationDrawerProps extends Omit<
   readonly portalContainer: HTMLElement | null;
 }
 
+function focusTaskOverlayReturnTarget(taskOverlay: HTMLElement): boolean {
+  const draftField = Array.from(
+    taskOverlay.querySelectorAll<HTMLElement>(
+      '[data-task-draft-scope] input:not([type="hidden"]), [data-task-draft-scope] textarea, [data-task-draft-scope] select, [data-task-draft-scope] [contenteditable="true"]'
+    )
+  ).find((candidate) => isValidFocusTarget(candidate, taskOverlay));
+  if (draftField && focusTargetSafely(draftField, taskOverlay)) return true;
+
+  const taskTitle = taskOverlay.querySelector<HTMLElement>('[data-task-field-read="title"]');
+  return focusTargetSafely(taskTitle, taskOverlay);
+}
+
 export function AppNavigationDrawer({
   open,
   onOpenChange,
@@ -27,6 +43,7 @@ export function AppNavigationDrawer({
   portalContainer,
   ...navigationProps
 }: AppNavigationDrawerProps): React.JSX.Element {
+  const { privateContentHidden } = useSessionPrivatePortal();
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       {portalContainer && (
@@ -38,11 +55,21 @@ export function AppNavigationDrawer({
           <Dialog.Content
             aria-describedby={undefined}
             data-navigation-drawer
+            onEscapeKeyDown={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
+            onInteractOutside={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
+            onPointerDownOutside={(event) =>
+              preventPrivateLayerDismissal(event, privateContentHidden)
+            }
+            onFocusOutside={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               const activeModal = findOpenModal(event.currentTarget as HTMLElement);
               if (activeModal) {
-                if (!activeModal.contains(document.activeElement)) focusFirstInScope(activeModal);
+                if (activeModal.getAttribute('aria-label') === 'Task details') {
+                  if (!focusTaskOverlayReturnTarget(activeModal)) focusFirstInScope(activeModal);
+                } else if (!activeModal.contains(document.activeElement)) {
+                  focusFirstInScope(activeModal);
+                }
                 return;
               }
               const trigger = triggerRef.current;

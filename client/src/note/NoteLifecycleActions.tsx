@@ -3,6 +3,10 @@ import { Dialog, DropdownMenu } from 'radix-ui';
 import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useFocusHandoff } from '@/lib/useFocusHandoff';
+import {
+  preventPrivateLayerDismissal,
+  useSessionPrivatePortal,
+} from '@/user/session/SessionPrivatePortalContext';
 import { useNoteFocus } from './NoteFocusContext';
 import { useNoteLifecycle } from './NoteLifecycleProvider';
 import type { NoteLifecycleOperation, NoteLifecycleTarget } from './types';
@@ -62,6 +66,7 @@ export function NoteLifecycleActions({
   const lifecycle = useNoteLifecycle();
   const noteFocus = useNoteFocus();
   const { request } = useFocusHandoff();
+  const { portalContainer, portalContainerReady, privateContentHidden } = useSessionPrivatePortal();
   const { ownerId } = lifecycle;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [localPending, setLocalPending] = useState(false);
@@ -235,21 +240,26 @@ export function NoteLifecycleActions({
                 <MoreHorizontal aria-hidden="true" className="size-4" />
               </Button>
             </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content
-                align="end"
-                sideOffset={4}
-                className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
-              >
-                <DropdownMenu.Item
-                  onSelect={beginDeleteDialog}
-                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
+            {portalContainerReady && (
+              <DropdownMenu.Portal container={portalContainer ?? undefined}>
+                <DropdownMenu.Content
+                  align="end"
+                  sideOffset={4}
+                  onEscapeKeyDown={(event) => {
+                    if (privateContentHidden) event.preventDefault();
+                  }}
+                  className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
                 >
-                  <Trash2 aria-hidden="true" className="size-4" />
-                  Move to Trash
-                </DropdownMenu.Item>
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
+                  <DropdownMenu.Item
+                    onSelect={beginDeleteDialog}
+                    className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
+                  >
+                    <Trash2 aria-hidden="true" className="size-4" />
+                    Move to Trash
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            )}
           </DropdownMenu.Root>
         </div>
       ) : (
@@ -268,26 +278,31 @@ export function NoteLifecycleActions({
               <MoreHorizontal aria-hidden="true" className="size-4" />
             </Button>
           </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              align="end"
-              sideOffset={4}
-              className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
-            >
-              <DropdownMenu.Item
-                onSelect={() => void execute(operation)}
-                className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-muted"
+          {portalContainerReady && (
+            <DropdownMenu.Portal container={portalContainer ?? undefined}>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={4}
+                onEscapeKeyDown={(event) => {
+                  if (privateContentHidden) event.preventDefault();
+                }}
+                className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
               >
-                {archived ? 'Restore' : 'Archive'}
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                onSelect={beginDeleteDialog}
-                className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
-              >
-                Move to Trash
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
+                <DropdownMenu.Item
+                  onSelect={() => void execute(operation)}
+                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-muted"
+                >
+                  {archived ? 'Restore' : 'Archive'}
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={beginDeleteDialog}
+                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
+                >
+                  Move to Trash
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          )}
         </DropdownMenu.Root>
       )}
 
@@ -328,66 +343,76 @@ export function NoteLifecycleActions({
       )}
 
       <Dialog.Root open={deleteOpen} onOpenChange={changeDeleteOpen}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-[110] bg-black/45" />
-          <Dialog.Content
-            role="alertdialog"
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              if (deleteSucceededRef.current) {
-                deleteSucceededRef.current = false;
-                if (!editorRouteOwnsDeleteFocus) {
-                  noteFocus?.requestRemovalFocus(
-                    focusDestinationRef.current,
-                    deleteOriginRef.current
-                  );
-                }
-              } else if (triggerRef.current?.isConnected) {
-                triggerRef.current.focus();
+        {portalContainerReady && (
+          <Dialog.Portal container={portalContainer ?? undefined}>
+            <Dialog.Overlay className="fixed inset-0 z-[110] bg-black/45" />
+            <Dialog.Content
+              role="alertdialog"
+              onEscapeKeyDown={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
+              onInteractOutside={(event) =>
+                preventPrivateLayerDismissal(event, privateContentHidden)
               }
-            }}
-            className="fixed left-1/2 top-1/2 z-[111] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
-          >
-            <Dialog.Title className="text-base font-semibold text-foreground">
-              {placement === 'editor' ? 'Move note to Trash?' : `Move ${label} to Trash?`}
-            </Dialog.Title>
-            <Dialog.Description className="mt-2 text-sm text-muted-foreground">
-              {placement === 'editor'
-                ? 'This note and its contents remain recoverable from Trash.'
-                : 'You can restore this note from the Undo message after it is moved to Trash.'}
-            </Dialog.Description>
-            {state.error && (
-              <p role="alert" className="mt-3 text-sm text-destructive">
-                {state.error}
-              </p>
-            )}
-            {deletePending && (
-              <output className="mt-3 block text-sm text-muted-foreground">
-                Moving note to Trash…
-              </output>
-            )}
-            <div className="mt-6 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                aria-disabled={deletePending || undefined}
-                className={buttonPendingClass}
-                onClick={cancelDelete}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                aria-disabled={pending || blocked || undefined}
-                className={buttonPendingClass}
-                onClick={() => void confirmDelete()}
-              >
-                {deletePending ? 'Moving…' : 'Move to Trash'}
-              </Button>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
+              onPointerDownOutside={(event) =>
+                preventPrivateLayerDismissal(event, privateContentHidden)
+              }
+              onFocusOutside={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                if (deleteSucceededRef.current) {
+                  deleteSucceededRef.current = false;
+                  if (!editorRouteOwnsDeleteFocus) {
+                    noteFocus?.requestRemovalFocus(
+                      focusDestinationRef.current,
+                      deleteOriginRef.current
+                    );
+                  }
+                } else if (triggerRef.current?.isConnected) {
+                  triggerRef.current.focus();
+                }
+              }}
+              className="fixed left-1/2 top-1/2 z-[111] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
+            >
+              <Dialog.Title className="text-base font-semibold text-foreground">
+                {placement === 'editor' ? 'Move note to Trash?' : `Move ${label} to Trash?`}
+              </Dialog.Title>
+              <Dialog.Description className="mt-2 text-sm text-muted-foreground">
+                {placement === 'editor'
+                  ? 'This note and its contents remain recoverable from Trash.'
+                  : 'You can restore this note from the Undo message after it is moved to Trash.'}
+              </Dialog.Description>
+              {state.error && (
+                <p role="alert" className="mt-3 text-sm text-destructive">
+                  {state.error}
+                </p>
+              )}
+              {deletePending && (
+                <output className="mt-3 block text-sm text-muted-foreground">
+                  Moving note to Trash…
+                </output>
+              )}
+              <div className="mt-6 flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-disabled={deletePending || undefined}
+                  className={buttonPendingClass}
+                  onClick={cancelDelete}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  aria-disabled={pending || blocked || undefined}
+                  className={buttonPendingClass}
+                  onClick={() => void confirmDelete()}
+                >
+                  {deletePending ? 'Moving…' : 'Move to Trash'}
+                </Button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        )}
       </Dialog.Root>
     </>
   );

@@ -11,6 +11,10 @@ import { useTaskNoticeFocus } from './TaskNoticeFocusContext';
 import type { TaskDeletedFocusOptions } from './TaskNoticeFocusContext';
 import { TaskListFocusContext } from './TaskListFocusContext';
 import type { TaskSummary } from './types';
+import {
+  preventPrivateLayerDismissal,
+  useSessionPrivatePortal,
+} from '@/user/session/SessionPrivatePortalContext';
 
 interface TaskLifecycleActionsProps {
   readonly task: TaskSummary;
@@ -125,6 +129,7 @@ export function TaskLifecycleActions({
   const lifecycle = useTaskLifecycle();
   const taskNoticeFocus = useTaskNoticeFocus();
   const draftGuard = useTaskDraftGuard();
+  const { portalContainer, portalContainerReady, privateContentHidden } = useSessionPrivatePortal();
   const listFocus = useContext(TaskListFocusContext);
   const { request: requestFocus } = useFocusHandoff();
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -356,32 +361,37 @@ export function TaskLifecycleActions({
                 <MoreHorizontal aria-hidden="true" className="size-4" />
               </Button>
             </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content
-                align="end"
-                sideOffset={4}
-                onCloseAutoFocus={(event) => {
-                  if (menuOpeningDeleteRef.current) {
-                    event.preventDefault();
-                    menuOpeningDeleteRef.current = false;
-                  }
-                }}
-                className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
-              >
-                <DropdownMenu.Item
-                  onSelect={requestLifecycleAction}
-                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-muted"
+            {portalContainerReady && (
+              <DropdownMenu.Portal container={portalContainer ?? undefined}>
+                <DropdownMenu.Content
+                  align="end"
+                  sideOffset={4}
+                  onEscapeKeyDown={(event) => {
+                    if (privateContentHidden) event.preventDefault();
+                  }}
+                  onCloseAutoFocus={(event) => {
+                    if (menuOpeningDeleteRef.current) {
+                      event.preventDefault();
+                      menuOpeningDeleteRef.current = false;
+                    }
+                  }}
+                  className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
                 >
-                  {archived ? 'Restore' : 'Archive'}
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  onSelect={requestDelete}
-                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
-                >
-                  Move to Trash
-                </DropdownMenu.Item>
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
+                  <DropdownMenu.Item
+                    onSelect={requestLifecycleAction}
+                    className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-muted"
+                  >
+                    {archived ? 'Restore' : 'Archive'}
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    onSelect={requestDelete}
+                    className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
+                  >
+                    Move to Trash
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            )}
           </DropdownMenu.Root>
           <TaskLifecyclePendingMessage
             pending={state.pending}
@@ -432,61 +442,71 @@ export function TaskLifecycleActions({
           setDeleteOpen(nextOpen);
         }}
       >
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-[110] bg-black/45" />
-          <Dialog.Content
-            ref={deleteDialogRef}
-            role="alertdialog"
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              const succeeded = deleteSucceededRef.current;
-              deleteSucceededRef.current = false;
-              if (succeeded) {
-                completeDeleteFocus();
-              } else {
-                listFocus?.markRemovalDialogClosed(task.id);
-                if (!confirmPendingRef.current) listFocus?.cancelRemovalDeparture(task.id);
-                const opener = deleteOpenerRef.current;
-                if (!focusTargetSafely(opener)) {
-                  queueMicrotask(() => requestFocus(() => deleteOpenerRef.current));
-                }
+        {portalContainerReady && (
+          <Dialog.Portal container={portalContainer ?? undefined}>
+            <Dialog.Overlay className="fixed inset-0 z-[110] bg-black/45" />
+            <Dialog.Content
+              ref={deleteDialogRef}
+              role="alertdialog"
+              onEscapeKeyDown={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
+              onInteractOutside={(event) =>
+                preventPrivateLayerDismissal(event, privateContentHidden)
               }
-            }}
-            className="fixed left-1/2 top-1/2 z-[111] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
-          >
-            <Dialog.Title className="text-base font-semibold text-foreground">
-              Move {task.key} to Trash?
-            </Dialog.Title>
-            <Dialog.Description className="mt-2 text-sm text-muted-foreground">
-              You can restore this task from the Undo message after it is moved to Trash.
-            </Dialog.Description>
-            {state.error && (
-              <p role="alert" className="mt-3 text-sm text-destructive">
-                {state.error}
-              </p>
-            )}
-            {state.pending && (
-              <output className="mt-3 block text-sm text-muted-foreground">
-                Moving task to Trash…
-              </output>
-            )}
-            <div className="mt-6 flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => setDeleteOpen(false)}>
-                Cancel
-              </Button>
-              <Button
-                ref={confirmButtonRef}
-                type="button"
-                variant="destructive"
-                aria-disabled={state.pending}
-                className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                onClick={() => void confirmDelete()}
-              >
-                {state.pending ? 'Moving…' : 'Move to Trash'}
-              </Button>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
+              onPointerDownOutside={(event) =>
+                preventPrivateLayerDismissal(event, privateContentHidden)
+              }
+              onFocusOutside={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                const succeeded = deleteSucceededRef.current;
+                deleteSucceededRef.current = false;
+                if (succeeded) {
+                  completeDeleteFocus();
+                } else {
+                  listFocus?.markRemovalDialogClosed(task.id);
+                  if (!confirmPendingRef.current) listFocus?.cancelRemovalDeparture(task.id);
+                  const opener = deleteOpenerRef.current;
+                  if (!focusTargetSafely(opener)) {
+                    queueMicrotask(() => requestFocus(() => deleteOpenerRef.current));
+                  }
+                }
+              }}
+              className="fixed left-1/2 top-1/2 z-[111] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
+            >
+              <Dialog.Title className="text-base font-semibold text-foreground">
+                Move {task.key} to Trash?
+              </Dialog.Title>
+              <Dialog.Description className="mt-2 text-sm text-muted-foreground">
+                You can restore this task from the Undo message after it is moved to Trash.
+              </Dialog.Description>
+              {state.error && (
+                <p role="alert" className="mt-3 text-sm text-destructive">
+                  {state.error}
+                </p>
+              )}
+              {state.pending && (
+                <output className="mt-3 block text-sm text-muted-foreground">
+                  Moving task to Trash…
+                </output>
+              )}
+              <div className="mt-6 flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setDeleteOpen(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  ref={confirmButtonRef}
+                  type="button"
+                  variant="destructive"
+                  aria-disabled={state.pending}
+                  className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                  onClick={() => void confirmDelete()}
+                >
+                  {state.pending ? 'Moving…' : 'Move to Trash'}
+                </Button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        )}
       </Dialog.Root>
     </>
   );

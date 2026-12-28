@@ -1275,7 +1275,7 @@ describe('NoteEditorPage', () => {
     fireEvent.click(confirm);
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveFocus());
   });
 
   it('keeps the conflict dialog through session verification, then clears a stale choice', async () => {
@@ -1322,7 +1322,7 @@ describe('NoteEditorPage', () => {
       <NoteEditorPage routeNoteId="6" ownerId={12} onBack={state.onBack} onCreated={vi.fn()} />
     );
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveFocus());
     expect(screen.getByRole('alert')).toHaveTextContent('Save failed.');
 
     state.session = {
@@ -1372,7 +1372,7 @@ describe('NoteEditorPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(pressedChoice).toHaveFocus();
+    await waitFor(() => expect(pressedChoice).toHaveFocus());
     expect(screen.getByRole('alert')).toHaveTextContent(
       "Couldn't load the latest version. Try again."
     );

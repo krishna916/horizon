@@ -3,6 +3,10 @@ import type { ReactNode } from 'react';
 import { useCallback, useContext, useLayoutEffect, useRef } from 'react';
 import { focusFirstInScope, focusTargetSafely, isValidFocusTarget } from '@/lib/focus';
 import { PageFocusContext } from '@/lib/PageFocusContext';
+import {
+  preventPrivateLayerDismissal,
+  useSessionPrivatePortal,
+} from '@/user/session/SessionPrivatePortalContext';
 
 interface TaskOverlayProps {
   readonly open: boolean;
@@ -45,6 +49,7 @@ export function TaskOverlay({
   onDetailSlotChange,
 }: TaskOverlayProps): React.JSX.Element {
   const pageFocusContext = useContext(PageFocusContext);
+  const { privateContentHidden } = useSessionPrivatePortal();
   const openerRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const hasOpenedRef = useRef(false);
@@ -78,6 +83,7 @@ export function TaskOverlay({
           aria-label={ariaLabel}
           aria-describedby={undefined}
           onInteractOutside={(event) => {
+            if (preventPrivateLayerDismissal(event, privateContentHidden)) return;
             const targetIsOpenAlertDialog =
               event.target instanceof Element &&
               event.target.closest('[role="alertdialog"][data-state="open"]') !== null;
@@ -87,6 +93,7 @@ export function TaskOverlay({
             if (!modal) event.preventDefault();
           }}
           onPointerDownOutside={(event) => {
+            if (preventPrivateLayerDismissal(event, privateContentHidden)) return;
             if (!modal) {
               event.preventDefault();
               const guard = document.querySelector<HTMLElement>(
@@ -101,9 +108,11 @@ export function TaskOverlay({
             }
           }}
           onFocusOutside={(event) => {
+            if (preventPrivateLayerDismissal(event, privateContentHidden)) return;
             if (!modal) event.preventDefault();
           }}
           onEscapeKeyDown={(event) => {
+            if (preventPrivateLayerDismissal(event, privateContentHidden)) return;
             if (event.target instanceof Element && event.target.closest('[data-handles-escape]')) {
               event.preventDefault();
             }

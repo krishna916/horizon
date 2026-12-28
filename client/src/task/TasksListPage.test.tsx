@@ -547,7 +547,7 @@ describe('TasksListPage', () => {
       requestProbeAction?.(() => order.push('action'));
     });
     fireEvent.click(screen.getByRole('button', { name: 'Discard and continue' }));
-    expect(order).toEqual(['discard', 'action']);
+    await waitFor(() => expect(order).toEqual(['discard', 'action']));
     probeDiscard = undefined;
   });
 

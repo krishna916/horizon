@@ -3,6 +3,7 @@ import { LogOut, Plus } from 'lucide-react';
 import { Tooltip } from 'radix-ui';
 import type { MouseEvent, RefObject } from 'react';
 import { cn } from '@/lib/utils';
+import { useSessionPrivatePortal } from '@/user/session/SessionPrivatePortalContext';
 import { getNavigationItem, navigationItems } from './navigation';
 import { SidebarLayoutSelector } from './SidebarLayoutSelector';
 import type { SidebarMode, ViewportBand } from './shellLayout';
@@ -36,6 +37,7 @@ export function AppNavigationContent({
   onNavigate,
   modeSelectionFocusRef,
 }: AppNavigationContentProps): React.JSX.Element {
+  const { portalContainer, portalContainerReady } = useSessionPrivatePortal();
   const { pathname } = useLocation();
   const activePath = getNavigationItem(pathname)?.path;
   const isRail = surface === 'rail';
@@ -87,15 +89,17 @@ export function AppNavigationContent({
     return (
       <Tooltip.Root key={item.path}>
         <Tooltip.Trigger asChild>{link}</Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content
-            side="right"
-            sideOffset={6}
-            className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
-          >
-            {item.label}
-          </Tooltip.Content>
-        </Tooltip.Portal>
+        {portalContainerReady && (
+          <Tooltip.Portal container={portalContainer ?? undefined}>
+            <Tooltip.Content
+              side="right"
+              sideOffset={6}
+              className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+            >
+              {item.label}
+            </Tooltip.Content>
+          </Tooltip.Portal>
+        )}
       </Tooltip.Root>
     );
   };
@@ -161,15 +165,17 @@ export function AppNavigationContent({
           {isRail ? (
             <Tooltip.Root>
               <Tooltip.Trigger asChild>{captureButton}</Tooltip.Trigger>
-              <Tooltip.Portal>
-                <Tooltip.Content
-                  side="right"
-                  sideOffset={6}
-                  className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
-                >
-                  Capture
-                </Tooltip.Content>
-              </Tooltip.Portal>
+              {portalContainerReady && (
+                <Tooltip.Portal container={portalContainer ?? undefined}>
+                  <Tooltip.Content
+                    side="right"
+                    sideOffset={6}
+                    className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                  >
+                    Capture
+                  </Tooltip.Content>
+                </Tooltip.Portal>
+              )}
             </Tooltip.Root>
           ) : (
             captureButton
@@ -248,15 +254,17 @@ export function AppNavigationContent({
             {isRail ? (
               <Tooltip.Root>
                 <Tooltip.Trigger asChild>{signOutButton}</Tooltip.Trigger>
-                <Tooltip.Portal>
-                  <Tooltip.Content
-                    side="right"
-                    sideOffset={6}
-                    className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
-                  >
-                    Sign out
-                  </Tooltip.Content>
-                </Tooltip.Portal>
+                {portalContainerReady && (
+                  <Tooltip.Portal container={portalContainer ?? undefined}>
+                    <Tooltip.Content
+                      side="right"
+                      sideOffset={6}
+                      className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                    >
+                      Sign out
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                )}
               </Tooltip.Root>
             ) : (
               signOutButton

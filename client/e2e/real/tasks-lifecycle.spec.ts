@@ -584,8 +584,13 @@ async function pastePlainText(editor: Locator, value: string): Promise<void> {
 /** Types an unsaved description draft into the open Task panel. */
 async function startDescriptionDraft(page: Page): Promise<Locator> {
   const pane = page.getByTestId('task-detail-pane');
-  await pane.getByRole('button', { name: 'Add description…', exact: true }).click();
+  const addDescription = pane.getByRole('button', { name: 'Add description…', exact: true });
   const editor = pane.getByLabel('Task description editor', { exact: true });
+  await pressAndExpectFocus(page, 'Enter', editor, {
+    target: addDescription,
+    step: 'open description editor before typing a draft',
+  });
+  await expect(editor).toBeFocused();
   await pastePlainText(editor, DRAFT_TEXT);
   await expect(editor).toContainText(DRAFT_TEXT);
   return editor;
@@ -1210,8 +1215,9 @@ test.describe('BUG-144.32 Retry of a failed move to Trash', { tag: ['@BUG-144.32
   });
 });
 
-test.fail(
-  'known defect #144: Keep editing keeps focus on a control in split view',
+test(
+  'BUG-144.61 Keep editing returns to the focused description editor and keeps typing at its caret',
+  { tag: ['@BUG-144.61'] },
   async ({ api, page }) => {
     const { target } = await createTrashTasks(api);
     const requests = logTaskRequests(page, target);
@@ -1220,15 +1226,45 @@ test.fail(
     const pane = page.getByTestId('task-detail-pane');
     await expect(pane.locator('[data-task-field-read="title"]')).toContainText(target.title);
     const editor = await startDescriptionDraft(page);
-    await pane.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+    const moveToTrash = pane.getByRole('button', { name: 'Move to Trash', exact: true });
+    const keepEditing = page.getByRole('button', { name: 'Keep editing', exact: true });
+    const middle = Math.floor(DRAFT_TEXT.length / 2);
+    await editor.evaluate((element, offset) => {
+      const textNode = element.firstChild?.firstChild;
+      if (!textNode || textNode.nodeType !== Node.TEXT_NODE) {
+        throw new Error('Task description text node is missing');
+      }
+      const range = document.createRange();
+      const selection = window.getSelection();
+      range.setStart(textNode, offset);
+      range.collapse(true);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }, middle);
+    await expect(editor).toBeFocused();
+    await pressAndExpectFocus(page, 'Enter', keepEditing, {
+      target: moveToTrash,
+      step: 'open Task prompt from Move to Trash while description is dirty',
+    });
     const prompt = draftPrompt(page);
     await expect(prompt).toContainText('Your task draft has unsaved changes');
-    await prompt.getByRole('button', { name: 'Keep editing', exact: true }).click();
+    await pressAndExpectFocus(page, 'Enter', editor, {
+      target: keepEditing,
+      step: 'Keep editing returns to the Task description editor',
+    });
     await expect(prompt).toHaveCount(0);
     await settleRequests(page);
     expect(requests.deletes()).toBe(0);
     await expect(editor).toContainText(DRAFT_TEXT);
     await expect(page).toHaveURL(new RegExp(`/tasks\\?task=${target.id}$`));
-    await expect(page.locator('body')).not.toBeFocused();
+    await expect(editor).toBeFocused();
+    await pressAndExpectFocus(page, 'x', editor, {
+      target: editor,
+      step: 'type at the middle of the restored description draft',
+    });
+    await expect(editor).toContainText(
+      `${DRAFT_TEXT.slice(0, middle)}x${DRAFT_TEXT.slice(middle)}`
+    );
+    await expectUiInvariants(page, { step: 'after typing at the restored description caret' });
   }
 );

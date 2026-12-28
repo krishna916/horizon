@@ -119,7 +119,7 @@ export function TaskFieldEditor({
 
   const errorId = `task-${field}-error`;
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" data-task-draft-scope>
       {field === 'priority' ? (
         <select
           ref={selectRef}
@@ -172,6 +172,7 @@ export function TaskFieldEditor({
       <div className="flex items-center gap-2">
         <button
           type="button"
+          data-task-draft-save
           aria-disabled={pending || undefined}
           onClick={() => {
             if (!pending) onSave();

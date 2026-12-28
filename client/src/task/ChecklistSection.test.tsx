@@ -130,6 +130,7 @@ describe('ChecklistSection', () => {
     fireEvent.click(editButton);
     const input = screen.getByRole('textbox', { name: 'Checklist item title' });
     expect(input).toHaveFocus();
+    expect(input.closest('[data-task-draft-scope]')).toBeInTheDocument();
     fireEvent.change(input, { target: { value: 'Call the florist' } });
     expect(actions.patchItem).not.toHaveBeenCalled();
     expect(onEditSessionChange).toHaveBeenCalledWith(true);
@@ -537,6 +538,9 @@ describe('ChecklistSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Buy flowers' }));
     const undo = await screen.findByRole('button', { name: 'Undo removing Buy flowers' });
     fireEvent.click(screen.getByRole('button', { name: 'Reorder checklist' }));
+    expect(
+      screen.getByRole('heading', { name: 'Checklist' }).closest('[data-task-draft-scope]')
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Move Book a table up' }));
     undo.focus();
     fireEvent.click(undo);

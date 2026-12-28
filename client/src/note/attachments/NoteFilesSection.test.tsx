@@ -781,7 +781,7 @@ describe('NoteFilesSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
   });
 
   it('focuses Attach files when lifecycle work blocks file actions', async () => {
@@ -790,7 +790,7 @@ describe('NoteFilesSection', () => {
     rerenderFiles({ disabled: true });
 
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toHaveFocus());
   });
 
   it('keeps row Download and Remove actions independent from opening a preview', async () => {
