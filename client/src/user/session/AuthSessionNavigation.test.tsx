@@ -657,7 +657,7 @@ describe('session return focus with the real page focus provider', () => {
     expect(shellLink).not.toHaveFocus();
   });
 
-  // @covers BUG-163.6
+  // @covers BUG-163.3
   it('preserves a New Note field and caret through a failed Retry and its promotion', async () => {
     const quietCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     const unavailable = Object.assign(new Error('Unavailable'), {

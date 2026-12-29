@@ -259,12 +259,13 @@ describe('Task session return focus with the real app providers', () => {
         await app.router.navigate({ to: '/tasks', search: { task: 2 } as never });
       });
       await waitFor(() => expect(app.router.state.location.search).toMatchObject({ task: 2 }));
-      if (responseSpeed === 'held') await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(2));
+      if (responseSpeed === 'held') expect(detailSpy).not.toHaveBeenCalled();
       const currentBeta = document.querySelector<HTMLElement>(
         '[data-task-row="2"] [data-task-open]'
       );
       if (!currentBeta) throw new Error('The Beta Task row did not render.');
       await finishRetry(session, retry);
+      if (responseSpeed === 'held') await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(2));
 
       await waitFor(() => expect(currentBeta).toHaveFocus());
       if (responseSpeed === 'held') {
@@ -302,8 +303,9 @@ describe('Task session return focus with the real app providers', () => {
       await app.router.navigate({ to: '/tasks', search: { task: 2 } as never });
     });
     await waitFor(() => expect(app.router.state.location.search).toMatchObject({ task: 2 }));
-    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(2));
+    expect(detailSpy).not.toHaveBeenCalled();
     await finishRetry(session, retry);
+    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(2));
 
     expect(document.body).toHaveFocus();
     expect(observer.resizeCount).toBe(0);
@@ -334,17 +336,16 @@ describe('Task session return focus with the real app providers', () => {
     const pendingList = deferred<AxiosResponse<TaskListResponse>>();
     listSpy.mockImplementation(() => pendingList.promise as never);
     await act(async () => {
-      void app.queryClient.resetQueries({ queryKey: ['tasks', 1], exact: true });
+      await app.queryClient.resetQueries({ queryKey: ['tasks', 1], exact: true });
     });
-    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
-    expect(document.querySelector('[data-task-row="2"] [data-task-open]')).toBeNull();
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(document.querySelector('[data-task-row="2"] [data-task-open]')).toBeNull()
+    );
 
     await finishRetry(session, retry);
     expect(document.activeElement).toBe(document.body);
-    await act(async () => {
-      void app.queryClient.refetchQueries({ queryKey: ['tasks', 1], exact: true });
-    });
-    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
 
     await act(async () => {
       pendingList.resolve(
@@ -447,16 +448,10 @@ describe('Task session return focus with the real app providers', () => {
       await app.router.navigate({ to: '/tasks', search: { task: 2 } as never });
     });
     await waitFor(() => expect(app.router.state.location.search).toMatchObject({ task: 2 }));
-    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(2));
+    expect(detailSpy).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"][aria-label="Task details"]')).not.toBeNull();
     await finishRetry(session, retry);
-    await act(async () => {
-      void app.queryClient.refetchQueries({
-        queryKey: ['tasks', 1, 'detail', 2],
-        exact: true,
-      });
-    });
-    await waitFor(() => expect(detailSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(2));
 
     await act(async () => {
       heldDetail.resolve(response(taskDetail(2)));

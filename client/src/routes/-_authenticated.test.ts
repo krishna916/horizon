@@ -36,6 +36,128 @@ describe('authenticated route session guard', () => {
     });
   });
 
+  it.each(['late failure', 'late old user'])(
+    'starts a separate request when a session decision lands between navigations and ignores the first navigation’s %s',
+    async (lateResult) => {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+      let resolveFirst!: (value: Awaited<ReturnType<typeof userApi.getCurrentUser>>) => void;
+      let rejectFirst!: (error: unknown) => void;
+      let resolveSecond!: (value: Awaited<ReturnType<typeof userApi.getCurrentUser>>) => void;
+      const firstRequest = new Promise<Awaited<ReturnType<typeof userApi.getCurrentUser>>>(
+        (resolve, reject) => {
+          resolveFirst = resolve;
+          rejectFirst = reject;
+        }
+      );
+      const secondRequest = new Promise<Awaited<ReturnType<typeof userApi.getCurrentUser>>>(
+        (resolve) => {
+          resolveSecond = resolve;
+        }
+      );
+      const unavailable = Object.assign(new Error('Unavailable'), {
+        isAxiosError: true,
+        response: { status: 503 },
+      });
+      vi.mocked(userApi.getCurrentUser)
+        .mockReturnValueOnce(firstRequest)
+        .mockReturnValueOnce(secondRequest)
+        .mockRejectedValueOnce(unavailable);
+      const failures = vi.fn();
+      const unsubscribe = subscribeToSessionNavigationCheckFailed(failures);
+      const firstSequence = getCurrentSessionDecisionSequence();
+
+      try {
+        const firstNavigation = Route.options.beforeLoad?.({
+          context: { queryClient },
+          abortController: new AbortController(),
+        } as never);
+        await vi.waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+
+        recordSessionCheckDecision();
+        const secondNavigation = Route.options.beforeLoad?.({
+          context: { queryClient },
+          abortController: new AbortController(),
+        } as never);
+        await vi.waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+
+        if (lateResult === 'late failure') {
+          rejectFirst(unavailable);
+          await vi.waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+          await vi.waitFor(() =>
+            expect(
+              queryClient.getQueryState(['session-navigation-check', firstSequence])?.status
+            ).toBe('error')
+          );
+        } else {
+          resolveFirst({ data: { id: 1, email: 'old@example.com' } } as Awaited<
+            ReturnType<typeof userApi.getCurrentUser>
+          >);
+          await vi.waitFor(() =>
+            expect(
+              queryClient.getQueryState(['session-navigation-check', firstSequence])?.status
+            ).toBe('success')
+          );
+        }
+
+        await Promise.resolve();
+        expect(queryClient.getQueryData(['me'])).toBeUndefined();
+        expect(failures).not.toHaveBeenCalled();
+        resolveSecond({ data: { id: 2, email: 'new@example.com' } } as Awaited<
+          ReturnType<typeof userApi.getCurrentUser>
+        >);
+
+        await expect(Promise.all([firstNavigation, secondNavigation])).resolves.toEqual([
+          undefined,
+          undefined,
+        ]);
+        expect(queryClient.getQueryData(['me'])).toEqual({
+          id: 2,
+          email: 'new@example.com',
+        });
+        expect(getCurrentSessionDecisionSequence()).toBe(firstSequence + 1);
+      } finally {
+        unsubscribe();
+      }
+    }
+  );
+
+  it('shares one request between two navigations under the same session decision', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let resolveRequest!: (value: Awaited<ReturnType<typeof userApi.getCurrentUser>>) => void;
+    vi.mocked(userApi.getCurrentUser).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRequest = resolve;
+      })
+    );
+    const decisionSequence = getCurrentSessionDecisionSequence();
+    const runNavigation = () =>
+      Route.options.beforeLoad?.({
+        context: { queryClient },
+        abortController: new AbortController(),
+      } as never);
+
+    const firstNavigation = runNavigation();
+    await vi.waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+    const secondNavigation = runNavigation();
+
+    expect(
+      queryClient.getQueryCache().find({
+        queryKey: ['session-navigation-check', decisionSequence],
+        exact: true,
+      })?.options.gcTime
+    ).toBe(1_000);
+    expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1);
+    resolveRequest({ data: { id: 1, email: 'same@example.com' } } as Awaited<
+      ReturnType<typeof userApi.getCurrentUser>
+    >);
+
+    await expect(Promise.all([firstNavigation, secondNavigation])).resolves.toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1);
+  });
+
   // @covers BUG-163.8
   it('rechecks when a session decision lands during its in-flight request', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -199,7 +321,9 @@ describe('authenticated route session guard', () => {
     }
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
     expect(queryClient.getQueryState(['me'])?.status).toBe('success');
-    expect(queryClient.getQueryState(['session-navigation-check'])?.status).toBe('error');
+    expect(queryClient.getQueryState(['session-navigation-check', requestSequence])?.status).toBe(
+      'error'
+    );
   });
 
   // @covers BUG-163.8

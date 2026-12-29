@@ -111,6 +111,49 @@ for (const scenario of [
   );
 }
 
+test(
+  'BUG-163.1 Today to Tasks keeps private queries paused until Retry',
+  { tag: ['@BUG-163.1'] },
+  async ({ page }) => {
+    const session = new MockSession();
+    await session.install(page);
+    await installNotesFake(page, [{ title: PRIVATE_NOTE_TITLE }]);
+    await page.goto('/today');
+    await expect(
+      page.locator('main').getByRole('heading', { name: 'Today', exact: true })
+    ).toBeVisible();
+
+    const privateApi = collectPrivateApiRequests(page);
+    const releaseFailure = await keepSessionChecksFailing(page, { status: 503 });
+    try {
+      await page.getByRole('link', { name: 'Tasks', exact: true }).first().click();
+      const retry = page.getByRole('button', {
+        name: 'Retry session verification',
+        exact: true,
+      });
+      const tasksHeading = page
+        .locator('main')
+        .getByRole('heading', { name: 'All Tasks', exact: true });
+      await expect(page).toHaveURL(/\/tasks\/?$/);
+      await expect(retry).toBeFocused();
+      expect(privateApi.requests).toEqual([]);
+
+      await releaseFailure();
+      await pressAndExpectFocus(page, 'Enter', tasksHeading, {
+        target: retry,
+        step: 'Retry after Today to Tasks session failure',
+      });
+      await expect(
+        page.getByRole('button', { name: 'Open Account A private task TASK-41', exact: true })
+      ).toBeVisible();
+      expect(privateApi.requests).toContain('GET /api/v1/tasks');
+    } finally {
+      privateApi.stop();
+      await releaseFailure();
+    }
+  }
+);
+
 test('the private exposure observer ignores the header and detects main heading and Note text', async ({
   page,
 }) => {
@@ -263,14 +306,18 @@ test('Retry waits for the delayed Notes route module and then focuses its headin
     await finishHeadingTrace();
     await releaseFailure();
 
-    const notesHeading = page.getByRole('heading', { name: 'Notes', level: 1, exact: true });
-    const retryArrival = pressAndExpectFocus(page, 'Enter', notesHeading, {
+    const notesHeading = page
+      .locator('main')
+      .getByRole('heading', { name: 'Notes', level: 1, exact: true });
+    await pressAndExpectFocus(page, 'Enter', page.locator('body'), {
       target: retry,
       step: 'Retry while the Notes route module response is held',
     });
+    await expect(page.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'false');
+    await expect(notesHeading).toHaveCount(0);
     await moduleStarted;
     releaseModule();
-    await retryArrival;
+    await expect(notesHeading).toBeFocused();
     await expectUiInvariants(page, { step: 'after delayed Notes module Retry' });
   } finally {
     releaseModule();

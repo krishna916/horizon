@@ -42,6 +42,11 @@ type SessionFocusState = Pick<
   'phase' | 'verifiedUserId' | 'ownerRevision'
 >;
 
+interface SessionFocusRestoreRefs {
+  readonly pendingReturnFocusRef: { current: SessionFocusSnapshot | null };
+  readonly returnFocusCheckRef: { current: boolean };
+}
+
 function belongsToCurrentOwner(
   snapshot: SessionFocusSnapshot,
   verifiedUserId: number | null,
@@ -145,6 +150,77 @@ function restoreFocusAfterRemovedPrivateElement(
   if (!remainsOnCurrentPage(snapshot, pageFocus)) return;
   const target = resolveReturnFocusTarget(snapshot, pageFocus);
   if (target) applyReturnFocus(snapshot, target);
+}
+
+function clearSessionFocusRestore(refs: SessionFocusRestoreRefs): void {
+  refs.pendingReturnFocusRef.current = null;
+  refs.returnFocusCheckRef.current = false;
+}
+
+function shouldRestoreAfterSessionPhase(
+  phase: SessionFocusState['phase'],
+  refs: SessionFocusRestoreRefs,
+  retryButton: HTMLButtonElement | null
+): boolean {
+  if (phase === 'unauthenticated') {
+    clearSessionFocusRestore(refs);
+    return false;
+  }
+  if (phase === 'retryable-error') {
+    refs.returnFocusCheckRef.current = true;
+    focusTargetSafely(retryButton);
+    return false;
+  }
+  return phase === 'verified' && refs.returnFocusCheckRef.current;
+}
+
+function isFocusOwnedByAnotherControl(
+  activeElement: Element | null,
+  snapshot: SessionFocusSnapshot | null
+): boolean {
+  return (
+    activeElement !== document.body &&
+    activeElement?.isConnected === true &&
+    !isSavedOpenDialog(activeElement, snapshot)
+  );
+}
+
+function restoreVerifiedSessionFocus(
+  snapshot: SessionFocusSnapshot | null,
+  session: SessionFocusState,
+  pageFocus: PageFocusContextValue | null,
+  privateContent: HTMLDivElement | null,
+  refs: SessionFocusRestoreRefs
+): void {
+  if (isFocusOwnedByAnotherControl(document.activeElement, snapshot)) {
+    clearSessionFocusRestore(refs);
+    return;
+  }
+  if (!snapshot) {
+    if (focusCurrentPageTarget(pageFocus, privateContent)) {
+      refs.returnFocusCheckRef.current = false;
+    }
+    return;
+  }
+  if (
+    !belongsToCurrentOwner(snapshot, session.verifiedUserId, session.ownerRevision) ||
+    !remainsOnCurrentPage(snapshot, pageFocus)
+  ) {
+    clearSessionFocusRestore(refs);
+    return;
+  }
+
+  privateContent?.setAttribute('data-session-focus-settling', '');
+  // Apply transition suppression before checking whether the focus target is visible.
+  privateContent?.getBoundingClientRect();
+  try {
+    const target = resolveReturnFocusTarget(snapshot, pageFocus);
+    if (!target || !applyReturnFocus(snapshot, target)) return;
+
+    clearSessionFocusRestore(refs);
+  } finally {
+    privateContent?.removeAttribute('data-session-focus-settling');
+  }
 }
 
 function isTextControl(element: HTMLElement): element is HTMLInputElement | HTMLTextAreaElement {
@@ -339,59 +415,20 @@ export function useSessionReturnFocus(): {
   }, [registerBeforeAndAfterRefresh, registerBeforeVerification]);
 
   useLayoutEffect(() => {
+    const refs = { pendingReturnFocusRef, returnFocusCheckRef };
     const snapshot = pendingReturnFocusRef.current;
-    if (session.phase === 'unauthenticated') {
-      pendingReturnFocusRef.current = null;
-      returnFocusCheckRef.current = false;
-      return;
-    }
-
-    if (session.phase === 'retryable-error') {
-      returnFocusCheckRef.current = true;
-      focusTargetSafely(retryButtonRef.current);
-      return;
-    }
-
-    if (session.phase !== 'verified' || !returnFocusCheckRef.current) return;
-    const activeElement = document.activeElement;
-    if (activeElement !== document.body && activeElement?.isConnected) {
-      if (!isSavedOpenDialog(activeElement, snapshot)) {
-        pendingReturnFocusRef.current = null;
-        returnFocusCheckRef.current = false;
-        return;
-      }
-    }
-    if (!snapshot) {
-      if (focusCurrentPageTarget(pageFocusRef.current, privateContentRef.current)) {
-        returnFocusCheckRef.current = false;
-      }
-      return;
-    }
-    if (!belongsToCurrentOwner(snapshot, session.verifiedUserId, session.ownerRevision)) {
-      pendingReturnFocusRef.current = null;
-      returnFocusCheckRef.current = false;
-      return;
-    }
-    const currentPageFocus = pageFocusRef.current;
-    if (!remainsOnCurrentPage(snapshot, currentPageFocus)) {
-      pendingReturnFocusRef.current = null;
-      returnFocusCheckRef.current = false;
-      return;
-    }
-
-    const privateContent = privateContentRef.current;
-    privateContent?.setAttribute('data-session-focus-settling', '');
-    // Force the transition suppression to apply before checking focus target visibility.
-    privateContent?.getBoundingClientRect();
-    try {
-      const target = resolveReturnFocusTarget(snapshot, currentPageFocus);
-      if (!target || !applyReturnFocus(snapshot, target)) return;
-
-      pendingReturnFocusRef.current = null;
-      returnFocusCheckRef.current = false;
-    } finally {
-      privateContent?.removeAttribute('data-session-focus-settling');
-    }
+    if (!shouldRestoreAfterSessionPhase(session.phase, refs, retryButtonRef.current)) return;
+    restoreVerifiedSessionFocus(
+      snapshot,
+      {
+        phase: session.phase,
+        verifiedUserId: session.verifiedUserId,
+        ownerRevision: session.ownerRevision,
+      },
+      pageFocusRef.current,
+      privateContentRef.current,
+      refs
+    );
   }, [
     pageFocus?.pathname,
     pageFocus?.targetRevision,

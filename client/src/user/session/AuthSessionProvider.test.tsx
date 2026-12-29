@@ -530,12 +530,12 @@ describe('AuthSessionProvider', () => {
       .mockResolvedValueOnce(user(1))
       .mockReturnValueOnce(pendingCheck.promise);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const pendingKey = ['tasks', 1, 'detail', 22] as const;
+    const pendingKey = ['notes', 1, 'detail', 22] as const;
     const loadedKey = ['notes', 1, 'list'] as const;
     const pendingQuery = vi
       .fn<() => Promise<string>>()
       .mockReturnValueOnce(cancelledRequest.promise)
-      .mockResolvedValueOnce('Task detail after verification');
+      .mockResolvedValueOnce('Note detail after verification');
     const loadedQuery = vi.fn(async () => 'unneeded replacement');
     queryClient.setQueryData(loadedKey, 'already loaded note data');
 
@@ -570,12 +570,12 @@ describe('AuthSessionProvider', () => {
     await act(async () => pendingCheck.resolve(user(1)));
 
     await waitFor(() =>
-      expect(queryClient.getQueryData(pendingKey)).toBe('Task detail after verification')
+      expect(queryClient.getQueryData(pendingKey)).toBe('Note detail after verification')
     );
     expect(pendingQuery).toHaveBeenCalledTimes(2);
     expect(loadedQuery).not.toHaveBeenCalled();
     await act(async () => cancelledRequest.resolve('late cancelled response'));
-    expect(queryClient.getQueryData(pendingKey)).toBe('Task detail after verification');
+    expect(queryClient.getQueryData(pendingKey)).toBe('Note detail after verification');
   });
 
   it('does not restart an old owner private query after verification changes owners', async () => {

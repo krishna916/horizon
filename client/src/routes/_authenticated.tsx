@@ -19,24 +19,29 @@ function isAuthorizationFailure(error: unknown): boolean {
   return isAxiosError(error) && (error.response?.status === 401 || error.response?.status === 403);
 }
 
-function fetchNavigationUser(queryClient: QueryClient): Promise<NavigationUser> {
+function fetchNavigationUser(
+  queryClient: QueryClient,
+  decisionSequence: number
+): Promise<NavigationUser> {
   return queryClient.fetchQuery({
-    queryKey: ['session-navigation-check'],
+    queryKey: ['session-navigation-check', decisionSequence],
     queryFn: async () => {
       const response = await userApi.getCurrentUser();
       return response.data;
     },
     retry: (failureCount, error) => failureCount < 1 && !isAuthorizationFailure(error),
     staleTime: 0,
+    gcTime: 1_000,
   });
 }
 
 async function runNavigationCheck(
   queryClient: QueryClient,
-  signal: AbortSignal
+  signal: AbortSignal,
+  requestSequence: number
 ): Promise<NavigationCheckResult> {
   try {
-    const user = await fetchNavigationUser(queryClient);
+    const user = await fetchNavigationUser(queryClient, requestSequence);
     if (signal.aborted) return { type: 'aborted' };
     return {
       type: 'success',
@@ -97,7 +102,7 @@ async function verifyNavigationSession(
   let requestSequence = getCurrentSessionDecisionSequence();
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (signal.aborted) return;
-    const result = await runNavigationCheck(queryClient, signal);
+    const result = await runNavigationCheck(queryClient, signal, requestSequence);
     if (result.type === 'aborted') return;
 
     const nextSequence =

@@ -1584,7 +1584,6 @@ describe('TaskWorkspace', () => {
     });
   });
 
-  // @covers BUG-163.4
   it('waits for the selected row instead of resolving the All Tasks heading while the list loads', async () => {
     const listResponse = deferred<AxiosResponse<TaskListResponse>>();
     const detailResponse = deferred<AxiosResponse<TaskDetail>>();

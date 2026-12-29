@@ -132,6 +132,84 @@ async function keepSessionChecksFailing(page: Page): Promise<() => Promise<void>
   };
 }
 
+async function holdFirstSessionFailure(page: Page): Promise<{
+  readonly firstCheckStarted: Promise<void>;
+  readonly failFirstCheck: () => void;
+  readonly release: () => Promise<void>;
+}> {
+  let markFirstCheckStarted!: () => void;
+  let releaseFirstCheck!: () => void;
+  let isFirstCheck = true;
+  const firstCheckStarted = new Promise<void>((resolve) => {
+    markFirstCheckStarted = resolve;
+  });
+  const firstCheckGate = new Promise<void>((resolve) => {
+    releaseFirstCheck = resolve;
+  });
+  const handler = async (route: Route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    if (isFirstCheck) {
+      isFirstCheck = false;
+      markFirstCheckStarted();
+      await firstCheckGate;
+    }
+    await route.fulfill({
+      status: 503,
+      contentType: 'application/problem+json',
+      body: '{}',
+    });
+  };
+  await page.route('**/api/v1/users/me', handler);
+
+  return {
+    firstCheckStarted,
+    failFirstCheck: releaseFirstCheck,
+    release: async () => {
+      releaseFirstCheck();
+      await page.unroute('**/api/v1/users/me', handler).catch(() => undefined);
+    },
+  };
+}
+
+async function holdNoteUpdate(
+  page: Page,
+  noteId?: number
+): Promise<{
+  readonly updateStarted: Promise<void>;
+  readonly release: () => Promise<void>;
+}> {
+  let markUpdateStarted!: () => void;
+  let releaseUpdate!: () => void;
+  const updateStarted = new Promise<void>((resolve) => {
+    markUpdateStarted = resolve;
+  });
+  const updateGate = new Promise<void>((resolve) => {
+    releaseUpdate = resolve;
+  });
+  const pattern = noteId === undefined ? '**/api/v1/notes/*' : `**/api/v1/notes/${noteId}`;
+  const handler = async (route: Route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.fallback();
+      return;
+    }
+    markUpdateStarted();
+    await updateGate;
+    await route.continue().catch(() => undefined);
+  };
+  await page.route(pattern, handler);
+
+  return {
+    updateStarted,
+    release: async () => {
+      releaseUpdate();
+      await page.unroute(pattern, handler).catch(() => undefined);
+    },
+  };
+}
+
 async function waitForFailedScreen(
   page: Page,
   step: string,
@@ -336,6 +414,44 @@ for (const viewport of VIEWPORTS) {
 }
 
 test(
+  'BUG-163.1 Today to Tasks keeps private queries paused until Retry',
+  { tag: ['@BUG-163.1'] },
+  async ({ owner, api, page }) => {
+    void owner;
+    const task = await api.createTask({ title: uniqueTitle('Task loaded after Retry') });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/today');
+    await expect(
+      page.locator('main').getByRole('heading', { name: 'Today', exact: true })
+    ).toBeVisible();
+
+    const privateRequests = collectPrivateApiRequests(page);
+    try {
+      await failActWaitReleaseAndRetry(
+        page,
+        () => navigateFromShell(page, 'Tasks'),
+        tasksHeading(page),
+        {
+          step: 'Today to Tasks pauses private requests during session failure',
+          beforeAction: async () => {
+            privateRequests.requests.length = 0;
+          },
+          onScreen: async () => {
+            expect(privateRequests.requests).toEqual([]);
+          },
+        }
+      );
+
+      await expect(taskOpener(page, task.id)).toBeVisible();
+      expect(privateRequests.requests).toContain('GET /api/v1/tasks');
+      await expectUiInvariants(page, { step: 'Tasks list loads after session Retry from Today' });
+    } finally {
+      privateRequests.stop();
+    }
+  }
+);
+
+test(
   'BUG-163.2 Retry opens Notes with many Tasks seeded and restores Back and Forward destinations',
   { tag: ['@BUG-163.2'] },
   async ({ api, page }) => {
@@ -423,14 +539,16 @@ test(
         'failed Notes navigation with delayed route code'
       );
       await releaseFailure();
-      const arrival = pressAndExpectFocus(page, 'Enter', notesHeading(page), {
+      const destinationHeading = notesHeading(page);
+      await pressAndExpectFocus(page, 'Enter', page.locator('body'), {
         target: retry,
         step: 'Retry while Notes route code is delayed',
       });
+      await expect(page.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'false');
+      await expect(destinationHeading).toHaveCount(0);
       await moduleStarted;
       releaseModule();
-      await arrival;
-      await expect(notesHeading(page)).toBeFocused();
+      await expect(destinationHeading).toBeFocused();
       await expectUiInvariants(page, { step: 'after delayed Notes route code loaded' });
     } finally {
       releaseModule();
@@ -516,7 +634,124 @@ test(
 );
 
 test(
-  'BUG-163.3 Back from the failed screen returns to the saved Note without losing typed text',
+  'BUG-163.3 first-save promotion keeps typing entered while the page-change check is pending',
+  { tag: ['@BUG-163.3'] },
+  async ({ owner, api, page }) => {
+    void owner;
+    await page.goto('/notes/new');
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await expect(title).toBeVisible();
+    const titleElement = await title.elementHandle();
+    if (!titleElement) throw new Error('The New Note title field did not mount.');
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+
+    const firstPart = uniqueTitle('Held promotion title');
+    await title.fill(firstPart);
+    await title.evaluate((input: HTMLInputElement) => {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
+
+    let releaseCreate!: () => void;
+    let markCreateStarted!: () => void;
+    let createRequestTitle: string | undefined;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    const createStarted = new Promise<void>((resolve) => {
+      markCreateStarted = resolve;
+    });
+    await page.route('**/api/v1/notes', async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback();
+        return;
+      }
+      createRequestTitle = (route.request().postDataJSON() as { title?: string }).title;
+      markCreateStarted();
+      await createGate;
+      await route.continue();
+    });
+
+    const noteUpdate = await holdNoteUpdate(page);
+    const sessionFailure = await holdFirstSessionFailure(page);
+    try {
+      const createResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === '/api/v1/notes' &&
+          response.request().method() === 'POST'
+      );
+      await page.clock.fastForward(1_000);
+      await createStarted;
+      expect(createRequestTitle).toBe(firstPart);
+
+      releaseCreate();
+      const response = await createResponse;
+      expect(response.status()).toBe(201);
+      const createdNote = (await response.json()) as CreatedNote;
+      await sessionFailure.firstCheckStarted;
+
+      await title.focus();
+      const fullTitle = `${firstPart} continued`;
+      await title.fill(fullTitle);
+      await expect(title).toHaveValue(fullTitle);
+      expect(await title.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(
+        fullTitle.length
+      );
+
+      await page.clock.fastForward(900);
+      await noteUpdate.updateStarted;
+      sessionFailure.failFirstCheck();
+      await page.clock.fastForward(1_000);
+
+      const retry = await waitForFailedScreen(
+        page,
+        'failed check during first-save Note promotion',
+        true
+      );
+      const noteBeforeRetry = await api.getNote(createdNote.id);
+      expect(noteBeforeRetry.note?.title).toBe(firstPart);
+
+      await sessionFailure.release();
+      const checkResponse = page.waitForResponse((candidate) =>
+        isCurrentUserCheck(candidate.request())
+      );
+      await pressAndExpectFocus(page, 'Enter', title, {
+        target: retry,
+        step: 'Retry after first-save promotion failure',
+      });
+      expect((await checkResponse).status()).toBe(200);
+      await expect(page).toHaveURL(new RegExp(`/notes/${createdNote.id}$`));
+      await expect(title).toHaveValue(fullTitle);
+      await expect(title).toBeFocused();
+      expect(
+        await titleElement.evaluate(
+          (element) => element.isConnected && element === document.activeElement
+        )
+      ).toBe(true);
+      expect(await title.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(
+        fullTitle.length
+      );
+
+      await noteUpdate.release();
+      await expect
+        .poll(async () => (await api.getNote(createdNote.id)).note?.title)
+        .toBe(fullTitle);
+      await expectUiInvariants(page, {
+        step: 'after first-save promotion Retry keeps the complete title',
+        clockControlled: true,
+      });
+    } finally {
+      releaseCreate();
+      await noteUpdate.release();
+      await sessionFailure.release();
+      await page.unroute('**/api/v1/notes').catch(() => undefined);
+    }
+  }
+);
+
+test(
+  'BUG-163.3 Back from the failed screen returns to the saved Note with its latest text',
   { tag: ['@BUG-163.3'] },
   async ({ api, page }) => {
     const note = await api.createNote({

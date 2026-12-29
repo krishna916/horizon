@@ -9,6 +9,15 @@ import { taskApi } from './api';
 import type { TaskDetail } from './types';
 import { useTaskDetail } from './useTaskDetail';
 
+const authSessionState = vi.hoisted(() => ({
+  phase: null as 'verified' | 'verifying' | 'retryable-error' | null,
+}));
+
+vi.mock('@/user/session/AuthSessionProvider', () => ({
+  useOptionalAuthSession: () =>
+    authSessionState.phase === null ? null : { phase: authSessionState.phase },
+}));
+
 const task = (id: number, title: string): TaskDetail => ({
   id,
   key: `TASK-${id}`,
@@ -42,6 +51,7 @@ describe('task detail query', () => {
   let getSpy: MockInstance<typeof apiClient.get>;
 
   beforeEach(() => {
+    authSessionState.phase = null;
     getSpy = vi.spyOn(apiClient, 'get');
   });
 
@@ -88,6 +98,29 @@ describe('task detail query', () => {
 
     expect(result.current.fetchStatus).toBe('idle');
     expect(getSpy).not.toHaveBeenCalled();
+  });
+
+  it('pauses detail requests outside a verified session without dropping cached data', async () => {
+    authSessionState.phase = 'retryable-error';
+    getSpy.mockResolvedValue(response(task(7, 'Refetched task detail')) as never);
+    const { Wrapper, queryClient } = createWrapper();
+    queryClient.setQueryData(['tasks', 1, 'detail', 7], task(7, 'Existing task detail'));
+    const { result, rerender } = renderHook(() => useTaskDetail(1, 7), { wrapper: Wrapper });
+
+    expect(result.current.data?.title).toBe('Existing task detail');
+    expect(result.current.fetchStatus).toBe('idle');
+    expect(getSpy).not.toHaveBeenCalled();
+
+    authSessionState.phase = 'verifying';
+    rerender();
+    expect(result.current.fetchStatus).toBe('idle');
+    expect(result.current.data?.title).toBe('Existing task detail');
+    expect(getSpy).not.toHaveBeenCalled();
+
+    authSessionState.phase = 'verified';
+    rerender();
+    await waitFor(() => expect(result.current.data?.title).toBe('Refetched task detail'));
+    expect(getSpy).toHaveBeenCalledTimes(1);
   });
 
   it('keeps account and task detail caches isolated when selection changes', async () => {
