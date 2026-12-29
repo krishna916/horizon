@@ -37,6 +37,15 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+let sessionVerificationMarker = 0;
+
+function startSessionVerification() {
+  sessionVerificationMarker += 1;
+  const marker = `focus-check-${sessionVerificationMarker}`;
+  localStorage.setItem(SESSION_MARKER_KEY, marker);
+  window.dispatchEvent(new StorageEvent('storage', { key: SESSION_MARKER_KEY, newValue: marker }));
+}
+
 function DirtyDraft() {
   const guard = useTaskDraftGuard();
   useEffect(() => {
@@ -160,6 +169,34 @@ function DelayedRouteFocusPage() {
     </h1>
   ) : (
     <p>Loading Notes</p>
+  );
+}
+
+function DelayedTaskOverlayFocusPage() {
+  const [titleReady, setTitleReady] = useState(false);
+  const titleRef = useRef<HTMLButtonElement>(null);
+  usePageFocusTarget('/tasks', () => titleRef.current, titleReady);
+
+  useEffect(() => {
+    const registerTitle = () => setTitleReady(true);
+    window.addEventListener('task-overlay-title-ready', registerTitle);
+    return () => window.removeEventListener('task-overlay-title-ready', registerTitle);
+  }, []);
+
+  return (
+    <AuthenticatedSessionBoundary>
+      <button type="button">Open Task row</button>
+      <div role="dialog" aria-modal="true" aria-label="Task details">
+        <button type="button">Close task details</button>
+        {titleReady ? (
+          <button ref={titleRef} type="button" data-task-field-read="title">
+            Task title
+          </button>
+        ) : (
+          <p>Loading Task details</p>
+        )}
+      </div>
+    </AuthenticatedSessionBoundary>
   );
 }
 
@@ -472,6 +509,48 @@ describe('session return focus with the real page focus provider', () => {
     const heading = await screen.findByRole('heading', { name: 'Notes heading' });
     expect(heading).not.toHaveFocus();
     expect(document.body).toHaveFocus();
+  });
+
+  // @covers BUG-163.4
+  it('waits for a late Task title after Retry instead of focusing the first overlay control', async () => {
+    const retry = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const unavailable = Object.assign(new Error('Unavailable'), {
+      isAxiosError: true,
+      response: { status: 503 },
+    });
+    vi.mocked(userApi.getCurrentUser)
+      .mockReset()
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockRejectedValueOnce(unavailable)
+      .mockReturnValueOnce(retry.promise);
+    createFocusTestRouter('/tasks', DelayedTaskOverlayFocusPage);
+
+    await screen.findByRole('button', { name: 'Open Task row' });
+    await waitFor(() => expect(screen.getByTestId('private-content')).not.toHaveAttribute('inert'));
+    document.body.focus();
+    expect(document.body).toHaveFocus();
+    act(() => startSessionVerification());
+    const retryButton = await screen.findByRole('button', {
+      name: 'Retry session verification',
+    });
+    await waitFor(() => expect(retryButton).toHaveFocus());
+
+    act(() => retryButton.click());
+    await waitFor(() => expect(screen.getByText(/verifying session/i)).toBeInTheDocument());
+    await act(async () =>
+      retry.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+    await waitFor(() => expect(screen.getByTestId('private-content')).not.toHaveAttribute('inert'));
+
+    const close = screen.getByRole('button', { name: 'Close task details' });
+    expect(close).not.toHaveFocus();
+    act(() => window.dispatchEvent(new Event('task-overlay-title-ready')));
+    const title = await screen.findByRole('button', { name: 'Task title' });
+    await waitFor(() => expect(title).toHaveFocus());
   });
 
   it('focuses the destination heading instead of the navigation trigger after a drawer failure', async () => {

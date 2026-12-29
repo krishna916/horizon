@@ -506,6 +506,7 @@ export function TaskWorkspace({
   );
   const resolvePageFocusTarget = useCallback(
     (arrival: PageArrival) => {
+      if (!pageFocusReady) return null;
       const listHeading = document.querySelector<HTMLElement>('[data-task-list-heading]');
       if (selection.kind === 'valid') {
         return resolveSelectedTaskPageFocusTarget(
@@ -518,7 +519,14 @@ export function TaskWorkspace({
       }
       return resolveTaskArrivalFocusTarget(arrival.from, listHeading);
     },
-    [currentUser.isError, panelLayoutIsOverlay, panelTitleReady, selection, unavailablePanelTaskId]
+    [
+      currentUser.isError,
+      pageFocusReady,
+      panelLayoutIsOverlay,
+      panelTitleReady,
+      selection,
+      unavailablePanelTaskId,
+    ]
   );
   usePageFocusTarget('/tasks', resolvePageFocusTarget, pageFocusReady);
 

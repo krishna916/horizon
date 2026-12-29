@@ -51,7 +51,7 @@ export function AuthenticatedSessionBoundary({ children }: { readonly children: 
         </output>
       )}
       {phase === 'retryable-error' && (
-        <div className="pointer-events-auto fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-background">
+        <div className="pointer-events-auto fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-background px-6 text-center">
           <p role="alert">We couldn't verify your session. Your private content is hidden.</p>
           <Button
             ref={retryButtonRef}
