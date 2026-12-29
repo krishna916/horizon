@@ -230,6 +230,19 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     [queryClient, updateState]
   );
 
+  const finishSilentCheck = useCallback(
+    (generation: number) => {
+      if (silentCheckRef.current === generation) {
+        silentCheckRef.current = null;
+        leftDuringSilentCheckRef.current = false;
+        if (generationRef.current === generation && stateRef.current.sessionCheckPending) {
+          updateState({ ...stateRef.current, sessionCheckPending: false });
+        }
+      }
+    },
+    [updateState]
+  );
+
   const verifySession = useCallback(
     async (cancelCurrentUserQuery = true): Promise<void> => {
       const generation = ++generationRef.current;
@@ -306,13 +319,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
         if (!isUnauthorized(error)) beforeVerificationCaptureRef.current?.capture();
         handleVerificationFailure(error, stateRef.current.epoch + 1);
       } finally {
-        if (silentCheckRef.current === generation) {
-          silentCheckRef.current = null;
-          leftDuringSilentCheckRef.current = false;
-          if (generationRef.current === generation && stateRef.current.sessionCheckPending) {
-            updateState({ ...stateRef.current, sessionCheckPending: false });
-          }
-        }
+        finishSilentCheck(generation);
       }
     },
     [
@@ -320,6 +327,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       handleVerificationFailure,
       queryClient,
       startStalePrivateRefresh,
+      finishSilentCheck,
       updateState,
     ]
   );
