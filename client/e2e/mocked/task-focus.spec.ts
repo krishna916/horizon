@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
 import { MockSession, createMockTask } from '../support/mock-session';
 import { pressAndExpectFocus } from '../support/keyboard';
 import { expectUiInvariants } from '../support/ui-invariants';
+import { observePrivateContentVisibility } from '../support/session';
 
 type ChecklistItem = {
   id: number;
@@ -1012,31 +1013,69 @@ for (const viewport of [
   });
 }
 
-test('keeps private content hidden during a held window-focus session check', async ({ page }) => {
-  const session = new MockSession();
-  await session.install(page);
-  await page.goto('/tasks?task=41');
-  await page.waitForLoadState('networkidle');
-  await expect(page.getByText('Account A private task').first()).toBeVisible();
-  await expect(page.getByText('account-a@example.com')).toBeVisible();
+test(
+  'BUG-144.65 keeps private content exposed and Task typing usable during a held return check',
+  { tag: ['@BUG-144.65'] },
+  async ({ page }) => {
+    const session = new MockSession();
+    await session.install(page);
+    await page.goto('/tasks?task=41');
+    await page.waitForLoadState('networkidle');
+    await expect(page.getByText('Account A private task').first()).toBeVisible();
+    await expect(page.getByText('account-a@example.com')).toBeVisible();
+    const titleRead = page.getByRole('button', {
+      name: 'Task title: Account A private task',
+      exact: true,
+    });
+    const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+    await titleRead.focus();
+    await pressAndExpectFocus(page, 'Enter', titleInput, {
+      target: titleRead,
+      step: 'opening the Task title editor before the held return check',
+    });
+    await titleInput.fill('Before ');
+    await titleInput.evaluate((element: HTMLInputElement) =>
+      element.setSelectionRange(element.value.length, element.value.length)
+    );
 
-  const paused = session.pauseNextMe();
-  session.queueMeResponse(page, 'deferred');
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await paused.started;
+    const paused = session.pauseNextMe();
+    session.queueMeResponse(page, 'deferred');
+    const finishVisibilityTrace = await observePrivateContentVisibility(page);
+    const responseSeen = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+    );
+    let canReleaseSessionCheck = false;
+    let sessionCheckReleased = false;
+    const releaseSessionCheck = () => {
+      if (canReleaseSessionCheck && !sessionCheckReleased) {
+        sessionCheckReleased = true;
+        session.releaseDeferredMe();
+      }
+    };
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await paused.started;
+      canReleaseSessionCheck = true;
 
-  const privateContent = page.getByTestId('private-content');
-  await expect(privateContent).toHaveAttribute('aria-hidden', 'true');
-  await expect(privateContent).toBeHidden();
-  await expect(page.getByRole('status').filter({ visible: true }).last()).toContainText(
-    'Verifying session'
-  );
+      const privateContent = page.getByTestId('private-content');
+      await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
+      await expect(privateContent).not.toHaveAttribute('inert');
+      await expect(titleInput).toBeFocused();
+      await page.keyboard.type('during return');
+      await expect(titleInput).toHaveValue('Before during return');
+      await expectUiInvariants(page, { step: 'while the quiet Task return check is held' });
 
-  session.releaseDeferredMe();
-  await paused.releasePromise;
-  await expect(privateContent).toHaveAttribute('aria-hidden', 'false');
-  await expect(page.getByText('Account A private task').first()).toBeVisible();
-});
+      releaseSessionCheck();
+      await paused.releasePromise;
+      expect((await responseSeen).status()).toBe(200);
+      expect(await finishVisibilityTrace()).toBe(false);
+      await expect(titleInput).toHaveValue('Before during return');
+      await expect(page.getByText('Account A private task').first()).toBeVisible();
+    } finally {
+      releaseSessionCheck();
+    }
+  }
+);
 
 test(
   'keeps row Archive focused while pending and does not steal focus after the user moves on',

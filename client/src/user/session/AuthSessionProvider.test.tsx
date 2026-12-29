@@ -1,5 +1,6 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userApi } from '../api';
 import { SESSION_MARKER_KEY } from './sessionMarker';
@@ -29,6 +30,7 @@ function SessionState() {
       <span data-testid="revision">{session.ownerRevision}</span>
       <span data-testid="epoch">{session.epoch}</span>
       <span data-testid="check-pending">{String(session.sessionCheckPending)}</span>
+      <span data-testid="confirmed">{String(session.isCurrentSessionConfirmed())}</span>
       <button onClick={() => void session.verifySession()}>retry</button>
       <button
         onClick={() => session.acceptLocalAuthentication({ id: 8, email: 'eight@example.com' })}
@@ -61,6 +63,50 @@ function user(id: number): Awaited<ReturnType<typeof userApi.getCurrentUser>> {
 function changeMarker(marker: string) {
   localStorage.setItem(SESSION_MARKER_KEY, marker);
   window.dispatchEvent(new StorageEvent('storage', { key: SESSION_MARKER_KEY, newValue: marker }));
+}
+
+function setDocumentVisibility(visibilityState: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: visibilityState,
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+function loseAndReturn() {
+  window.dispatchEvent(new Event('blur'));
+  window.dispatchEvent(new Event('focus'));
+}
+
+function PrivateQueryProbe({
+  queryKey,
+  queryFn,
+}: {
+  readonly queryKey: readonly unknown[];
+  readonly queryFn: () => Promise<string>;
+}) {
+  useQuery({ queryKey, queryFn, staleTime: 5 * 60 * 1000, refetchOnMount: false });
+  return null;
+}
+
+function SessionRefreshProbe({
+  beforeRefresh,
+  afterRefresh,
+}: {
+  beforeRefresh: () => void;
+  afterRefresh: () => void;
+}) {
+  const session = useAuthSession();
+  const registerBeforeAndAfterRefresh = session.registerBeforeAndAfterRefresh;
+  useEffect(
+    () =>
+      registerBeforeAndAfterRefresh?.({
+        beforeRefresh,
+        afterRefresh: () => afterRefresh(),
+      }),
+    [afterRefresh, beforeRefresh, registerBeforeAndAfterRefresh]
+  );
+  return null;
 }
 
 async function settleInitialVerification() {
@@ -156,29 +202,6 @@ function queueAuthVerificationResult(result: AuthVerificationResult) {
   }
 }
 
-function focusIntoFrame(tagName: 'iframe' | 'embed' | 'object') {
-  const frame = document.createElement(tagName);
-  document.body.append(frame);
-  // jsdom does not focus embed/object elements; expose the browser active-element state directly.
-  const originalActiveElement = Object.getOwnPropertyDescriptor(document, 'activeElement');
-  Object.defineProperty(document, 'activeElement', {
-    configurable: true,
-    get: () => frame,
-  });
-  expect(document.activeElement).toBe(frame);
-  return {
-    frame,
-    restore: () => {
-      frame.remove();
-      if (originalActiveElement) {
-        Object.defineProperty(document, 'activeElement', originalActiveElement);
-      } else {
-        Reflect.deleteProperty(document, 'activeElement');
-      }
-    },
-  };
-}
-
 describe('AuthSessionProvider', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -204,26 +227,27 @@ describe('AuthSessionProvider', () => {
     await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('2'));
   });
 
-  it('keeps a silent frame-return check pending until its request settles', async () => {
+  it('keeps a quiet return check pending until its request settles', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
       .mockResolvedValueOnce(user(1))
       .mockReturnValueOnce(pending.promise);
     renderSession();
     await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+    const epoch = screen.getByTestId('epoch').textContent;
 
-    const focused = focusIntoFrame('iframe');
     await act(async () => {
       window.dispatchEvent(new Event('blur'));
       window.dispatchEvent(new Event('focus'));
       await Promise.resolve();
     });
-    focused.restore();
 
     expect(screen.getByTestId('phase')).toHaveTextContent('verified');
+    expect(screen.getByTestId('epoch').textContent).toBe(epoch);
     expect(screen.getByTestId('check-pending')).toHaveTextContent('true');
     await act(async () => pending.resolve(user(1)));
     expect(screen.getByTestId('check-pending')).toHaveTextContent('false');
+    expect(screen.getByTestId('epoch').textContent).toBe(epoch);
   });
 
   it('keeps the pending state when a full verification replaces a silent check', async () => {
@@ -236,13 +260,11 @@ describe('AuthSessionProvider', () => {
     renderSession();
     await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
 
-    const focused = focusIntoFrame('iframe');
     await act(async () => {
       window.dispatchEvent(new Event('blur'));
       window.dispatchEvent(new Event('focus'));
       await Promise.resolve();
     });
-    focused.restore();
     expect(screen.getByTestId('check-pending')).toHaveTextContent('true');
 
     act(() => changeMarker('replace-silent-check'));
@@ -254,17 +276,219 @@ describe('AuthSessionProvider', () => {
     expect(screen.getByTestId('user')).toHaveTextContent('1');
   });
 
+  it('shares one quiet check between focus and visibility events from the same return', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pending.promise);
+    renderSession();
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await act(async () => {
+      setDocumentVisibility('hidden');
+      window.dispatchEvent(new Event('focus'));
+      setDocumentVisibility('visible');
+      await Promise.resolve();
+    });
+
+    expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('phase')).toHaveTextContent('verified');
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('true');
+    await act(async () => pending.resolve(user(1)));
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('false');
+  });
+
+  it('restarts a quiet check after the window leaves and returns again', async () => {
+    const first = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const second = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    renderSession();
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+
+    act(() => loseAndReturn());
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    act(() => loseAndReturn());
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+    expect(screen.getByTestId('phase')).toHaveTextContent('verified');
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('true');
+
+    await act(async () => first.resolve(user(2)));
+    expect(screen.getByTestId('user')).toHaveTextContent('1');
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('true');
+    await act(async () => second.resolve(user(1)));
+    expect(screen.getByTestId('user')).toHaveTextContent('1');
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('false');
+  });
+
+  it('refreshes only stale active private queries after the same user is confirmed', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pending.promise);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const staleActive = vi.fn(async () => 'refreshed');
+    const freshActive = vi.fn(async () => 'fresh');
+    const staleInactive = vi.fn(async () => 'inactive');
+    const old = Date.now() - 5 * 60 * 1000 - 1;
+    await queryClient.fetchQuery({
+      queryKey: ['notes', 1, 'list'],
+      queryFn: staleInactive,
+      staleTime: 5 * 60 * 1000,
+    });
+    queryClient.setQueryData(['tasks', 1, 'list'], 'old-task', { updatedAt: old });
+    queryClient.setQueryData(['tags', 1], 'fresh-tag');
+    queryClient.setQueryData(['notes', 1, 'list'], 'old-note', { updatedAt: old });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <SessionState />
+          <PrivateQueryProbe queryKey={['tasks', 1, 'list']} queryFn={staleActive} />
+          <PrivateQueryProbe queryKey={['tags', 1]} queryFn={freshActive} />
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+    act(() => loseAndReturn());
+    await waitFor(() => expect(screen.getByTestId('check-pending')).toHaveTextContent('true'));
+    expect(staleActive).not.toHaveBeenCalled();
+    expect(freshActive).not.toHaveBeenCalled();
+
+    await act(async () => pending.resolve(user(1)));
+
+    await waitFor(() => expect(staleActive).toHaveBeenCalledTimes(1));
+    expect(freshActive).not.toHaveBeenCalled();
+    expect(staleInactive).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(['tasks', 1, 'list'])).toBe('refreshed');
+    expect(queryClient.getQueryData(['notes', 1, 'list'])).toBe('old-note');
+  });
+
+  it('runs all registered refresh callbacks for the same confirmed return', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const beforeFocusRestore = vi.fn();
+    const afterFocusRestore = vi.fn();
+    const beforeNoteVersionCheck = vi.fn();
+    const afterNoteVersionCheck = vi.fn();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pending.promise);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <SessionState />
+          <SessionRefreshProbe
+            beforeRefresh={beforeFocusRestore}
+            afterRefresh={afterFocusRestore}
+          />
+          <SessionRefreshProbe
+            beforeRefresh={beforeNoteVersionCheck}
+            afterRefresh={afterNoteVersionCheck}
+          />
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId('confirmed')).toHaveTextContent('true'));
+
+    act(() => loseAndReturn());
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    await act(async () => pending.resolve(user(1)));
+    await waitFor(() => {
+      expect(afterFocusRestore).toHaveBeenCalledOnce();
+      expect(afterNoteVersionCheck).toHaveBeenCalledOnce();
+    });
+    expect(beforeFocusRestore).toHaveBeenCalledOnce();
+    expect(beforeNoteVersionCheck).toHaveBeenCalledOnce();
+  });
+
+  it('confirms the session before an active private refetch settles', async () => {
+    const pendingCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const pendingRefetch = deferred<string>();
+    const refresh = vi.fn(() => pendingRefetch.promise);
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pendingCheck.promise);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(['tasks', 1, 'list'], 'stale-task', {
+      updatedAt: Date.now() - 5 * 60 * 1000 - 1,
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <SessionState />
+          <PrivateQueryProbe queryKey={['tasks', 1, 'list']} queryFn={refresh} />
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+
+    act(() => loseAndReturn());
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    await act(async () => pendingCheck.resolve(user(1)));
+
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('confirmed')).toHaveTextContent('true'));
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('false');
+  });
+
+  it('starts another return check while the prior stale refetch remains pending', async () => {
+    const firstCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const secondCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const pendingRefetch = deferred<string>();
+    const refresh = vi.fn(() => pendingRefetch.promise);
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(firstCheck.promise)
+      .mockReturnValueOnce(secondCheck.promise);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(['tasks', 1, 'list'], 'stale-task', {
+      updatedAt: Date.now() - 5 * 60 * 1000 - 1,
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <SessionState />
+          <PrivateQueryProbe queryKey={['tasks', 1, 'list']} queryFn={refresh} />
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+
+    act(() => loseAndReturn());
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    await act(async () => firstCheck.resolve(user(1)));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('confirmed')).toHaveTextContent('true'));
+
+    act(() => loseAndReturn());
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+    await act(async () => secondCheck.resolve(user(1)));
+
+    await waitFor(() => expect(screen.getByTestId('confirmed')).toHaveTextContent('true'));
+    expect(screen.getByTestId('check-pending')).toHaveTextContent('false');
+  });
+
   it('deduplicates the same marker and verifies again on resume', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
     renderSession();
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     act(() => changeMarker('opaque-next'));
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    const epoch = screen.getByTestId('epoch').textContent;
     act(() => changeMarker('opaque-next'));
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
     act(() => window.dispatchEvent(new Event('focus')));
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+    expect(screen.getByTestId('phase')).toHaveTextContent('verified');
+    expect(screen.getByTestId('epoch').textContent).toBe(epoch);
   });
 
   it('does not increment owner revision when the same owner is verified again', async () => {
@@ -416,7 +640,7 @@ describe('AuthSessionProvider', () => {
   });
 
   // @covers AC-43.3
-  it('still verifies on focus when storage cannot be read', async () => {
+  it('quietly revalidates on focus when storage cannot be read', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
     renderSession();
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
@@ -425,10 +649,12 @@ describe('AuthSessionProvider', () => {
     });
     act(() => window.dispatchEvent(new Event('focus')));
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('phase')).toHaveTextContent('verified');
+    expect(screen.getByTestId('epoch')).toHaveTextContent('1');
   });
 
   it.each(['empty', 'unreadable'] as const)(
-    'silently revalidates on frame return when the session marker is %s',
+    'quietly revalidates on an ordinary return when the session marker is %s',
     async (markerState) => {
       if (markerState === 'unreadable') {
         vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
@@ -447,13 +673,11 @@ describe('AuthSessionProvider', () => {
       const epoch = screen.getByTestId('epoch').textContent;
       const revision = screen.getByTestId('revision').textContent;
 
-      const focused = focusIntoFrame('iframe');
       await act(async () => {
         window.dispatchEvent(new Event('blur'));
         window.dispatchEvent(new Event('focus'));
         await Promise.resolve();
       });
-      focused.restore();
 
       expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
       expect(screen.getByTestId('phase')).toHaveTextContent('verified');
@@ -470,40 +694,35 @@ describe('AuthSessionProvider', () => {
     }
   );
 
-  it.each(['iframe', 'embed', 'object'] as const)(
-    'silently revalidates without an overlay when focus returns from an in-page %s',
-    async (tagName) => {
-      const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
-      vi.mocked(userApi.getCurrentUser)
-        .mockResolvedValueOnce(user(1))
-        .mockResolvedValueOnce(user(1))
-        .mockReturnValueOnce(pending.promise);
-      const harness = renderSession();
-      await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
-      await settleInitialVerification();
-      const epoch = screen.getByTestId('epoch').textContent;
-      const cancelQueries = vi.spyOn(harness.queryClient, 'cancelQueries');
+  it('silently revalidates without an overlay after an ordinary return', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pending.promise);
+    const harness = renderSession();
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+    await settleInitialVerification();
+    const epoch = screen.getByTestId('epoch').textContent;
+    const cancelQueries = vi.spyOn(harness.queryClient, 'cancelQueries');
 
-      const focused = focusIntoFrame(tagName);
-      await act(async () => {
-        window.dispatchEvent(new Event('blur'));
-        window.dispatchEvent(new Event('focus'));
-        await Promise.resolve();
-      });
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
 
-      focused.restore();
-      expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3);
-      expect(screen.getByTestId('phase')).toHaveTextContent('verified');
-      expect(screen.getByTestId('epoch').textContent).toBe(epoch);
-      expect(cancelQueries).toHaveBeenCalledWith({ queryKey: ['me'], exact: true });
-      expect(cancelQueries).toHaveBeenCalledTimes(1);
-      await act(async () => pending.resolve(user(1)));
-      expect(screen.getByTestId('phase')).toHaveTextContent('verified');
-      expect(screen.getByTestId('epoch').textContent).toBe(epoch);
-    }
-  );
+    expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('phase')).toHaveTextContent('verified');
+    expect(screen.getByTestId('epoch').textContent).toBe(epoch);
+    expect(cancelQueries).toHaveBeenCalledWith({ queryKey: ['me'], exact: true });
+    expect(cancelQueries).toHaveBeenCalledTimes(1);
+    await act(async () => pending.resolve(user(1)));
+    expect(screen.getByTestId('phase')).toHaveTextContent('verified');
+    expect(screen.getByTestId('epoch').textContent).toBe(epoch);
+  });
 
-  it('cancels an in-flight current-user query before a silent frame-return check', async () => {
+  it('cancels an in-flight current-user query before a quiet return check', async () => {
     const silentCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     let queryWasAborted = false;
     let queryWasAbortedWhenSilentCheckStarted = false;
@@ -531,13 +750,11 @@ describe('AuthSessionProvider', () => {
       expect(harness.queryClient.getQueryState(['me'])?.fetchStatus).toBe('fetching')
     );
 
-    const focused = focusIntoFrame('iframe');
     await act(async () => {
       window.dispatchEvent(new Event('blur'));
       window.dispatchEvent(new Event('focus'));
       await Promise.resolve();
     });
-    focused.restore();
 
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
     expect(queryWasAbortedWhenSilentCheckStarted).toBe(true);
@@ -547,7 +764,7 @@ describe('AuthSessionProvider', () => {
     expect(harness.queryClient.getQueryData(['me'])).toEqual({ id: 1, email: '1@example.com' });
   });
 
-  it('invalidates the old owner when a silent frame-return check verifies a different user', async () => {
+  it('removes private data fetched during a quiet check when a different user is confirmed', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
       .mockResolvedValueOnce(user(1))
@@ -557,17 +774,16 @@ describe('AuthSessionProvider', () => {
     harness.queryClient.setQueryData(['notes', 1], { owner: 1 });
     const epoch = Number(screen.getByTestId('epoch').textContent);
 
-    const focused = focusIntoFrame('iframe');
     await act(async () => {
       window.dispatchEvent(new Event('blur'));
       window.dispatchEvent(new Event('focus'));
       await Promise.resolve();
     });
-    focused.restore();
 
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('phase')).toHaveTextContent('verified');
     expect(screen.getByTestId('user')).toHaveTextContent('1');
+    harness.queryClient.setQueryData(['notes', 2, 'list'], { owner: 2 });
     await act(async () => pending.resolve(user(2)));
 
     expect(screen.getByTestId('phase')).toHaveTextContent('verified');
@@ -575,11 +791,12 @@ describe('AuthSessionProvider', () => {
     expect(screen.getByTestId('revision')).toHaveTextContent('1');
     expect(screen.getByTestId('epoch')).toHaveTextContent(String(epoch + 1));
     expect(harness.queryClient.getQueryData(['notes', 1])).toBeUndefined();
+    expect(harness.queryClient.getQueryData(['notes', 2, 'list'])).toBeUndefined();
     expect(harness.queryClient.getQueryData(['me'])).toEqual({ id: 2, email: '2@example.com' });
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
   });
 
-  it('invalidates the verified owner when a silent frame-return check returns 401', async () => {
+  it('invalidates the verified owner when a quiet return check returns 401', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
       .mockResolvedValueOnce(user(1))
@@ -589,13 +806,11 @@ describe('AuthSessionProvider', () => {
     harness.queryClient.setQueryData(['notes', 1], { owner: 1 });
     const epoch = Number(screen.getByTestId('epoch').textContent);
 
-    const focused = focusIntoFrame('iframe');
     await act(async () => {
       window.dispatchEvent(new Event('blur'));
       window.dispatchEvent(new Event('focus'));
       await Promise.resolve();
     });
-    focused.restore();
     expect(screen.getByTestId('phase')).toHaveTextContent('verified');
 
     await act(async () => pending.reject({ response: { status: 401 } }));
@@ -608,7 +823,7 @@ describe('AuthSessionProvider', () => {
     expect(harness.queryClient.getQueryData(['me'])).toBeUndefined();
   });
 
-  it('makes a silent frame-return failure retryable without entering verifying', async () => {
+  it('makes a quiet return failure retryable without entering verifying', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
       .mockResolvedValueOnce(user(1))
@@ -617,13 +832,11 @@ describe('AuthSessionProvider', () => {
     await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
     const epoch = Number(screen.getByTestId('epoch').textContent);
 
-    const focused = focusIntoFrame('embed');
     await act(async () => {
       window.dispatchEvent(new Event('blur'));
       window.dispatchEvent(new Event('focus'));
       await Promise.resolve();
     });
-    focused.restore();
     expect(screen.getByTestId('phase')).toHaveTextContent('verified');
 
     await act(async () => pending.reject(new Error('network')));
@@ -634,7 +847,7 @@ describe('AuthSessionProvider', () => {
     expect(screen.getByTestId('epoch')).toHaveTextContent(String(epoch + 1));
   });
 
-  it('ignores a stale silent frame-return result after a newer full verification', async () => {
+  it('ignores a stale quiet result after a newer full verification', async () => {
     const silent = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
       .mockResolvedValueOnce(user(1))
@@ -643,13 +856,11 @@ describe('AuthSessionProvider', () => {
     const harness = renderSession();
     await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
 
-    const focused = focusIntoFrame('iframe');
     await act(async () => {
       window.dispatchEvent(new Event('blur'));
       window.dispatchEvent(new Event('focus'));
       await Promise.resolve();
     });
-    focused.restore();
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('phase')).toHaveTextContent('verified');
 
@@ -664,7 +875,7 @@ describe('AuthSessionProvider', () => {
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3);
   });
 
-  it('ignores a stale silent frame-return result after logout', async () => {
+  it('ignores a stale quiet result after logout', async () => {
     const silent = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
       .mockResolvedValueOnce(user(1))
@@ -673,13 +884,11 @@ describe('AuthSessionProvider', () => {
     await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
     harness.queryClient.setQueryData(['notes', 1], { owner: 1 });
 
-    const focused = focusIntoFrame('iframe');
     await act(async () => {
       window.dispatchEvent(new Event('blur'));
       window.dispatchEvent(new Event('focus'));
       await Promise.resolve();
     });
-    focused.restore();
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
 
     fireEvent.click(screen.getByText('logout'));
@@ -693,7 +902,7 @@ describe('AuthSessionProvider', () => {
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
   });
 
-  it('does not start a silent check while a full verification is already in flight', async () => {
+  it('does not start a quiet check while a full verification is already in flight', async () => {
     const fullVerification = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
       .mockResolvedValueOnce(user(1))
@@ -705,39 +914,36 @@ describe('AuthSessionProvider', () => {
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
     expect(screen.getByTestId('phase')).toHaveTextContent('verifying');
 
-    const focused = focusIntoFrame('iframe');
     await act(async () => {
       window.dispatchEvent(new Event('blur'));
       window.dispatchEvent(new Event('focus'));
       await Promise.resolve();
     });
-    focused.restore();
 
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
     await act(async () => fullVerification.resolve(user(1)));
     expect(screen.getByTestId('phase')).toHaveTextContent('verified');
   });
 
-  it('still verifies on focus when the session marker changes during a frame blur', async () => {
+  it('starts a full check when the marker changes during a window blur', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
     renderSession();
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
     await settleInitialVerification();
 
-    const focused = focusIntoFrame('iframe');
     act(() => window.dispatchEvent(new Event('blur')));
     localStorage.setItem(SESSION_MARKER_KEY, 'frame-marker-change');
     act(() => window.dispatchEvent(new Event('focus')));
-    focused.restore();
 
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
   });
 
-  it('continues verifying on focus after an ordinary window blur', async () => {
+  it('starts a quiet check on focus after an ordinary window blur', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
     renderSession();
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
     await settleInitialVerification();
+    const epoch = screen.getByTestId('epoch').textContent;
 
     const button = screen.getByText('retry');
     button.focus();
@@ -746,36 +952,48 @@ describe('AuthSessionProvider', () => {
     act(() => window.dispatchEvent(new Event('focus')));
 
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+    expect(screen.getByTestId('phase')).toHaveTextContent('verified');
+    expect(screen.getByTestId('epoch').textContent).toBe(epoch);
   });
 
-  it('verifies on visibility resume after focus returned from a frame', async () => {
+  it('starts a quiet check for each return event when no quiet check is running', async () => {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
+    renderSession();
+    await waitFor(() => expect(screen.getByTestId('confirmed')).toHaveTextContent('true'));
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId('confirmed')).toHaveTextContent('true'));
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getByTestId('confirmed')).toHaveTextContent('true'));
+  });
+
+  it('starts a quiet check on visibility resume after the document was hidden', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
     renderSession();
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
     await settleInitialVerification();
 
-    const focused = focusIntoFrame('iframe');
     act(() => window.dispatchEvent(new Event('blur')));
     let visibility: DocumentVisibilityState = 'hidden';
     vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
     act(() => document.dispatchEvent(new Event('visibilitychange')));
     visibility = 'visible';
     act(() => document.dispatchEvent(new Event('visibilitychange')));
-    focused.restore();
-
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
+    expect(screen.getByTestId('phase')).toHaveTextContent('verified');
   });
 
-  it('verifies changed markers received through storage while focus is in a frame', async () => {
+  it('verifies changed markers received through storage while the window is unfocused', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
     renderSession();
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
     await settleInitialVerification();
 
-    const focused = focusIntoFrame('iframe');
     act(() => window.dispatchEvent(new Event('blur')));
     act(() => changeMarker('storage-marker-change'));
-    focused.restore();
 
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
   });

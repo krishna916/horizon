@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { Dialog } from 'radix-ui';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode, useState } from 'react';
@@ -37,12 +37,16 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function setDocumentVisibility(visibilityState: DocumentVisibilityState) {
-  Object.defineProperty(document, 'visibilityState', {
-    configurable: true,
-    value: visibilityState,
-  });
-  document.dispatchEvent(new Event('visibilitychange'));
+function changeSessionMarker(marker: string) {
+  localStorage.setItem(SESSION_MARKER_KEY, marker);
+  window.dispatchEvent(new StorageEvent('storage', { key: SESSION_MARKER_KEY, newValue: marker }));
+}
+
+let fullCheckMarker = 0;
+
+function startFullVerification() {
+  fullCheckMarker += 1;
+  changeSessionMarker(`full-check-${fullCheckMarker}`);
 }
 
 function renderBoundary(children: ReactNode, strictMode = false) {
@@ -61,9 +65,175 @@ beforeEach(() => {
   vi.mocked(userApi.getCurrentUser).mockReset();
   navigate.mockReset();
   localStorage.clear();
+  fullCheckMarker = 0;
 });
 
 describe('AuthenticatedSessionBoundary', () => {
+  it('keeps Task and Note controls usable during a slow return check', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    renderBoundary(
+      <>
+        <input aria-label="Task title" defaultValue="" />
+        <textarea aria-label="Note body" defaultValue="" />
+      </>
+    );
+    const taskTitle = (await screen.findByRole('textbox', {
+      name: 'Task title',
+    })) as HTMLInputElement;
+    const noteBody = (await screen.findByRole('textbox', {
+      name: 'Note body',
+    })) as HTMLTextAreaElement;
+
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+
+    expect(screen.getByTestId('private-content')).not.toHaveAttribute('inert');
+    fireEvent.change(taskTitle, { target: { value: 'Keep working on the task' } });
+    fireEvent.change(noteBody, { target: { value: 'Keep writing the note' } });
+    expect(taskTitle).toHaveValue('Keep working on the task');
+    expect(noteBody).toHaveValue('Keep writing the note');
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+  });
+
+  it('leaves focus and selection untouched after a successful return check', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(pending.promise);
+    renderBoundary(<input aria-label="Task title" defaultValue="First title" />);
+    const title = (await screen.findByRole('textbox', { name: 'Task title' })) as HTMLInputElement;
+    title.focus();
+    title.setSelectionRange(2, 7);
+
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('private-content')).not.toHaveAttribute('inert');
+    expect(title).toHaveFocus();
+    expect(title.selectionStart).toBe(2);
+    expect(title.selectionEnd).toBe(7);
+
+    await act(async () =>
+      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+    expect(title).toHaveFocus();
+    expect(title.selectionStart).toBe(2);
+    expect(title.selectionEnd).toBe(7);
+  });
+
+  it('captures focus just before a stale refetch removes the focused Note card', async () => {
+    const quietCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const notes = vi.fn(async () => [{ id: 40, title: 'First focused note' }]);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(
+      ['notes', 1, 'list'],
+      [
+        { id: 40, title: 'First focused note' },
+        { id: 41, title: 'Focused during check' },
+      ],
+      { updatedAt: Date.now() - 5 * 60 * 1000 - 1 }
+    );
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockReturnValueOnce(quietCheck.promise);
+    let heading: HTMLHeadingElement | null = null;
+    function NotesSurface() {
+      const query = useQuery({
+        queryKey: ['notes', 1, 'list'],
+        queryFn: notes,
+        staleTime: 5 * 60 * 1000,
+        refetchOnMount: false,
+        refetchOnWindowFocus: false,
+      });
+      return (
+        <>
+          <h1
+            ref={(element) => {
+              heading = element;
+            }}
+            tabIndex={-1}
+          >
+            Notes page target
+          </h1>
+          {query.data?.map((note) => (
+            <a
+              key={note.id}
+              href={`/notes/${note.id}`}
+              data-note-id={note.id}
+              data-session-focus-key="note-card"
+            >
+              {note.title}
+            </a>
+          ))}
+        </>
+      );
+    }
+    const resolveCurrentTarget = vi.fn(() => heading);
+    const pageFocus: PageFocusContextValue = {
+      pathname: '/notes',
+      pendingArrival: null,
+      getNavigationRevision: () => 0,
+      resolveCurrentTarget,
+      override: () => () => undefined,
+      consumeArrival: () => undefined,
+    };
+    render(
+      <PageFocusContext.Provider value={pageFocus}>
+        <QueryClientProvider client={queryClient}>
+          <AuthSessionProvider>
+            <AuthenticatedSessionBoundary>
+              <NotesSurface />
+            </AuthenticatedSessionBoundary>
+          </AuthSessionProvider>
+        </QueryClientProvider>
+      </PageFocusContext.Provider>
+    );
+    const firstCard = await screen.findByRole('link', { name: 'First focused note' });
+    const cardRemovedByRefetch = screen.getByRole('link', { name: 'Focused during check' });
+    firstCard.focus();
+
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    cardRemovedByRefetch.focus();
+    expect(cardRemovedByRefetch).toHaveFocus();
+    await act(async () =>
+      quietCheck.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+    );
+    await waitFor(() => expect(notes).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(resolveCurrentTarget).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'Notes page target' })).toHaveFocus()
+    );
+    expect(screen.queryByRole('link', { name: 'Focused during check' })).not.toBeInTheDocument();
+  });
+
   it('hides private content from visual and accessibility navigation while verifying', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser).mockReturnValueOnce(pending.promise);
@@ -133,7 +303,7 @@ describe('AuthenticatedSessionBoundary', () => {
       expect(screen.getByRole('button', { name: 'changed draft' })).toBeVisible()
     );
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByRole('button', { name: /retry/i })).toBeVisible());
     const retryButton = screen.getByRole('button', { name: /retry/i });
     expect(retryButton.closest('.pointer-events-auto')).not.toBeNull();
@@ -219,7 +389,7 @@ describe('AuthenticatedSessionBoundary', () => {
     const stayHere = screen.getByRole('button', { name: 'Stay here' });
     stayHere.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     const retryButton = await screen.findByRole('button', {
       name: 'Retry session verification',
     });
@@ -245,7 +415,7 @@ describe('AuthenticatedSessionBoundary', () => {
     await waitFor(() => expect(stayHere).toHaveFocus());
   });
 
-  it('restores a focused text selection after same-owner verification', async () => {
+  it('restores a focused text selection after a full same-owner verification', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
       .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
@@ -257,7 +427,7 @@ describe('AuthenticatedSessionBoundary', () => {
     title.focus();
     title.setSelectionRange(6, 6);
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     title.blur();
     expect(document.activeElement).toBe(document.body);
@@ -287,8 +457,7 @@ describe('AuthenticatedSessionBoundary', () => {
     title.blur();
     expect(document.activeElement).toBe(document.body);
 
-    act(() => setDocumentVisibility('hidden'));
-    act(() => setDocumentVisibility('visible'));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     await act(async () =>
       pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
@@ -300,13 +469,16 @@ describe('AuthenticatedSessionBoundary', () => {
     expect(title).not.toHaveFocus();
   });
 
-  it('captures the current control when a prior visibility event started no check', async () => {
+  it('captures the current control when a quiet return check fails', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
       .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
         ReturnType<typeof userApi.getCurrentUser>
       >)
-      .mockReturnValueOnce(pending.promise);
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >);
     renderBoundary(
       <>
         <input aria-label="Earlier title" defaultValue="Earlier" />
@@ -318,20 +490,23 @@ describe('AuthenticatedSessionBoundary', () => {
     })) as HTMLInputElement;
     const current = screen.getByRole('textbox', { name: 'Current title' }) as HTMLInputElement;
     earlier.focus();
-    act(() => setDocumentVisibility('hidden'));
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
     current.focus();
-    act(() => setDocumentVisibility('visible'));
-
-    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
-    current.blur();
-    expect(document.activeElement).toBe(document.body);
-    await act(async () =>
-      pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
-        ReturnType<typeof userApi.getCurrentUser>
-      >)
-    );
+    current.setSelectionRange(3, 7);
+    await act(async () => pending.reject(new Error('network')));
+    const retryButton = await screen.findByRole('button', {
+      name: 'Retry session verification',
+    });
+    await waitFor(() => expect(retryButton).toHaveFocus());
+    fireEvent.click(retryButton);
 
     await waitFor(() => expect(current).toHaveFocus());
+    expect(current.selectionStart).toBe(3);
+    expect(current.selectionEnd).toBe(7);
     expect(earlier).not.toHaveFocus();
   });
 
@@ -365,7 +540,7 @@ describe('AuthenticatedSessionBoundary', () => {
     expect(screen.getByRole('button', { name: 'Private control' })).not.toHaveFocus();
   });
 
-  it('keeps the first focus capture when focus and visibility events overlap', async () => {
+  it('keeps the first focus capture when a marker starts a newer full verification', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     const superseding = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)
@@ -379,19 +554,10 @@ describe('AuthenticatedSessionBoundary', () => {
     title.focus();
     title.setSelectionRange(6, 6);
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     title.blur();
-    act(() => {
-      localStorage.setItem(SESSION_MARKER_KEY, 'same-owner-return');
-      window.dispatchEvent(
-        new StorageEvent('storage', {
-          key: SESSION_MARKER_KEY,
-          newValue: 'same-owner-return',
-        })
-      );
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
+    act(() => startFullVerification());
     await waitFor(() => expect(vi.mocked(userApi.getCurrentUser)).toHaveBeenCalledTimes(3));
 
     await act(async () =>
@@ -424,7 +590,6 @@ describe('AuthenticatedSessionBoundary', () => {
     title.setSelectionRange(5, 5);
 
     act(() => window.dispatchEvent(new Event('focus')));
-    title.blur();
     const retryButton = await screen.findByRole('button', {
       name: 'Retry session verification',
     });
@@ -473,7 +638,7 @@ describe('AuthenticatedSessionBoundary', () => {
     expect(document.getSelection()?.anchorNode).toBe(text);
     expect(document.getSelection()?.anchorOffset).toBe(6);
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     editor.blur();
 
@@ -502,7 +667,7 @@ describe('AuthenticatedSessionBoundary', () => {
     title.focus();
     title.setSelectionRange(5, 5);
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     title.blur();
     await act(async () =>
@@ -537,7 +702,7 @@ describe('AuthenticatedSessionBoundary', () => {
     const outside = screen.getByRole('button', { name: 'Outside private content' });
     title.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     title.blur();
     outside.focus();
@@ -594,7 +759,7 @@ describe('AuthenticatedSessionBoundary', () => {
     const originalCard = await screen.findByRole('link', { name: 'Note card' });
     originalCard.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     originalCard.blur();
     act(() => replaceCard());
@@ -658,7 +823,7 @@ describe('AuthenticatedSessionBoundary', () => {
     const card = await screen.findByRole('link', { name: 'Note card' });
     card.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     card.blur();
     act(() => removeCard());
@@ -699,7 +864,7 @@ describe('AuthenticatedSessionBoundary', () => {
     const close = await screen.findByRole('button', { name: 'Close navigation' });
     close.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     await waitFor(() => expect(close).not.toBeInTheDocument());
     expect(document.activeElement).toBe(document.body);
@@ -763,7 +928,7 @@ describe('AuthenticatedSessionBoundary', () => {
     const close = await screen.findByRole('button', { name: 'Close navigation' });
     close.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     await waitFor(() => expect(close).not.toBeInTheDocument());
 
@@ -825,7 +990,7 @@ describe('AuthenticatedSessionBoundary', () => {
     const title = (await screen.findByRole('textbox', { name: 'Task title' })) as HTMLInputElement;
     title.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     title.blur();
     act(() => removeOriginal());
@@ -852,7 +1017,7 @@ describe('AuthenticatedSessionBoundary', () => {
     })) as HTMLInputElement;
     title.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     title.blur();
     await act(async () =>
@@ -876,8 +1041,12 @@ describe('AuthenticatedSessionBoundary', () => {
     await screen.findByRole('button', { name: 'Task row' });
     expect(document.activeElement).toBe(document.body);
 
-    act(() => window.dispatchEvent(new Event('focus')));
-    await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('private-content')).not.toHaveAttribute('inert');
     await act(async () =>
       pending.resolve({ data: { id: 1, email: 'one@example.com' } } as Awaited<
         ReturnType<typeof userApi.getCurrentUser>
@@ -918,7 +1087,7 @@ describe('AuthenticatedSessionBoundary', () => {
     const title = (await screen.findByRole('textbox', { name: 'Task title' })) as HTMLInputElement;
     title.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     title.blur();
     act(() => openDialog());
@@ -984,7 +1153,7 @@ describe('AuthenticatedSessionBoundary', () => {
     })) as HTMLInputElement;
     oldField.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     oldField.blur();
     navigationRevision = 1;
@@ -1035,7 +1204,7 @@ describe('AuthenticatedSessionBoundary', () => {
     const original = await screen.findByRole('button', { name: 'New note' });
     original.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     original.blur();
     act(() => replaceTarget());
@@ -1080,7 +1249,7 @@ describe('AuthenticatedSessionBoundary', () => {
     expect(isValidFocusTarget(archivedSwitch, undefined, { allowOpacityZero: true })).toBe(true);
     archivedSwitch.focus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(screen.getByTestId('private-content')).toHaveAttribute('inert'));
     archivedSwitch.blur();
 
@@ -1140,7 +1309,7 @@ describe('AuthenticatedSessionBoundary', () => {
     original?.focus();
     expect(original).toHaveFocus();
 
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => startFullVerification());
     await waitFor(() => expect(privateContent).toHaveAttribute('inert'));
     original?.blur();
     act(() => replaceTarget());

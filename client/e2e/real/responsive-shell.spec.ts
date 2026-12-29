@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type { Browser, Locator, Page } from '@playwright/test';
-import type { createApi } from '../support/api';
+import { createApi } from '../support/api';
 import { holdRequest } from '../support/network';
-import { expireSession } from '../support/session';
+import {
+  expireSession,
+  observePrivateContentOverlap,
+  observePrivateContentVisibility,
+} from '../support/session';
 import { expect, test } from '../support/fixtures';
 import { loginUser, registerUser } from '../support/users';
 import { expectUiInvariants } from '../support/ui-invariants';
 import { pressAndExpectFocus } from '../support/keyboard';
+import { settleRequests } from '../support/network';
 
 type ShellApi = ReturnType<typeof createApi>;
 
@@ -2144,8 +2149,8 @@ test.describe('AC-100 Note guard and session boundaries', () => {
   );
 
   test(
-    'retains the same-owner Note draft through session reverify',
-    { tag: ['@AC-100.5'] },
+    'BUG-144.65 retains the same-owner Note draft without hiding it during a held return check',
+    { tag: ['@AC-100.5', '@BUG-144.65'] },
     async ({ api, page }) => {
       const title = uniqueTitle('Same-owner reverify Note');
       const note = await api.createNote({ title, content: textDocument('Saved baseline') });
@@ -2177,22 +2182,35 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       await titleInput.fill(draftTitle);
       await expect(titleInput).toHaveValue(draftTitle);
       await expectUiInvariants(page, { step: 'after editing same-owner Note draft' });
+      let heldCheck: Awaited<ReturnType<typeof holdRequest>> | undefined;
       try {
         await patchStarted;
+        heldCheck = await holdRequest(page, '**/api/v1/users/me');
+        const finishVisibilityTrace = await observePrivateContentVisibility(page);
         const currentUserResponse = page.waitForResponse(
           (response) =>
             new URL(response.url()).pathname === '/api/v1/users/me' &&
             response.request().method() === 'GET'
         );
         await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-        expect((await currentUserResponse).status()).toBe(200);
+        await heldCheck.seen;
+        await expect(page.getByTestId('private-content')).not.toHaveAttribute('inert');
+        await expect(page.getByTestId('private-content')).not.toHaveAttribute(
+          'aria-hidden',
+          'true'
+        );
         await expect(titleInput).toHaveValue(draftTitle);
-        await expect(page).toHaveURL(new RegExp(`/notes/${note.id}$`));
         await expect(titleInput).toBeFocused();
         await expectUiInvariants(page, {
-          step: 'after same-owner session reverify completes',
+          step: 'while the same-owner return check is held',
         });
+        heldCheck.released();
+        expect((await currentUserResponse).status()).toBe(200);
+        expect(await finishVisibilityTrace()).toBe(false);
+        await expect(page).toHaveURL(new RegExp(`/notes/${note.id}$`));
+        await expect(titleInput).toHaveValue(draftTitle);
       } finally {
+        heldCheck?.released();
         releasePatch();
       }
       await expect.poll(async () => (await api.getNote(note.id)).note?.title).toBe(draftTitle);
@@ -2201,7 +2219,7 @@ test.describe('AC-100 Note guard and session boundaries', () => {
 
   test(
     'isolates layout preferences by real owner and removes the open drawer on expiry or owner change',
-    { tag: ['@AC-100.6'] },
+    { tag: ['@AC-100.6', '@BUG-144.67'] },
     async ({ browser, owner, page, baseURL }) => {
       await page.setViewportSize({ width: 1280, height: 844 });
       await page.goto('/today');
@@ -2235,6 +2253,7 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       const ownerBCookie = await loginUser(page.request, otherOwner.email, otherOwner.password);
       await page.context().addCookies([ownerBCookie]);
       const ownerSwitch = await holdRequest(page, '**/api/v1/users/me');
+      const finishVisibilityTrace = await observePrivateContentVisibility(page);
       const userResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === '/api/v1/users/me' &&
@@ -2243,19 +2262,25 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       try {
         await page.evaluate(() => window.dispatchEvent(new Event('focus')));
         await ownerSwitch.seen;
-        await expect(page.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'true');
-        await expect(drawer).toHaveCount(0);
-        await expect(page.getByText(owner.email, { exact: true })).toHaveCount(0);
-        await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toHaveCount(0);
+        await expect(page.getByTestId('private-content')).not.toHaveAttribute(
+          'aria-hidden',
+          'true'
+        );
+        await expect(drawer).toBeVisible();
+        await expect(page.getByText(owner.email, { exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
         await expectUiInvariants(page, {
-          step: 'after cross-tab owner switch hides first owner',
+          step: 'while the changed-owner return check is held',
           allowBodyFocus: true,
         });
       } finally {
         ownerSwitch.released();
       }
       expect((await userResponse).status()).toBe(200);
-      await expect(page.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'false');
+      expect(await finishVisibilityTrace()).toBe(false);
+      await expect(page.getByTestId('private-content')).not.toHaveAttribute('aria-hidden', 'true');
+      await expect(drawer).toHaveCount(0);
+      await expect(page.getByText(owner.email, { exact: true })).toHaveCount(0);
       await expect(page.locator('aside[aria-label="Navigation sidebar"]')).toHaveCSS(
         'width',
         '64px'
@@ -2312,19 +2337,174 @@ test.describe('AC-100 Note guard and session boundaries', () => {
       try {
         await page.evaluate(() => window.dispatchEvent(new Event('focus')));
         await expiredSession.seen;
-        await expect(page.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'true');
-        await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(0);
-        await expect(page.getByText(otherOwner.email, { exact: true })).toHaveCount(0);
-        await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toHaveCount(0);
-        await expectUiInvariants(page, {
-          step: 'after expiring session hides mobile drawer',
-          allowBodyFocus: true,
-        });
+        await expect(page.getByTestId('private-content')).not.toHaveAttribute(
+          'aria-hidden',
+          'true'
+        );
+        await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toBeVisible();
+        await expect(page.getByText(otherOwner.email, { exact: true })).toBeVisible();
       } finally {
         expiredSession.released();
       }
       expect((await expiredUserResponse).status()).toBe(401);
       await expect(page).toHaveURL(/\/login\/?$/);
+      await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(0);
+      await expect(page.getByText(otherOwner.email, { exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toHaveCount(0);
+    }
+  );
+
+  test(
+    'BUG-144.67 holds new Note and Task creates through an owner change without writing to the new account',
+    { tag: ['@BUG-144.67'] },
+    async ({ api, browser, owner, page, baseURL }) => {
+      const otherOwner = await registerSecondOwner(browser, baseURL);
+      const ownerATaskTitle = 'Account A task before owner change';
+      const ownerBTaskTitle = 'Account B task after owner change';
+      await api.createTask({ title: ownerATaskTitle });
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto('/notes/new');
+      const noteTitle = page.getByRole('textbox', { name: 'Note title', exact: true });
+      await expect(noteTitle).toBeVisible();
+
+      const taskPage = await page.context().newPage();
+      let notePosts = 0;
+      let taskPosts = 0;
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/notes') {
+          notePosts += 1;
+        }
+      });
+      taskPage.on('request', (request) => {
+        if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/tasks') {
+          taskPosts += 1;
+        }
+      });
+      await taskPage.setViewportSize({ width: 1280, height: 900 });
+      await taskPage.goto('/tasks');
+      await expect(taskPage.getByText(ownerATaskTitle, { exact: true })).toBeVisible();
+      const openCreate = taskPage.getByRole('button', {
+        name: 'Add a task to Active…',
+        exact: true,
+      });
+      await openCreate.click();
+      const taskTitle = taskPage.getByRole('textbox', { name: 'Title', exact: true });
+      const createTask = taskPage.getByRole('button', { name: 'Create', exact: true });
+      await expect(taskTitle).toBeVisible();
+
+      const ownerBCookie = await loginUser(page.request, otherOwner.email, otherOwner.password);
+      await page.context().addCookies([ownerBCookie]);
+      await createApi(page.request).createTask({ title: ownerBTaskTitle });
+      await page.clock.install();
+      const noteCheck = await holdRequest(page, '**/api/v1/users/me');
+      const taskCheck = await holdRequest(taskPage, '**/api/v1/users/me');
+      const finishNoteVisibilityTrace = await observePrivateContentVisibility(page);
+      const finishTaskVisibilityTrace = await observePrivateContentVisibility(taskPage);
+      const finishTaskOwnerOverlapTrace = await observePrivateContentOverlap(
+        taskPage,
+        ownerATaskTitle,
+        ownerBTaskTitle
+      );
+      const noteResponse = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+      );
+      const taskResponse = taskPage.waitForResponse(
+        (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+      );
+      try {
+        const dispatchReturn = (currentPage: Page) =>
+          currentPage.evaluate(() => {
+            Object.defineProperty(document, 'visibilityState', {
+              configurable: true,
+              value: 'hidden',
+            });
+            window.dispatchEvent(new Event('blur'));
+            document.dispatchEvent(new Event('visibilitychange'));
+            Object.defineProperty(document, 'visibilityState', {
+              configurable: true,
+              value: 'visible',
+            });
+            document.dispatchEvent(new Event('visibilitychange'));
+            window.dispatchEvent(new Event('focus'));
+          });
+        await dispatchReturn(page);
+        await dispatchReturn(taskPage);
+        await noteCheck.seen;
+        await taskCheck.seen;
+
+        await noteTitle.fill('Held Note draft for owner B');
+        await taskTitle.fill('Held Task draft for owner B');
+        await createTask.click();
+        await expect(
+          taskPage.getByRole('button', { name: 'Creating…', exact: true })
+        ).toBeVisible();
+        await page.clock.fastForward(1_100);
+        await settleRequests(page);
+        await settleRequests(taskPage);
+        expect(notePosts).toBe(0);
+        expect(taskPosts).toBe(0);
+        await expect(noteTitle).toHaveValue('Held Note draft for owner B');
+        await expect(taskTitle).toHaveValue('Held Task draft for owner B');
+
+        const backToNotes = page.getByRole('button', { name: 'Back to Notes', exact: true });
+        await backToNotes.click();
+        const leaveDialog = page.getByRole('dialog', {
+          name: 'Your note has unsaved changes',
+          exact: true,
+        });
+        await expect(leaveDialog).toBeVisible();
+        const leaveStay = leaveDialog.getByRole('button', { name: 'Stay', exact: true });
+        await expect(leaveStay).toBeFocused();
+        await pressAndExpectFocus(page, 'Enter', backToNotes, {
+          target: leaveStay,
+          step: 'staying in the unsaved Note while the session check is held',
+        });
+        await expect(noteTitle).toHaveValue('Held Note draft for owner B');
+
+        const signOutButton = page.getByRole('button', { name: 'Sign out', exact: true });
+        await signOutButton.click();
+        const signOutDialog = page.getByRole('dialog', {
+          name: 'Sign out with an unsaved note?',
+          exact: true,
+        });
+        await expect(signOutDialog).toBeVisible();
+        const signOutStay = signOutDialog.getByRole('button', { name: 'Stay', exact: true });
+        await expect(signOutStay).toBeFocused();
+        await pressAndExpectFocus(page, 'Enter', signOutButton, {
+          target: signOutStay,
+          step: 'staying in the Note instead of signing out during the held check',
+        });
+        await expect(noteTitle).toHaveValue('Held Note draft for owner B');
+
+        noteCheck.released();
+        taskCheck.released();
+        expect((await noteResponse).status()).toBe(200);
+        expect((await taskResponse).status()).toBe(200);
+        expect(await finishNoteVisibilityTrace()).toBe(false);
+        expect(await finishTaskVisibilityTrace()).toBe(false);
+        await expect(page.getByText(otherOwner.email, { exact: true })).toBeVisible();
+        await expect(taskPage.getByText(otherOwner.email, { exact: true })).toBeVisible();
+        await expect(taskPage.getByText(ownerATaskTitle, { exact: true })).toHaveCount(0);
+        await expect(taskPage.getByText(ownerBTaskTitle, { exact: true })).toBeVisible();
+        expect(await finishTaskOwnerOverlapTrace()).toBe(false);
+        await expect(page.getByText(owner.email, { exact: true })).toHaveCount(0);
+        await expect(taskPage.getByText(owner.email, { exact: true })).toHaveCount(0);
+
+        const notesResponse = await page.request.get('/api/v1/notes');
+        const tasksResponse = await page.request.get('/api/v1/tasks');
+        expect(notesResponse.status()).toBe(200);
+        expect(tasksResponse.status()).toBe(200);
+        expect((await notesResponse.json()).items).toEqual([]);
+        expect(
+          (await tasksResponse.json()).items.map((task: { title: string }) => task.title)
+        ).toEqual([ownerBTaskTitle]);
+        expect(notePosts).toBe(0);
+        expect(taskPosts).toBe(0);
+      } finally {
+        noteCheck.released();
+        taskCheck.released();
+        await taskPage.close();
+      }
     }
   );
 });

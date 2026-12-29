@@ -580,6 +580,50 @@ describe('NoteSaveCoordinator', () => {
     coordinator.dispose();
   });
 
+  it('waits through a restarted check after the first waiter resolves', async () => {
+    const firstWait = deferred<boolean>();
+    const restartedWait = deferred<boolean>();
+    let confirmed = false;
+    let waitCount = 0;
+    const phases: string[] = [];
+    const create = vi.fn().mockResolvedValue(detail(31, 1, { title: 'Held draft', content: null }));
+    const coordinator = new NoteSaveCoordinator({
+      initialDraft: emptyDraft,
+      initialNote: null,
+      transport: { create, update: vi.fn(), get: vi.fn() },
+      onChange: (snapshot) => phases.push(snapshot.phase),
+      waitForSessionConfirmation: () => {
+        waitCount += 1;
+        return waitCount === 1 ? firstWait.promise : restartedWait.promise;
+      },
+      isCurrentSessionConfirmed: () => confirmed,
+    });
+
+    coordinator.edit({ title: 'Held draft', content: null });
+    const flush = coordinator.flush();
+    await Promise.resolve();
+    expect(waitCount).toBe(1);
+    expect(create).not.toHaveBeenCalled();
+
+    confirmed = true;
+    firstWait.resolve(true);
+    confirmed = false;
+    await Promise.resolve();
+
+    expect(waitCount).toBe(2);
+    expect(phases).not.toContain('paused');
+    expect(create).not.toHaveBeenCalled();
+
+    confirmed = true;
+    restartedWait.resolve(true);
+    await flush;
+
+    expect(create).toHaveBeenCalledOnce();
+    expect(coordinator.snapshot().phase).toBe('saved');
+    expect(phases).not.toContain('paused');
+    coordinator.dispose();
+  });
+
   it('keeps a tag-only new draft staged without treating it as a save or creating a Note', async () => {
     const create = vi.fn();
     const coordinator = new NoteSaveCoordinator({

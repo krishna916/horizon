@@ -191,3 +191,21 @@ criteria:
   - id: BUG-144.64
     text: 'A held field Save keeps focus on Save and then moves to the read control, and a failed one returns to the field.'
     level: any
+  - id: BUG-144.65
+    text: 'Returning to a tab keeps Tasks, Task details, Notes and the Note editor visible and usable, with focus, selection, scroll and open dialogs unchanged.'
+    level: e2e
+  - id: BUG-144.66
+    text: 'A failed session check hides private content, focuses Retry, and restores the prior focus and draft after Retry.'
+    level: any
+  - id: BUG-144.67
+    text: 'A changed or ended session on return removes the old owner content, never shows A and B content together, and never writes a new Note or Task draft to another account.'
+    level: e2e
+  - id: BUG-144.68
+    text: 'A new Note first save waits for session confirmation and sends the latest draft exactly once.'
+    level: any
+  - id: BUG-144.69
+    text: 'A failed stale Task GET preserves an in-progress title draft, caret and focus; successful stale refreshes still apply remote data without replacing local edits.'
+    level: any
+  - id: BUG-144.70
+    text: 'A quiet-check 401 preserves same-owner Note text and tags; explicit cross-tab sign-out clears the old draft and permits fresh same-owner edits after verification; another owner sees none. Unfinished image recovery remains available after an ordinary 401.'
+    level: e2e

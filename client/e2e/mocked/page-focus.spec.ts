@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { AttachmentListResponse, NoteDetail, NoteUploadPolicy } from '../../src/note/types';
-import { createMockTask, MockSession } from '../support/mock-session';
+import { createMockTask, markerKey, MockSession } from '../support/mock-session';
 import { pressAndExpectFocus } from '../support/keyboard';
 
 type HeldTaskDetail = {
@@ -404,8 +404,12 @@ test(
 
     const heldCheck = session.pauseNextMe();
     session.queueMeResponse(page, 'deferred');
-    // Mocked Chromium event: start the same return check the real second-page tests exercise.
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.evaluate((key) => {
+      localStorage.setItem(key, 'marker-change-during-back');
+      window.dispatchEvent(
+        new StorageEvent('storage', { key, newValue: 'marker-change-during-back' })
+      );
+    }, markerKey);
     await heldCheck.started;
     await expect(page.getByTestId('private-content')).toHaveAttribute('inert');
 
@@ -421,7 +425,7 @@ test(
 
 test(
   'BUG-144.21 focuses Retry session verification after a 5xx and restores the Task row after retry',
-  { tag: ['@BUG-144.21'] },
+  { tag: ['@BUG-144.21', '@BUG-144.66'] },
   async ({ page }) => {
     const session = new MockSession();
     await session.install(page);
@@ -450,7 +454,6 @@ test(
     // Mocked Chromium event: start one tab-return verification without a real second page.
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await started;
-    await expect(page.getByTestId('private-content')).toHaveAttribute('inert');
     releaseCheck();
     const retry = page.getByRole('button', {
       name: 'Retry session verification',

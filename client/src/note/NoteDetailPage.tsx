@@ -102,7 +102,7 @@ export function NoteDetailPage({
     );
   }
 
-  if (query.isError || !query.data) {
+  if (!query.data) {
     return (
       <section
         className="mx-auto w-full max-w-3xl p-6 sm:p-8"

@@ -9,8 +9,14 @@ import { SessionOwnedTree } from './SessionOwnedTree';
 vi.mock('@/user/api', () => ({ userApi: { getCurrentUser: vi.fn() } }));
 
 function DraftProbe() {
+  const session = useAuthSession();
   const [draft, setDraft] = useState('original draft');
-  return <button onClick={() => setDraft('changed draft')}>{draft}</button>;
+  return (
+    <>
+      <output data-testid="session-phase">{`${session.phase}:${session.sessionCheckPending}`}</output>
+      <button onClick={() => setDraft('changed draft')}>{draft}</button>
+    </>
+  );
 }
 
 function SwitchOwner() {
@@ -51,6 +57,7 @@ describe('SessionOwnedTree', () => {
     act(() => window.dispatchEvent(new Event('focus')));
     await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('button', { name: 'changed draft' })).toBeVisible();
+    expect(screen.getByTestId('session-phase')).toHaveTextContent('verified:false');
 
     fireEvent.click(screen.getByRole('button', { name: 'Switch owner' }));
     await waitFor(() =>

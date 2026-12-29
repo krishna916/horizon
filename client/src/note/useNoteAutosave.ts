@@ -41,19 +41,59 @@ export function useNoteAutosave({
 }: UseNoteAutosaveOptions) {
   const queryClient = useQueryClient();
   const session = useAuthSession();
+  const registerBeforeAndAfterRefresh = session.registerBeforeAndAfterRefresh;
   const recoveryContext = useNoteDraftRecovery();
   const sessionRef = useRef(session);
   const [ownerRevisionAtMount] = useState(() => session.ownerRevision);
   const recoveryRef = useRef(recoveryContext);
   const ownerIdRef = useRef(ownerId);
   const editorRouteRef = useRef(editorRoute);
+  const sessionConfirmationWaitersRef = useRef(new Set<(confirmed: boolean) => void>());
+  const refreshCaptureRef = useRef<{
+    ownerId: number;
+    ownerRevision: number;
+    epoch: number;
+    editorRoute: string;
+  } | null>(null);
   const onCreatedRef = useRef(onCreated);
   const onServerReconciledRef = useRef(onServerReconciled);
   const lifecycleRef = useRef(0);
   const discardedRef = useRef(false);
+  const sessionDiscardedRef = useRef(false);
+  const observedExplicitLogoutRevisionRef = useRef(session.explicitLogoutRevision);
   const imageRecoveryRef = useRef<NoteImageRecoveryState | undefined>(recovery?.imageRecovery);
   const [snapshotState, setSnapshotState] = useState<NoteSaveSnapshot | null>(null);
   const [uploadQueue] = useState(() => new NoteFileUploadQueue());
+
+  const isCurrentSessionConfirmedForOwner = useCallback(() => {
+    const current = sessionRef.current;
+    return current.isCurrentSessionConfirmed() && current.verifiedUserId === ownerIdRef.current;
+  }, []);
+  const waitForSessionConfirmation = useCallback(
+    (signal: AbortSignal) => {
+      if (signal.aborted) return Promise.resolve(false);
+      if (isCurrentSessionConfirmedForOwner()) return Promise.resolve(true);
+      const current = sessionRef.current;
+      if (current.phase !== 'verified' || current.verifiedUserId !== ownerIdRef.current)
+        return Promise.resolve(false);
+
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (confirmed: boolean) => {
+          if (settled) return;
+          settled = true;
+          sessionConfirmationWaitersRef.current.delete(finish);
+          signal.removeEventListener('abort', onAbort);
+          resolve(confirmed);
+        };
+        const onAbort = () => finish(false);
+        sessionConfirmationWaitersRef.current.add(finish);
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      });
+    },
+    [isCurrentSessionConfirmedForOwner]
+  );
 
   const publishSavedNote = useCallback(
     (note: NoteDetail, created: boolean) => {
@@ -115,8 +155,10 @@ export function useNoteAutosave({
           currentSession.ownerRevision === getCurrentOwnerRevision()
         );
       },
+      waitForSessionConfirmation,
+      isCurrentSessionConfirmed: isCurrentSessionConfirmedForOwner,
       onChange: (next) => {
-        if (discardedRef.current) return;
+        if (discardedRef.current || sessionDiscardedRef.current) return;
         if (
           sessionRef.current.epoch !== getCurrentSessionEpoch() ||
           sessionRef.current.ownerRevision !== getCurrentOwnerRevision()
@@ -159,8 +201,8 @@ export function useNoteAutosave({
   const attachmentQueue = useNoteAttachments({ ownerId, saveLane: coordinator, uploadQueue });
   const onImageRecoveryChange = useCallback(
     (imageRecovery: NoteImageRecoveryState | undefined) => {
+      if (discardedRef.current || sessionDiscardedRef.current) return;
       imageRecoveryRef.current = imageRecovery;
-      if (discardedRef.current) return;
       const current = coordinator.snapshot();
       if (current.hasUnsavedChanges || current.hasTagOnlyDraft || imageRecovery !== undefined) {
         const saveRecovery = coordinator.recoverySnapshot();
@@ -233,12 +275,98 @@ export function useNoteAutosave({
 
   useLayoutEffect(() => {
     sessionRef.current = session;
+    if (session.phase === 'verified' && session.verifiedUserId === ownerId) {
+      sessionDiscardedRef.current = false;
+    }
     recoveryRef.current = recoveryContext;
     ownerIdRef.current = ownerId;
     editorRouteRef.current = editorRoute;
     onCreatedRef.current = onCreated;
     onServerReconciledRef.current = onServerReconciled;
   }, [editorRoute, onCreated, onServerReconciled, ownerId, recoveryContext, session]);
+
+  useEffect(() => {
+    const sameVerifiedOwner = session.phase === 'verified' && session.verifiedUserId === ownerId;
+    const confirmed = sameVerifiedOwner && isCurrentSessionConfirmedForOwner();
+    if (!confirmed && sameVerifiedOwner) return;
+    for (const settle of sessionConfirmationWaitersRef.current) settle(confirmed);
+  }, [
+    isCurrentSessionConfirmedForOwner,
+    ownerId,
+    session.epoch,
+    session.phase,
+    session.sessionCheckPending,
+    session.verifiedUserId,
+  ]);
+
+  useEffect(() => {
+    const unregister = registerBeforeAndAfterRefresh?.({
+      beforeRefresh: () => {
+        const current = sessionRef.current;
+        refreshCaptureRef.current = {
+          ownerId: ownerIdRef.current,
+          ownerRevision: current.ownerRevision,
+          epoch: current.epoch,
+          editorRoute: editorRouteRef.current,
+        };
+      },
+      afterRefresh: (isCurrentRefresh) => {
+        const captured = refreshCaptureRef.current;
+        refreshCaptureRef.current = null;
+        if (!captured || !isCurrentRefresh()) return;
+        const current = sessionRef.current;
+        if (
+          ownerIdRef.current !== captured.ownerId ||
+          editorRouteRef.current !== captured.editorRoute ||
+          current.verifiedUserId !== captured.ownerId ||
+          current.ownerRevision !== captured.ownerRevision ||
+          current.epoch !== captured.epoch
+        ) {
+          return;
+        }
+        void coordinator.checkVersionAfterReturn(
+          () =>
+            isCurrentRefresh() &&
+            ownerIdRef.current === captured.ownerId &&
+            editorRouteRef.current === captured.editorRoute &&
+            sessionRef.current.verifiedUserId === captured.ownerId &&
+            sessionRef.current.ownerRevision === captured.ownerRevision &&
+            sessionRef.current.epoch === captured.epoch
+        );
+      },
+    });
+    return unregister;
+  }, [coordinator, registerBeforeAndAfterRefresh]);
+
+  useEffect(() => {
+    const explicitLogout =
+      observedExplicitLogoutRevisionRef.current !== session.explicitLogoutRevision;
+    const differentOwnerConfirmed =
+      session.phase === 'verified' && session.verifiedUserId !== ownerId;
+    const sameOwnerVerified = session.phase === 'verified' && session.verifiedUserId === ownerId;
+    if (!explicitLogout && !differentOwnerConfirmed) {
+      if (sameOwnerVerified) sessionDiscardedRef.current = false;
+      return;
+    }
+    if (explicitLogout) observedExplicitLogoutRevisionRef.current = session.explicitLogoutRevision;
+    sessionDiscardedRef.current = true;
+    discardAllAttachments();
+    discardAllImages();
+    coordinator.discardLocalChanges();
+    setSnapshotState(coordinator.snapshot());
+    imageRecoveryRef.current = undefined;
+    recoveryRef.current.discard();
+    if (sameOwnerVerified) sessionDiscardedRef.current = false;
+  }, [
+    coordinator,
+    discardAllAttachments,
+    discardAllImages,
+    ownerId,
+    recoveryContext,
+    session.explicitLogoutRevision,
+    session.phase,
+    session.verifiedUserId,
+  ]);
 
   useEffect(() => {
     if (session.phase === 'verified' && session.verifiedUserId === ownerId) {
@@ -256,7 +384,8 @@ export function useNoteAutosave({
       imageRecoveryRef.current = imageRecovery;
       if (
         (current.hasUnsavedChanges || current.hasTagOnlyDraft || imageRecovery) &&
-        !discardedRef.current
+        !discardedRef.current &&
+        !sessionDiscardedRef.current
       ) {
         const saveRecovery = coordinator.recoverySnapshot();
         recoveryRef.current.stash(
@@ -289,7 +418,8 @@ export function useNoteAutosave({
     [coordinator]
   );
   const completeLifecycleMutation = useCallback(
-    (note: NoteDetail | null) => coordinator.completeLifecycleMutation(note),
+    (note: NoteDetail | null, target?: { id: number; version: number }) =>
+      coordinator.completeLifecycleMutation(note, target),
     [coordinator]
   );
   const recoverLifecycleMutation = useCallback(
@@ -301,7 +431,7 @@ export function useNoteAutosave({
     [coordinator]
   );
   const cancelLifecycleMutation = useCallback(
-    () => coordinator.cancelLifecycleMutation(),
+    (target?: { id: number; version: number }) => coordinator.cancelLifecycleMutation(target),
     [coordinator]
   );
   const retry = useCallback(() => coordinator.retry(), [coordinator]);

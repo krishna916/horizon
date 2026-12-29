@@ -228,7 +228,7 @@ for (const viewport of [
 ] as const) {
   test(
     `Trash dialog stays open after session Retry click without deleting the Task at ${viewport.width}x${viewport.height}`,
-    { tag: ['@BUG-144.63'] },
+    { tag: ['@BUG-144.63', '@BUG-144.66'] },
     async ({ page }) => {
       const title = `Trash modal session ${viewport.width}`;
       const controls = await installPromptTask(page, title);
@@ -272,7 +272,7 @@ for (const viewport of [
 ] as const) {
   test(
     `unfinished checklist completion prompt stays role-visible and focused through Retry at ${viewport.width}x${viewport.height}`,
-    { tag: ['@BUG-144.63'] },
+    { tag: ['@BUG-144.63', '@BUG-144.66'] },
     async ({ page }) => {
       const title = `Completion modal session ${viewport.width}`;
       const checklist: ChecklistItem[] = [
@@ -330,7 +330,7 @@ for (const viewport of [
 ] as const) {
   test(
     `Note prompt returns to Stay after a failed session check at ${viewport.width}x${viewport.height}`,
-    { tag: ['@BUG-144.63'] },
+    { tag: ['@BUG-144.63', '@BUG-144.66'] },
     async ({ page }) => {
       const noteTitle = `Note modal session ${viewport.width}`;
       const fake = await installNotesFake(page, [{ title: noteTitle }]);
@@ -438,7 +438,7 @@ for (const field of ['title', 'description'] as const) {
 
 test(
   'a failed session Retry restores the Note file removal dialog and its focused Cancel control',
-  { tag: ['@BUG-144.63'] },
+  { tag: ['@BUG-144.63', '@BUG-144.66'] },
   async ({ page }) => {
     const filename = 'session-attachment.pdf';
     const fake = await installNotesFake(page, [
@@ -487,6 +487,23 @@ test(
     await expect(remove).toBeVisible();
     expect(fake.countRequests('DELETE', /\/notes\/1\/files\//)).toBe(0);
     await expectUiInvariants(page, { step: 'after Retry restores the Note file removal dialog' });
+  }
+);
+
+test(
+  'BUG-144.66 a failed session check focuses Retry and restores the Task title field and draft',
+  { tag: ['@BUG-144.66'] },
+  async ({ page }) => {
+    const title = 'Task field session failure';
+    const controls = await installPromptTask(page, title);
+    await openMockTask(page, title, { width: 1280, height: 800 });
+    const input = await openMockTitleEditor(page, title);
+    await input.fill('Unsaved title draft');
+    const retry = await failCurrentSessionCheck(page, controls.session);
+    await retrySessionByEnter(page, retry, input);
+    await expect(input).toHaveValue('Unsaved title draft');
+    await expect(input).toBeFocused();
+    await expectUiInvariants(page, { step: 'after retry restores the Task title draft' });
   }
 );
 

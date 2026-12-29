@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { AxiosError, type AxiosResponse } from 'axios';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -43,7 +43,10 @@ function renderDetail(rawId: string) {
   function Wrapper({ children }: { children: ReactNode }) {
     return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
   }
-  return render(<NoteDetailPage rawId={rawId} onBack={vi.fn()} />, { wrapper: Wrapper });
+  return {
+    ...render(<NoteDetailPage rawId={rawId} onBack={vi.fn()} />, { wrapper: Wrapper }),
+    queryClient,
+  };
 }
 
 describe('NoteDetailPage', () => {
@@ -94,6 +97,41 @@ describe('NoteDetailPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/couldn.t load this note/i);
     expect(screen.queryByText('sensitive server details')).toBeNull();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  it('keeps cached Note details through a failed background refresh and applies a later success', async () => {
+    const getSpy = vi
+      .spyOn(noteApi, 'get')
+      .mockResolvedValueOnce(detail() as never)
+      .mockRejectedValueOnce(new Error('temporary server failure'))
+      .mockResolvedValueOnce(detail({ title: 'Refreshed trip notes' }) as never);
+    const rendered = renderDetail('7');
+
+    expect(await screen.findByRole('heading', { name: 'Trip notes' })).toBeInTheDocument();
+    await act(async () => {
+      await rendered.queryClient.invalidateQueries({
+        queryKey: ['notes', 1, 'detail', 7],
+        exact: true,
+      });
+    });
+    rendered.rerender(<NoteDetailPage rawId="7" onBack={vi.fn()} />);
+
+    expect(screen.getByRole('heading', { name: 'Trip notes' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Note content')).toHaveTextContent('A read-only thought.');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await act(async () => {
+      await rendered.queryClient.invalidateQueries({
+        queryKey: ['notes', 1, 'detail', 7],
+        exact: true,
+      });
+    });
+    rendered.rerender(<NoteDetailPage rawId="7" onBack={vi.fn()} />);
+
+    expect(
+      await screen.findByRole('heading', { name: 'Refreshed trip notes' })
+    ).toBeInTheDocument();
+    expect(getSpy).toHaveBeenCalledTimes(3);
   });
 
   it('keeps archived notes readable without lifecycle or editing controls', async () => {

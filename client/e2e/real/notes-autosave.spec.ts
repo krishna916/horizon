@@ -1,6 +1,7 @@
 import { expect, test } from '../support/fixtures';
 import { pressAndExpectFocus } from '../support/keyboard';
-import { settleRequests } from '../support/network';
+import { holdRequest, settleRequests } from '../support/network';
+import { observePrivateContentVisibility } from '../support/session';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 test(
@@ -504,5 +505,52 @@ test(
     await expectUiInvariants(page, { step: 'after loading the latest Note version' });
     const saved = await api.getNote(seeded.id);
     expect(saved.note?.title).toBe('Remote');
+  }
+);
+
+test(
+  'BUG-144.69 refreshes a stale Note after return and keeps local text in the resulting conflict',
+  { tag: ['@BUG-144.69'] },
+  async ({ page, api }) => {
+    const seeded = await api.createNote({ title: 'Stale return base' });
+    await page.goto(`/notes/${seeded.id}`);
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await expect(title).toHaveValue('Stale return base');
+
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300_001));
+    const remoteUpdate = await api.updateNote(seeded.id, {
+      title: 'Remote after the cache went stale',
+      expectedVersion: seeded.version,
+    });
+    expect(remoteUpdate.status).toBe(200);
+    await title.fill('Local draft after quiet return');
+
+    const heldCheck = await holdRequest(page, '**/api/v1/users/me');
+    const finishVisibilityTrace = await observePrivateContentVisibility(page);
+    const userResponse = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+    );
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await heldCheck.seen;
+      await expect(page.getByTestId('private-content')).not.toHaveAttribute('inert');
+      await expect(title).toHaveValue('Local draft after quiet return');
+      heldCheck.released();
+      expect((await userResponse).status()).toBe(200);
+
+      await expect(
+        page.getByRole('button', { name: 'Keep my version', exact: true })
+      ).toBeVisible();
+      await expect(title).toHaveValue('Local draft after quiet return');
+      await expect(title).toBeFocused();
+      expect(await finishVisibilityTrace()).toBe(false);
+      await expectUiInvariants(page, {
+        step: 'after a stale return fetch found a newer Note version',
+        clockControlled: true,
+      });
+    } finally {
+      heldCheck.released();
+    }
   }
 );

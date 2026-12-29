@@ -3,7 +3,11 @@ import { test, expect } from '../support/fixtures';
 import type { ElementHandle, Locator, Page, Route } from '@playwright/test';
 import { pressAndExpectFocus } from '../support/keyboard';
 import { holdRequest } from '../support/network';
-import { expireSession, signOutThroughUi } from '../support/session';
+import {
+  expireSession,
+  observePrivateContentVisibility,
+  signOutThroughUi,
+} from '../support/session';
 import { taskOpenerName } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 import { nextEmail } from '../support/users';
@@ -103,11 +107,46 @@ async function returnFromSecondPage(
   options: {
     readonly blurActive?: boolean;
     readonly expectedOutcome?: 'exposed' | 'signed-out';
+    readonly failCheckThenRetry?: boolean;
+    readonly retryTo?: Locator;
     readonly whileHidden?: (page: Page) => Promise<void>;
+    readonly whileHeld?: (page: Page) => Promise<void>;
     readonly whileAway?: (secondPage: Page) => Promise<void>;
   } = {}
 ) {
-  const heldCheck = await holdRequest(page, '**/api/v1/users/me');
+  const heldCheck = options.failCheckThenRetry
+    ? null
+    : await holdRequest(page, '**/api/v1/users/me');
+  let releaseFailedCheck!: () => void;
+  let markFailedCheckStarted!: () => void;
+  let failNextCheck = true;
+  const failedCheckGate = new Promise<void>((resolve) => {
+    releaseFailedCheck = resolve;
+  });
+  const failedCheckStarted = new Promise<void>((resolve) => {
+    markFailedCheckStarted = resolve;
+  });
+  const failedCheckHandler = async (route: Route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    if (!failNextCheck) {
+      await route.fallback();
+      return;
+    }
+    failNextCheck = false;
+    markFailedCheckStarted();
+    await failedCheckGate;
+    await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+  };
+  const finishVisibilityTrace =
+    options.expectedOutcome === 'signed-out' || options.failCheckThenRetry
+      ? null
+      : await observePrivateContentVisibility(page);
+  if (options.failCheckThenRetry) {
+    await page.route('**/api/v1/users/me', failedCheckHandler);
+  }
   const secondPage = await page.context().newPage();
   try {
     await secondPage.goto('about:blank');
@@ -116,22 +155,65 @@ async function returnFromSecondPage(
     await dispatchTabReturnEvent(page, 'hidden');
     await options.whileAway?.(secondPage);
     await page.bringToFront();
+    const userResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/v1/users/me' &&
+        response.request().method() === 'GET'
+    );
     await dispatchTabReturnEvent(page, 'visible');
-    await heldCheck.seen;
-    await expect(page.getByTestId('private-content')).toHaveAttribute('inert');
-    if (options.blurActive) {
-      await page.evaluate(() => {
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    if (heldCheck) {
+      await heldCheck.seen;
+      if (options.expectedOutcome !== 'signed-out') {
+        await expect(page.getByTestId('private-content')).not.toHaveAttribute('inert');
+        await expect(page.getByTestId('private-content')).not.toHaveAttribute(
+          'aria-hidden',
+          'true'
+        );
+        await options.whileHeld?.(page);
+      }
+      if (options.blurActive) {
+        await page.evaluate(() => {
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        });
+      }
+      heldCheck.released();
+      const status = (await userResponse).status();
+      expect(status).toBe(options.expectedOutcome === 'signed-out' ? 401 : 200);
+      if (finishVisibilityTrace) {
+        expect(await finishVisibilityTrace()).toBe(false);
+      }
+    } else {
+      await failedCheckStarted;
+      releaseFailedCheck();
+      expect((await userResponse).status()).toBe(503);
+      await expect(page.getByTestId('private-content')).toHaveAttribute('inert');
+      await options.whileHidden?.(page);
+      await expectUiInvariants(page, {
+        step: 'while a failed same-owner return check hides the page',
+        allowBodyFocus: true,
       });
+      const retry = page.getByRole('button', {
+        name: 'Retry session verification',
+        exact: true,
+      });
+      await expect(retry).toBeFocused();
+      if (!options.retryTo) throw new Error('A failed return check must name its focus target.');
+      await page.unroute('**/api/v1/users/me', failedCheckHandler);
+      const retriedUserResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === '/api/v1/users/me' &&
+          response.request().method() === 'GET'
+      );
+      await pressAndExpectFocus(page, 'Enter', options.retryTo, {
+        target: retry,
+        step: 'after retrying a failed return check',
+      });
+      expect((await retriedUserResponse).status()).toBe(200);
     }
-    await options.whileHidden?.(page);
-    await expect(page.locator('body')).toBeFocused();
-    await expectUiInvariants(page, {
-      step: 'while same-owner session verification hides the page after tab return',
-      allowBodyFocus: true,
-    });
   } finally {
-    heldCheck.released();
+    heldCheck?.released();
+    releaseFailedCheck();
+    await secondPage.close();
   }
   if (options.expectedOutcome === 'signed-out') {
     await expect(page).toHaveURL(/\/login$/);
@@ -907,8 +989,8 @@ test(
 );
 
 test(
-  'BUG-144.19 restores the focused Task row after tab return',
-  { tag: ['@BUG-144.19'] },
+  'BUG-144.65 keeps the focused Task row exposed and focused during a successful return check',
+  { tag: ['@BUG-144.19', '@BUG-144.65'] },
   async ({ api, page }) => {
     const task = await api.createTask({ title: 'Tab return Task row' });
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -921,13 +1003,412 @@ test(
     await returnFromSecondPage(page);
 
     await expect(row).toBeFocused();
-    await expectUiInvariants(page, { step: 'after restoring a Task row after tab return' });
+    await expectUiInvariants(page, { step: 'after the successful Task row return check' });
+  }
+);
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 768, height: 844 },
+  { width: 800, height: 844 },
+  { width: 1280, height: 900 },
+  { width: 1280, height: 360 },
+]) {
+  test(
+    `BUG-144.65 keeps Task typing usable through a held return check at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.65'] },
+    async ({ owner, page }) => {
+      void owner;
+      await page.setViewportSize(viewport);
+      await page.goto('/tasks');
+      const openCreate = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+      const title = page.getByRole('textbox', { name: 'Title', exact: true });
+      await openCreate.focus();
+      await pressAndExpectFocus(page, 'Enter', title, {
+        target: openCreate,
+        step: `opening Task creation at ${viewport.width}x${viewport.height}`,
+      });
+      await title.fill('Before ');
+      await title.evaluate((element: HTMLInputElement) =>
+        element.setSelectionRange(element.value.length, element.value.length)
+      );
+
+      await returnFromSecondPage(page, {
+        whileHeld: async () => {
+          await expect(title).toBeFocused();
+          await page.keyboard.type('during return');
+          await expect(title).toHaveValue('Before during return');
+          await expectUiInvariants(page, {
+            step: `typing in Task creation during the held return at ${viewport.width}x${viewport.height}`,
+          });
+        },
+      });
+
+      await expect(title).toBeFocused();
+      await expect(title).toHaveValue('Before during return');
+      await expectUiInvariants(page, {
+        step: `after Task typing continued at ${viewport.width}x${viewport.height}`,
+      });
+    }
+  );
+}
+
+for (const viewport of [
+  { width: 390, height: 800 },
+  { width: 768, height: 844 },
+  { width: 800, height: 844 },
+  { width: 1280, height: 900 },
+  { width: 1280, height: 360 },
+]) {
+  test(
+    `BUG-144.65 keeps Task details, Notes and the Note editor usable at ${viewport.width}x${viewport.height}`,
+    { tag: ['@BUG-144.65'] },
+    async ({ api, page }) => {
+      const task = await api.createTask({ title: 'Quiet return Task detail' });
+      const note = await api.createNote({ title: 'Quiet return Note', content: noteDocument() });
+      await page.setViewportSize(viewport);
+
+      await page.goto(`/tasks/${task.id}`);
+      const titleRead = taskTitleReadButton(page, task.title);
+      const title = page.getByRole('textbox', { name: 'Title', exact: true });
+      await titleRead.focus();
+      await pressAndExpectFocus(page, 'Enter', title, {
+        target: titleRead,
+        step: `opening Task title at ${viewport.width}x${viewport.height}`,
+      });
+      await title.fill('Before ');
+      await title.evaluate((element: HTMLTextAreaElement) =>
+        element.setSelectionRange(element.value.length, element.value.length)
+      );
+      await returnFromSecondPage(page, {
+        whileHeld: async () => {
+          await expect(title).toBeFocused();
+          expect(
+            await title.evaluate((element: HTMLTextAreaElement) => [
+              element.selectionStart,
+              element.selectionEnd,
+            ])
+          ).toEqual([7, 7]);
+          await page.keyboard.type('during return');
+          await expect(title).toHaveValue('Before during return');
+        },
+      });
+      await expect(title).toBeFocused();
+      await pressAndExpectFocus(page, 'Enter', titleRead, {
+        target: page.getByRole('button', { name: 'Cancel', exact: true }),
+        step: `canceling Task title edit at ${viewport.width}x${viewport.height}`,
+      });
+
+      await page.goto('/notes');
+      const noteLink = page.getByRole('link', { name: note.title! });
+      await expect(noteLink).toBeVisible();
+      await noteLink.focus();
+      await returnFromSecondPage(page, {
+        whileHeld: async () => expect(noteLink).toBeFocused(),
+      });
+      await expect(noteLink).toBeFocused();
+
+      await page.goto(`/notes/${note.id}`);
+      const editor = page.getByLabel('Note content editor', { exact: true });
+      await editor.focus();
+      await returnFromSecondPage(page, {
+        whileHeld: async () => expect(editor).toBeFocused(),
+      });
+      await expect(editor).toBeFocused();
+    }
+  );
+}
+
+test(
+  'BUG-144.65 keeps an open Task dialog and its exact focus target during a held return check',
+  { tag: ['@BUG-144.65'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Quiet return open Task dialog' });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/tasks/${task.id}`);
+    const moveToTrash = page.getByRole('button', { name: 'Move to Trash', exact: true });
+    await moveToTrash.focus();
+    const cancel = page.getByRole('alertdialog').getByRole('button', {
+      name: 'Cancel',
+      exact: true,
+    });
+    await pressAndExpectFocus(page, 'Enter', cancel, {
+      target: moveToTrash,
+      step: 'opening the Task dialog before the quiet return',
+    });
+
+    await returnFromSecondPage(page, {
+      whileHeld: async () => {
+        await expect(page.getByRole('alertdialog')).toBeVisible();
+        await expect(cancel).toBeFocused();
+      },
+    });
+
+    await expect(page.getByRole('alertdialog')).toBeVisible();
+    await expect(cancel).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after the successful return with the Task dialog open',
+    });
   }
 );
 
 test(
-  'BUG-144.19 restores the Task title editor and caret after returning from another page',
-  { tag: ['@BUG-144.19'] },
+  'BUG-144.65 keeps long Task and Note lists at their scroll positions during a held return check',
+  { tag: ['@BUG-144.65'] },
+  async ({ api, page }) => {
+    const tasks = [];
+    for (let index = 0; index < 40; index += 1) {
+      tasks.push(await api.createTask({ title: `Long return Task ${index} ${randomUUID()}` }));
+    }
+    const notes = await seedNotes(api, 'Long return Note', 40);
+    await page.setViewportSize({ width: 1280, height: 360 });
+    await page.goto('/tasks');
+    const taskPane = page.getByTestId('task-list-pane');
+    await expect(
+      taskPane.getByRole('button', { name: taskOpenerName(tasks[35]!), exact: true })
+    ).toBeVisible();
+    await taskPane.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    const taskRow = taskPane.getByRole('button', {
+      name: taskOpenerName(tasks[35]!),
+      exact: true,
+    });
+    await taskRow.focus();
+    const taskScrollTop = await taskPane.evaluate((element) => element.scrollTop);
+    await returnFromSecondPage(page);
+    await expect(taskRow).toBeFocused();
+    expect(await taskPane.evaluate((element) => element.scrollTop)).toBe(taskScrollTop);
+
+    await loadNotesListPage(page, 40);
+    const main = page.locator('main');
+    await main.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    const noteLink = main.getByRole('link', { name: notes[35]!.title! });
+    await noteLink.focus();
+    const noteScrollTop = await main.evaluate((element) => element.scrollTop);
+    await returnFromSecondPage(page);
+    await expect(noteLink).toBeFocused();
+    expect(await main.evaluate((element) => element.scrollTop)).toBe(noteScrollTop);
+  }
+);
+
+test(
+  'BUG-144.69 keeps a Task title draft when stale data refreshes while typing',
+  { tag: ['@BUG-144.69'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Task stale return base' });
+    await page.goto(`/tasks/${task.id}`);
+    const titleRead = taskTitleReadButton(page, task.title);
+    const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+    await titleRead.focus();
+    await pressAndExpectFocus(page, 'Enter', titleInput, {
+      target: titleRead,
+      step: 'opening the Task title before aging its cached detail',
+    });
+
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300_001));
+    await api.updateTask(task.id, { title: 'Remote Task title after stale time' });
+    await titleInput.fill('Local Task title');
+
+    const heldCheck = await holdRequest(page, '**/api/v1/users/me');
+    const heldRefresh = await holdRequest(page, `**/api/v1/tasks/${task.id}`, 0, 'GET');
+    const finishVisibilityTrace = await observePrivateContentVisibility(page);
+    const userResponse = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+    );
+    const taskRefreshResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/tasks/${task.id}` &&
+        response.request().method() === 'GET'
+    );
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await heldCheck.seen;
+      heldCheck.released();
+      expect((await userResponse).status()).toBe(200);
+      await heldRefresh.seen;
+      await page.keyboard.type(' while the refresh is held');
+      await expect(titleInput).toHaveValue('Local Task title while the refresh is held');
+      heldRefresh.released();
+      expect((await taskRefreshResponse).status()).toBe(200);
+      await (await taskRefreshResponse).finished();
+      await page.clock.runFor(100);
+      await expect(titleInput).toHaveValue('Local Task title while the refresh is held');
+      await expect(titleInput).toBeFocused();
+      expect(await finishVisibilityTrace()).toBe(false);
+      await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+      const refreshedTitle = page.locator('[data-task-field-read="title"]');
+      await expect(refreshedTitle).toHaveText('Remote Task title after stale time');
+      await expect(refreshedTitle).toBeFocused();
+      await expectUiInvariants(page, {
+        step: 'after the stale Task detail refresh landed during title typing',
+        clockControlled: true,
+      });
+    } finally {
+      heldCheck.released();
+      heldRefresh.released();
+    }
+  }
+);
+
+test(
+  'BUG-144.69 applies a stale Task refresh while the Task description is being typed',
+  { tag: ['@BUG-144.69'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({
+      title: 'Task description stale base',
+      description: noteDocument('Original Task description'),
+    });
+    await page.goto(`/tasks/${task.id}`);
+    const editDescription = page.getByRole('button', {
+      name: 'Edit task description',
+      exact: true,
+    });
+    const editor = page.getByLabel('Task description editor', { exact: true });
+    await pressAndExpectFocus(page, 'Enter', editor, {
+      target: editDescription,
+      step: 'opening the Task description before aging its cached detail',
+    });
+
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300_001));
+    await api.updateTask(task.id, { title: 'Remote title after the Task detail went stale' });
+    await editor.fill('Local description');
+
+    const heldCheck = await holdRequest(page, '**/api/v1/users/me');
+    const heldRefresh = await holdRequest(page, `**/api/v1/tasks/${task.id}`, 0, 'GET');
+    const finishVisibilityTrace = await observePrivateContentVisibility(page);
+    const userResponse = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+    );
+    const taskRefreshResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/tasks/${task.id}` &&
+        response.request().method() === 'GET'
+    );
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await heldCheck.seen;
+      heldCheck.released();
+      expect((await userResponse).status()).toBe(200);
+      await heldRefresh.seen;
+      await page.keyboard.type(' while the refresh is held');
+      await expect(editor).toContainText('Local description while the refresh is held');
+      heldRefresh.released();
+      expect((await taskRefreshResponse).status()).toBe(200);
+      await (await taskRefreshResponse).finished();
+      await page.clock.runFor(100);
+      await expect(editor).toContainText('Local description while the refresh is held');
+      await expect(editor).toBeFocused();
+      await expect(
+        page.getByRole('button', {
+          name: 'Task title: Remote title after the Task detail went stale',
+          exact: true,
+        })
+      ).toBeVisible();
+      expect(await finishVisibilityTrace()).toBe(false);
+      await expectUiInvariants(page, {
+        step: 'after the stale Task refresh landed during description typing',
+        clockControlled: true,
+      });
+    } finally {
+      heldCheck.released();
+      heldRefresh.released();
+    }
+  }
+);
+
+test(
+  'BUG-144.69 keeps the Task title, caret and focus after one stale detail GET fails',
+  { tag: ['@BUG-144.69'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Task failed stale refresh base' });
+    await page.goto(`/tasks/${task.id}`);
+    const titleRead = taskTitleReadButton(page, task.title);
+    const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+    await expect(titleRead).toBeVisible();
+    await titleRead.focus();
+    await pressAndExpectFocus(page, 'Enter', titleInput, {
+      target: titleRead,
+      step: 'opening the Task title before its stale GET fails',
+    });
+
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300_001));
+    await titleInput.fill('Local title before failed refresh');
+    await titleInput.evaluate((element: HTMLInputElement) => element.setSelectionRange(8, 8));
+
+    let releaseFailedRefresh!: () => void;
+    let markFailedRefreshStarted!: () => void;
+    const failedRefreshGate = new Promise<void>((resolve) => {
+      releaseFailedRefresh = resolve;
+    });
+    const failedRefreshStarted = new Promise<void>((resolve) => {
+      markFailedRefreshStarted = resolve;
+    });
+    let failedRefreshCount = 0;
+    await page.route(`**/api/v1/tasks/${task.id}`, async (route) => {
+      if (route.request().method() !== 'GET' || failedRefreshCount > 0) {
+        await route.fallback();
+        return;
+      }
+      failedRefreshCount += 1;
+      markFailedRefreshStarted();
+      await failedRefreshGate;
+      await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+    });
+    const finishVisibilityTrace = await observePrivateContentVisibility(page);
+    const userResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/v1/users/me' &&
+        response.request().method() === 'GET'
+    );
+    const taskRefreshResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/tasks/${task.id}` &&
+        response.request().method() === 'GET'
+    );
+    try {
+      await dispatchTabReturnEvent(page, 'hidden');
+      await dispatchTabReturnEvent(page, 'visible');
+      expect((await userResponse).status()).toBe(200);
+      await failedRefreshStarted;
+      await expect(titleInput).toHaveValue('Local title before failed refresh');
+      await expect(titleInput).toBeFocused();
+      releaseFailedRefresh();
+
+      expect((await taskRefreshResponse).status()).toBe(503);
+      await (await taskRefreshResponse).finished();
+      await page.clock.runFor(100);
+      await expect(titleInput).toBeVisible();
+      await expect(titleInput).toHaveValue('Local title before failed refresh');
+      await expect(titleInput).toBeFocused();
+      expect(
+        await titleInput.evaluate((element: HTMLInputElement) => [
+          element.selectionStart,
+          element.selectionEnd,
+        ])
+      ).toEqual([8, 8]);
+      expect(failedRefreshCount).toBe(1);
+      expect(await finishVisibilityTrace()).toBe(false);
+      await expect(page.getByRole('button', { name: 'Retry task details' })).toHaveCount(0);
+      await expectUiInvariants(page, {
+        step: 'after the stale Task detail GET failed once',
+        clockControlled: true,
+      });
+    } finally {
+      releaseFailedRefresh();
+      await page.unroute(`**/api/v1/tasks/${task.id}`);
+    }
+  }
+);
+
+test(
+  'BUG-144.65 keeps the Task title editor and caret during a successful return check',
+  { tag: ['@BUG-144.19', '@BUG-144.65'] },
   async ({ api, page }) => {
     const task = await api.createTask({ title: 'Tab return Task title' });
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -960,8 +1441,8 @@ test(
 );
 
 test(
-  'BUG-144.19 restores the Task create Title field and its draft after tab return',
-  { tag: ['@BUG-144.19'] },
+  'BUG-144.65 keeps the Task create Title field and draft during a successful return check',
+  { tag: ['@BUG-144.19', '@BUG-144.65'] },
   async ({ owner, page }) => {
     void owner;
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -994,8 +1475,8 @@ test(
 );
 
 test(
-  'BUG-144.19 restores Add checklist item and its draft after tab return',
-  { tag: ['@BUG-144.19'] },
+  'BUG-144.65 keeps Add checklist item and its draft during a successful return check',
+  { tag: ['@BUG-144.19', '@BUG-144.65'] },
   async ({ api, page }) => {
     const task = await api.createTask({ title: 'Tab return checklist item' });
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -1018,8 +1499,8 @@ test(
 );
 
 test(
-  'BUG-144.19 restores the Note title field and its draft after tab return',
-  { tag: ['@BUG-144.19'] },
+  'BUG-144.65 keeps the Note title and draft during a successful return check',
+  { tag: ['@BUG-144.19', '@BUG-144.65'] },
   async ({ api, page }) => {
     const note = await api.createNote({
       title: 'Tab return Note title',
@@ -1049,8 +1530,8 @@ test(
 );
 
 test(
-  'BUG-144.19 restores the TipTap body caret and draft after tab return',
-  { tag: ['@BUG-144.19'] },
+  'BUG-144.65 keeps the Note body caret and draft during a successful return check',
+  { tag: ['@BUG-144.19', '@BUG-144.65'] },
   async ({ api, page }) => {
     const note = await api.createNote({
       title: 'Tab return Note body',
@@ -1075,8 +1556,8 @@ test(
 );
 
 test(
-  'BUG-144.19 restores the Note card and sidebar link after tab return',
-  { tag: ['@BUG-144.19'] },
+  'BUG-144.65 keeps the Note card and sidebar link focused during successful return checks',
+  { tag: ['@BUG-144.19', '@BUG-144.65'] },
   async ({ api, page }) => {
     const note = await api.createNote({
       title: 'Tab return Note card',
@@ -1101,8 +1582,165 @@ test(
   }
 );
 
+for (const restoreCase of [
+  'Task row',
+  'Task title caret',
+  'Task create draft',
+  'checklist item',
+  'Note title',
+  'Note body caret',
+  'Note card',
+  'drawer trigger',
+] as const) {
+  test(
+    `BUG-144.19 restores the ${restoreCase} after a failed return check and Retry`,
+    { tag: ['@BUG-144.19', '@BUG-144.66'] },
+    async ({ api, page }) => {
+      let retryTo: Locator;
+      let afterRetry = async () => {};
+
+      if (restoreCase === 'Task row') {
+        const task = await api.createTask({ title: 'Failed return Task row' });
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.goto('/tasks');
+        retryTo = page.getByRole('button', { name: taskOpenerName(task) });
+        await expect(retryTo).toBeVisible();
+        await retryTo.focus();
+      } else if (restoreCase === 'Task title caret') {
+        const task = await api.createTask({ title: 'Failed return Task title' });
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.goto(`/tasks/${task.id}`);
+        const titleRead = taskTitleReadButton(page, task.title);
+        const title = page.getByRole('textbox', { name: 'Title', exact: true });
+        await titleRead.focus();
+        await pressAndExpectFocus(page, 'Enter', title, { target: titleRead });
+        await title.fill('Before ');
+        await title.evaluate((element: HTMLTextAreaElement) =>
+          element.setSelectionRange(element.value.length, element.value.length)
+        );
+        retryTo = title;
+        afterRetry = async () => {
+          await expect(title).toHaveValue('Before ');
+          expect(
+            await title.evaluate((element: HTMLTextAreaElement) => element.selectionStart)
+          ).toBe(7);
+          await page.keyboard.type('After');
+          await expect(title).toHaveValue('Before After');
+        };
+      } else if (restoreCase === 'Task create draft') {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.goto('/tasks');
+        const opener = page.getByRole('button', { name: 'Add a task to Active…', exact: true });
+        const title = page.getByRole('textbox', { name: 'Title', exact: true });
+        await opener.focus();
+        await pressAndExpectFocus(page, 'Enter', title, { target: opener });
+        await title.fill('Before ');
+        await title.evaluate((element: HTMLTextAreaElement) =>
+          element.setSelectionRange(element.value.length, element.value.length)
+        );
+        retryTo = title;
+        afterRetry = async () => {
+          await expect(title).toHaveValue('Before ');
+          expect(
+            await title.evaluate((element: HTMLTextAreaElement) => element.selectionStart)
+          ).toBe(7);
+          await page.keyboard.type('After');
+          await expect(title).toHaveValue('Before After');
+        };
+      } else if (restoreCase === 'checklist item') {
+        const task = await api.createTask({ title: 'Failed return checklist item' });
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.goto(`/tasks?task=${task.id}`);
+        const item = page.getByRole('textbox', { name: 'Add checklist item', exact: true });
+        await expect(item).toBeVisible();
+        await item.focus();
+        await page.keyboard.type('Before ');
+        retryTo = item;
+        afterRetry = async () => {
+          await expect(item).toHaveValue('Before ');
+          expect(await item.evaluate((element: HTMLInputElement) => element.selectionStart)).toBe(
+            7
+          );
+          await page.keyboard.type('After');
+          await expect(item).toHaveValue('Before After');
+        };
+      } else if (restoreCase === 'Note title') {
+        const note = await api.createNote({
+          title: 'Failed return Note title',
+          content: noteDocument(),
+        });
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.goto(`/notes/${note.id}`);
+        const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+        await title.fill('Before ');
+        await title.evaluate((element: HTMLInputElement) =>
+          element.setSelectionRange(element.value.length, element.value.length)
+        );
+        retryTo = title;
+        afterRetry = async () => {
+          await expect(title).toHaveValue('Before ');
+          expect(await title.evaluate((element: HTMLInputElement) => element.selectionStart)).toBe(
+            7
+          );
+          await page.keyboard.type('After');
+          await expect(title).toHaveValue('Before After');
+        };
+      } else if (restoreCase === 'Note body caret') {
+        const note = await api.createNote({
+          title: 'Failed return Note body',
+          content: noteDocument(),
+        });
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.goto(`/notes/${note.id}`);
+        const editor = page.getByLabel('Note content editor', { exact: true });
+        await editor.focus();
+        await page.keyboard.type('Before ');
+        retryTo = editor;
+        afterRetry = async () => {
+          await expect(editor).toContainText('Before ');
+          await page.keyboard.type('After');
+          await expect(editor).toContainText('Before After');
+        };
+      } else if (restoreCase === 'Note card') {
+        const note = await api.createNote({
+          title: 'Failed return Note card',
+          content: noteDocument(),
+        });
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.goto('/notes');
+        retryTo = page.locator(`[data-note-id="${note.id}"] a[href]`);
+        await expect(retryTo).toBeVisible();
+        await retryTo.focus();
+      } else {
+        await page.setViewportSize({ width: 390, height: 800 });
+        await page.goto('/tasks');
+        const trigger = page.getByRole('button', { name: 'Open navigation', exact: true });
+        const close = page
+          .getByRole('dialog', { name: 'Navigation', exact: true })
+          .getByRole('button', { name: 'Close navigation', exact: true });
+        await trigger.focus();
+        await pressAndExpectFocus(page, 'Enter', close, { target: trigger });
+        retryTo = trigger;
+        afterRetry = async () => {
+          await expect(page.getByRole('dialog', { name: 'Navigation', exact: true })).toHaveCount(
+            0
+          );
+        };
+      }
+
+      await expectUiInvariants(page, {
+        step: `before failed return focus restore: ${restoreCase}`,
+      });
+      await returnFromSecondPage(page, { failCheckThenRetry: true, retryTo });
+      await expect(retryTo).toBeFocused();
+      await afterRetry();
+      await expectUiInvariants(page, { step: `after failed return focus restore: ${restoreCase}` });
+    }
+  );
+}
+
 test(
-  'BUG-144.19 keeps an open Radix Task dialog focused inside the dialog after tab return',
+  'BUG-144.19 restores a Task dialog target after a failed return check',
   { tag: ['@BUG-144.19'] },
   async ({ api, page }) => {
     const task = await api.createTask({ title: 'Tab return Task dialog' });
@@ -1121,7 +1759,11 @@ test(
     });
     await expectUiInvariants(page, { step: 'after opening the Task trash dialog' });
 
-    await returnFromSecondPage(page, { blurActive: true });
+    await returnFromSecondPage(page, {
+      failCheckThenRetry: true,
+      retryTo: cancel,
+      whileHidden: async () => expect(page.locator('[role="alertdialog"]')).toHaveCount(1),
+    });
 
     await expect(cancel).toBeFocused();
     await expectUiInvariants(page, { step: 'after restoring focus inside the Task trash dialog' });
@@ -1129,8 +1771,8 @@ test(
 );
 
 test(
-  'BUG-144.19 closes the navigation drawer and focuses its trigger after tab return',
-  { tag: ['@BUG-144.19'] },
+  'BUG-144.65 keeps the open navigation drawer and its focused Close control during return',
+  { tag: ['@BUG-144.19', '@BUG-144.65'] },
   async ({ api, page }) => {
     await api.createTask({ title: 'Tab return navigation drawer' });
     await page.setViewportSize({ width: 390, height: 800 });
@@ -1146,17 +1788,19 @@ test(
     });
     await expectUiInvariants(page, { step: 'after opening the navigation drawer' });
 
-    await returnFromSecondPage(page, { blurActive: true });
+    await returnFromSecondPage(page);
 
-    await expect(drawer).toHaveCount(0);
-    await expect(trigger).toBeFocused();
-    await expectUiInvariants(page, { step: 'after closing the drawer on tab return' });
+    await expect(drawer).toBeVisible();
+    await expect(close).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after keeping the drawer open on a successful return',
+    });
   }
 );
 
 test(
   'BUG-144.19 hides the native Note leave guard during tab return and restores Stay',
-  { tag: ['@BUG-144.19'] },
+  { tag: ['@BUG-144.19', '@BUG-144.66'] },
   async ({ owner, page }) => {
     void owner;
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -1177,6 +1821,8 @@ test(
     await expectUiInvariants(page, { step: 'after opening the native Note leave guard' });
 
     await returnFromSecondPage(page, {
+      failCheckThenRetry: true,
+      retryTo: stay,
       whileHidden: async (currentPage) => {
         await expect(currentPage.locator('dialog[open]')).toHaveCount(0);
       },
@@ -1228,6 +1874,8 @@ test(
     if (!backHandle) throw new Error('Back to Tasks must remain mounted during tab return.');
 
     await returnFromSecondPage(page, {
+      failCheckThenRetry: true,
+      retryTo: back,
       whileHidden: () => waitUntilTransitionedOutOfView(backHandle),
     });
 
@@ -1248,6 +1896,8 @@ test(
     const openerHandle = await opener.elementHandle();
     if (!openerHandle) throw new Error('The create opener must remain mounted during tab return.');
     await returnFromSecondPage(page, {
+      failCheckThenRetry: true,
+      retryTo: opener,
       whileHidden: () => waitUntilTransitionedOutOfView(openerHandle),
     });
     await expect(opener).toBeFocused();
@@ -1267,6 +1917,8 @@ test(
       const targetHandle = await target.elementHandle();
       if (!targetHandle) throw new Error('A create control must remain mounted during tab return.');
       await returnFromSecondPage(page, {
+        failCheckThenRetry: true,
+        retryTo: target,
         whileHidden: () => waitUntilTransitionedOutOfView(targetHandle),
       });
       await expect(target).toBeFocused();
@@ -1292,6 +1944,8 @@ test(
       const targetHandle = await target.elementHandle();
       if (!targetHandle) throw new Error(`${label} must remain mounted during tab return.`);
       await returnFromSecondPage(page, {
+        failCheckThenRetry: true,
+        retryTo: target,
         whileHidden: () => waitUntilTransitionedOutOfView(targetHandle),
       });
       await expect(target).toBeFocused();
@@ -1320,6 +1974,8 @@ test(
     const targetHandle = await target.elementHandle();
     if (!targetHandle) throw new Error('The switch must remain mounted during tab return.');
     await returnFromSecondPage(page, {
+      failCheckThenRetry: true,
+      retryTo: target,
       whileHidden: () => waitUntilTransitionedOutOfView(targetHandle),
     });
 
@@ -1368,6 +2024,8 @@ async function expectStableNotesControlAfterTabReturn(page: Page, selector: stri
   if (!original) throw new Error(`Could not hold the original Notes control: ${selector}`);
   await target.focus();
   await returnFromSecondPage(page, {
+    failCheckThenRetry: true,
+    retryTo: page.locator(selector).first(),
     whileHidden: () => waitUntilDetached(original),
   });
 

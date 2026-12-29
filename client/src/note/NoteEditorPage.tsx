@@ -64,7 +64,7 @@ function hasExistingNoteLoadError(
   routeNoteId: string | null,
   query: ReturnType<typeof useNoteDetail>
 ) {
-  return routeNoteId !== null && (query.isError || !query.data);
+  return routeNoteId !== null && !query.data;
 }
 
 function statusText(snapshot: {
@@ -162,7 +162,7 @@ export function NoteEditorPage({
     resolvePageFocusTarget,
     phase === 'verified' &&
       userId !== undefined &&
-      (routeNoteId === null || query.isSuccess || query.isError)
+      (routeNoteId === null || query.data !== undefined || query.isError)
   );
   const retainedRecovery =
     userId === undefined ? null : recoveryContext.peekForVerifiedOwner(userId);
@@ -411,8 +411,9 @@ function ActiveNoteEditor({
     setActionPending(true);
     let prepared = false;
     let succeeded = false;
+    let preparedTarget: Awaited<ReturnType<typeof prepareLifecycleMutation>> = null;
     try {
-      const preparedTarget = await prepareLifecycleMutation();
+      preparedTarget = await prepareLifecycleMutation();
       if (!preparedTarget) return false;
       prepared = true;
       if (
@@ -421,7 +422,7 @@ function ActiveNoteEditor({
         (preparedTarget.id !== retryTarget.id || preparedTarget.version !== retryTarget.version)
       ) {
         prepared = false;
-        cancelLifecycleMutation();
+        cancelLifecycleMutation(preparedTarget);
         setLifecycleRetryError(
           'This note changed elsewhere. Review the latest version before trying again.'
         );
@@ -438,18 +439,18 @@ function ActiveNoteEditor({
       );
       if (result?.kind === 'note') {
         setLocalLifecycleNote(result.note);
-        completeLifecycleMutation(result.note);
+        completeLifecycleMutation(result.note, preparedTarget);
         succeeded = true;
       } else if (result?.kind === 'deleted') {
-        completeLifecycleMutation(null);
+        completeLifecycleMutation(null, preparedTarget);
         await onBack({ focusCollection: true });
         succeeded = true;
       } else {
         const outcomeUnknown = lifecycle.stateFor(ownerId, preparedTarget.id).outcomeUnknown;
-        if (!outcomeUnknown) cancelLifecycleMutation();
+        if (!outcomeUnknown) cancelLifecycleMutation(preparedTarget);
       }
     } catch {
-      if (prepared) cancelLifecycleMutation();
+      if (prepared && preparedTarget) cancelLifecycleMutation(preparedTarget);
     } finally {
       actionPendingRef.current = false;
       setActionPending(false);
