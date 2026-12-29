@@ -61,9 +61,6 @@ export function useNoteAutosave({
   const discardedRef = useRef(false);
   const observedExplicitLogoutRevisionRef = useRef(session.explicitLogoutRevision);
   const imageRecoveryRef = useRef<NoteImageRecoveryState | undefined>(recovery?.imageRecovery);
-  const imageRecoverySnapshotKnownRef = useRef(false);
-  const imageRecoveryCapturedForSessionRef = useRef(false);
-  const imageRecoveryLogoutRevisionRef = useRef(session.explicitLogoutRevision);
   const [snapshotState, setSnapshotState] = useState<NoteSaveSnapshot | null>(null);
   const [uploadQueue] = useState(() => new NoteFileUploadQueue());
 
@@ -204,9 +201,6 @@ export function useNoteAutosave({
   const onImageRecoveryChange = useCallback(
     (imageRecovery: NoteImageRecoveryState | undefined) => {
       imageRecoveryRef.current = imageRecovery;
-      imageRecoverySnapshotKnownRef.current = true;
-      imageRecoveryCapturedForSessionRef.current = sessionRef.current.phase !== 'verified';
-      imageRecoveryLogoutRevisionRef.current = sessionRef.current.explicitLogoutRevision;
       if (discardedRef.current) return;
       const current = coordinator.snapshot();
       if (current.hasUnsavedChanges || current.hasTagOnlyDraft || imageRecovery !== undefined) {
@@ -351,10 +345,8 @@ export function useNoteAutosave({
     discardAllImages();
     coordinator.discardLocalChanges();
     imageRecoveryRef.current = undefined;
-    imageRecoverySnapshotKnownRef.current = false;
-    imageRecoveryCapturedForSessionRef.current = false;
-    imageRecoveryLogoutRevisionRef.current = session.explicitLogoutRevision;
     recoveryRef.current.discard();
+    discardedRef.current = true;
   }, [
     coordinator,
     discardAllAttachments,
@@ -378,18 +370,7 @@ export function useNoteAutosave({
     const lifecycle = ++lifecycleRef.current;
     return () => {
       const current = coordinator.snapshot();
-      const canKeepImageRecovery =
-        imageRecoveryLogoutRevisionRef.current === sessionRef.current.explicitLogoutRevision;
-      const differentOwnerVerified =
-        sessionRef.current.phase === 'verified' &&
-        sessionRef.current.verifiedUserId !== ownerIdRef.current;
-      let imageRecovery: NoteImageRecoveryState | undefined;
-      if (canKeepImageRecovery && !differentOwnerVerified) {
-        imageRecovery =
-          imageRecoveryCapturedForSessionRef.current || !imageRecoverySnapshotKnownRef.current
-            ? imageRecoveryRef.current
-            : imageRecoverySnapshotNow();
-      }
+      const imageRecovery = imageRecoverySnapshotNow();
       imageRecoveryRef.current = imageRecovery;
       if (
         (current.hasUnsavedChanges || current.hasTagOnlyDraft || imageRecovery) &&

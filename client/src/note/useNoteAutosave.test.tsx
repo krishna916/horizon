@@ -106,6 +106,19 @@ function imageRecovery(): NoteImageRecoveryState {
   };
 }
 
+function unfinishedImageRecovery(): NoteImageRecoveryState {
+  const recovery = imageRecovery();
+  return {
+    ...recovery,
+    stages: recovery.stages.map((stage) => ({
+      ...stage,
+      fileId: null,
+      uploadKey: null,
+      descriptor: null,
+    })),
+  };
+}
+
 function createImageAdapter(): NoteImageEditorAdapter {
   let document = imageDocument as RichTextDocument;
   return {
@@ -323,6 +336,26 @@ function ImageRecoveryAutosaveProbe({ recovery }: { recovery: NoteDraftRecoveryE
       >
         Ready recovered image editor
       </button>
+      <button
+        type="button"
+        onClick={() =>
+          autosave.edit({ title: 'Before explicit sign-out', content: imageDocument, tags: [] })
+        }
+      >
+        Stage recovery draft
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          autosave.edit({
+            title: 'Late edit after explicit sign-out',
+            content: imageDocument,
+            tags: [],
+          })
+        }
+      >
+        Edit after explicit sign-out
+      </button>
     </div>
   );
 }
@@ -331,9 +364,12 @@ function RecoveryStateProbe() {
   const recovery = useNoteDraftRecovery();
   const available = recovery.peekForVerifiedOwner(1);
   return (
-    <output data-testid="remaining-image-recovery">
-      {available?.imageRecovery?.stages.map((stage) => stage.id).join(',') ?? ''}
-    </output>
+    <>
+      <output data-testid="remaining-image-recovery">
+        {available?.imageRecovery?.stages.map((stage) => stage.id).join(',') ?? ''}
+      </output>
+      <output data-testid="remaining-draft-title">{available?.draft.title ?? ''}</output>
+    </>
   );
 }
 
@@ -345,6 +381,9 @@ function ImageRecoveryAutosaveHarness({ recovery }: { recovery: NoteDraftRecover
       <output data-testid="image-harness-session">
         {`${session.phase}:${session.verifiedUserId ?? 'none'}`}
       </output>
+      <button type="button" onClick={session.acceptLocalLogout}>
+        Sign out image editor
+      </button>
       <button type="button" onClick={() => setEditorMounted(false)}>
         Unmount image editor
       </button>
@@ -1414,6 +1453,59 @@ describe('useNoteAutosave', () => {
     await waitFor(() =>
       expect(screen.getByTestId('image-harness-session')).toHaveTextContent('verified:1')
     );
+    expect(screen.getByTestId('remaining-image-recovery')).toBeEmptyDOMElement();
+  });
+
+  it('does not restash Note or image recovery after explicit sign-out and editor unmount', async () => {
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue({
+      data: { id: 1, email: 'one@example.com' },
+    } as never);
+    const recovery: NoteDraftRecoveryEntry = {
+      ownerId: 1,
+      editorRoute: '/notes/7',
+      draft: { title: 'Existing', content: imageDocument, tags: [] },
+      persistedVersion: { id: 7, version: 2 },
+      imageRecovery: unfinishedImageRecovery(),
+    };
+
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <AuthSessionProvider>
+          <NoteDraftRecoveryProvider>
+            <ImageRecoveryAutosaveHarness recovery={recovery} />
+          </NoteDraftRecoveryProvider>
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('image-harness-session')).toHaveTextContent('verified:1')
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ready recovered image editor' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stage recovery draft' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('remaining-draft-title')).toHaveTextContent(
+        'Before explicit sign-out'
+      )
+    );
+    expect(screen.getByTestId('remaining-image-recovery')).toHaveTextContent('image-a');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out image editor' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('image-harness-session')).toHaveTextContent('unauthenticated:none')
+    );
+    expect(screen.getByTestId('remaining-draft-title')).toBeEmptyDOMElement();
+    expect(screen.getByTestId('remaining-image-recovery')).toBeEmptyDOMElement();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit after explicit sign-out' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Unmount image editor' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-sign in owner one' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('image-harness-session')).toHaveTextContent('verified:1')
+    );
+    expect(screen.getByTestId('remaining-draft-title')).toBeEmptyDOMElement();
     expect(screen.getByTestId('remaining-image-recovery')).toBeEmptyDOMElement();
   });
 });

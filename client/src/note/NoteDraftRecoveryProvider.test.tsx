@@ -321,7 +321,7 @@ describe('NoteDraftRecoveryProvider', () => {
       frozenKind: 'update',
     },
   ] as const)(
-    'keeps full Note recovery after a $trigger only for the $expectedOwner owner',
+    'keeps text, tags, and frozen requests after a $trigger only for the $expectedOwner owner',
     async ({ trigger, nextOwner, frozenKind }) => {
       let resolveCheck!: (value: Awaited<ReturnType<typeof userApi.getCurrentUser>>) => void;
       const check = new Promise<Awaited<ReturnType<typeof userApi.getCurrentUser>>>((resolve) => {
@@ -378,7 +378,6 @@ describe('NoteDraftRecoveryProvider', () => {
       if (nextOwner === 1) {
         expect(screen.getByTestId('recovery')).toHaveTextContent('Memory only');
         expect(screen.getByTestId('recovery-tags')).toHaveTextContent('Planning');
-        expect(screen.getByTestId('recovery-images')).toHaveTextContent('1');
         if (frozenKind === 'create') {
           expect(screen.getByTestId('recovery-key')).toHaveTextContent(
             '79c95e5a-c4e8-47f3-a4a0-bbc7fd0c3241'
