@@ -29,6 +29,7 @@ interface SessionFocusSnapshot {
   readonly ownerId: number;
   readonly ownerRevision: number;
   readonly navigationRevision: number;
+  readonly hasPendingPageArrival: boolean;
   readonly pathname: string;
   readonly noteId: string | null;
   readonly wasInsideNavigationDrawer: boolean;
@@ -54,9 +55,8 @@ function remainsOnCurrentPage(
   pageFocus: PageFocusContextValue | null
 ): boolean {
   return (
-    !pageFocus ||
-    (pageFocus.getNavigationRevision() === snapshot.navigationRevision &&
-      pageFocus.pathname === snapshot.pathname)
+    !snapshot.hasPendingPageArrival &&
+    (!pageFocus || pageFocus.getNavigationRevision() === snapshot.navigationRevision)
   );
 }
 
@@ -91,6 +91,21 @@ function resolveReturnFocusTarget(
   }
   target ??= pageFocus?.resolveCurrentTarget?.(snapshot.pathname, snapshot.noteId) ?? null;
   return target;
+}
+
+function focusCurrentPageTarget(
+  pageFocus: PageFocusContextValue | null,
+  privateContent: HTMLDivElement | null
+): boolean {
+  if (!pageFocus) return false;
+  privateContent?.setAttribute('data-session-focus-settling', '');
+  privateContent?.getBoundingClientRect();
+  try {
+    const target = pageFocus.resolveCurrentTarget?.(pageFocus.pathname, null) ?? null;
+    return focusTargetSafely(target);
+  } finally {
+    privateContent?.removeAttribute('data-session-focus-settling');
+  }
 }
 
 function applyReturnFocus(snapshot: SessionFocusSnapshot, target: HTMLElement): boolean {
@@ -250,12 +265,14 @@ export function useSessionReturnFocus(): {
         return null;
       }
       const currentPageFocus = pageFocusRef.current;
+      const pendingArrival = currentPageFocus?.pendingArrival;
       const noteId = element.closest<HTMLElement>('[data-note-id]')?.dataset.noteId ?? null;
       return {
         element,
         ownerId: currentSession.verifiedUserId,
         ownerRevision: currentSession.ownerRevision,
         navigationRevision: currentPageFocus?.getNavigationRevision() ?? 0,
+        hasPendingPageArrival: Boolean(pendingArrival && pendingArrival.from !== pendingArrival.to),
         pathname: currentPageFocus?.pathname ?? window.location.pathname,
         noteId,
         stableKey: element.dataset.sessionFocusKey ?? null,
@@ -315,13 +332,22 @@ export function useSessionReturnFocus(): {
     }
 
     if (session.phase === 'retryable-error') {
-      if (returnFocusCheckRef.current) focusTargetSafely(retryButtonRef.current);
+      returnFocusCheckRef.current = true;
+      focusTargetSafely(retryButtonRef.current);
       return;
     }
 
     if (session.phase !== 'verified' || !returnFocusCheckRef.current) return;
-    if (!snapshot) {
+    const activeElement = document.activeElement;
+    if (activeElement !== document.body && activeElement?.isConnected) {
+      pendingReturnFocusRef.current = null;
       returnFocusCheckRef.current = false;
+      return;
+    }
+    if (!snapshot) {
+      if (focusCurrentPageTarget(pageFocusRef.current, privateContentRef.current)) {
+        returnFocusCheckRef.current = false;
+      }
       return;
     }
     if (!belongsToCurrentOwner(snapshot, session.verifiedUserId, session.ownerRevision)) {
@@ -331,13 +357,6 @@ export function useSessionReturnFocus(): {
     }
     const currentPageFocus = pageFocusRef.current;
     if (!remainsOnCurrentPage(snapshot, currentPageFocus)) {
-      pendingReturnFocusRef.current = null;
-      returnFocusCheckRef.current = false;
-      return;
-    }
-
-    const activeElement = document.activeElement;
-    if (activeElement !== document.body && activeElement?.isConnected) {
       pendingReturnFocusRef.current = null;
       returnFocusCheckRef.current = false;
       return;
