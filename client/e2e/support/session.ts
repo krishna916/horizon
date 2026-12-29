@@ -2,6 +2,106 @@ import { expect, request } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { SESSION_MARKER_KEY } from '../../src/user/session/sessionMarker';
 
+export async function observePrivateContentVisibility(page: Page): Promise<() => Promise<boolean>> {
+  const traceKey = '__sessionCheckVisibilityTrace';
+  await page.evaluate((key) => {
+    const trace = { hidden: false };
+    if (!document.querySelector('[data-testid="private-content"]'))
+      throw new Error('The private content shell is missing.');
+    const inspect = () => {
+      const privateContent = document.querySelector('[data-testid="private-content"]');
+      if (
+        privateContent?.matches('[inert], [aria-hidden="true"]') ||
+        (privateContent && getComputedStyle(privateContent).visibility === 'hidden') ||
+        document.body.textContent?.includes('Verifying session…')
+      ) {
+        trace.hidden = true;
+      }
+    };
+    const observer = new MutationObserver(inspect);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['aria-hidden', 'inert'],
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    inspect();
+    Reflect.set(window, key, { observer, trace });
+  }, traceKey);
+
+  return async () =>
+    page.evaluate((key) => {
+      const current = Reflect.get(window, key) as
+        { observer: MutationObserver; trace: { hidden: boolean } } | undefined;
+      if (!current) throw new Error('The session check visibility trace was not started.');
+      const privateContent = document.querySelector('[data-testid="private-content"]');
+      if (
+        privateContent?.matches('[inert], [aria-hidden="true"]') ||
+        (privateContent && getComputedStyle(privateContent).visibility === 'hidden') ||
+        document.body.textContent?.includes('Verifying session…')
+      ) {
+        current.trace.hidden = true;
+      }
+      current.observer.disconnect();
+      return current.trace.hidden;
+    }, traceKey);
+}
+
+export async function observePrivateContentOverlap(
+  page: Page,
+  firstMarker: string,
+  secondMarker: string
+): Promise<() => Promise<boolean>> {
+  const traceKey = '__sessionCheckContentOverlapTrace';
+  await page.evaluate(
+    ({ key, first, second }) => {
+      const trace = { overlapped: false, first, second };
+      const inspect = () => {
+        const privateContent = document.querySelector<HTMLElement>(
+          '[data-testid="private-content"]'
+        );
+        if (!privateContent || privateContent.getAttribute('aria-hidden') === 'true') return;
+        const visibleText = privateContent.innerText;
+        if (visibleText.includes(first) && visibleText.includes(second)) trace.overlapped = true;
+      };
+      const observer = new MutationObserver(inspect);
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['aria-hidden', 'class', 'style'],
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+      inspect();
+      Reflect.set(window, key, { observer, trace });
+    },
+    { key: traceKey, first: firstMarker, second: secondMarker }
+  );
+
+  return async () =>
+    page.evaluate((key) => {
+      const current = Reflect.get(window, key) as
+        | {
+            observer: MutationObserver;
+            trace: { overlapped: boolean; first: string; second: string };
+          }
+        | undefined;
+      if (!current) throw new Error('The private content overlap trace was not started.');
+      const privateContent = document.querySelector<HTMLElement>('[data-testid="private-content"]');
+      if (
+        privateContent &&
+        privateContent.getAttribute('aria-hidden') !== 'true' &&
+        privateContent.innerText.includes(current.trace.first) &&
+        privateContent.innerText.includes(current.trace.second)
+      ) {
+        current.trace.overlapped = true;
+      }
+      current.observer.disconnect();
+      return current.trace.overlapped;
+    }, traceKey);
+}
+
 export async function waitForSignOut(page: Page, action: () => Promise<unknown>): Promise<void> {
   const logoutResponse = page.waitForResponse(
     (response) =>

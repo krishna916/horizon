@@ -1,8 +1,10 @@
 import { request as playwrightRequest } from '@playwright/test';
+import { PNG_IMAGE } from '../support/files';
 import { createApi } from '../support/api';
 import { expect, test, type Owner } from '../support/fixtures';
-import { settleRequests } from '../support/network';
+import { holdRequest, settleRequests } from '../support/network';
 import { expireSession, waitForSignOut } from '../support/session';
+import { uniqueTagName } from '../support/tag-test-helpers';
 import { loginUser, registerUser } from '../support/users';
 import { expectUiInvariants } from '../support/ui-invariants';
 
@@ -73,6 +75,71 @@ async function resumeRecoveredDraft(
   await navigateToNotesWorkspace(page, options);
   await expect(page.getByText('You have an unsaved note draft.')).toBeVisible();
   await page.getByRole('link', { name: 'Resume unsaved note' }).click();
+}
+
+async function dispatchTabReturnEvent(
+  page: import('@playwright/test').Page,
+  visibilityState: 'hidden' | 'visible'
+): Promise<void> {
+  await page.evaluate((state) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+    if (state === 'hidden') {
+      window.dispatchEvent(new Event('blur'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      return;
+    }
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  }, visibilityState);
+}
+
+async function stageUnfinishedImage(
+  page: import('@playwright/test').Page,
+  noteId: number
+): Promise<void> {
+  const preparePath = `**/api/v1/notes/${noteId}/images/prepare`;
+  let releasePrepare!: () => void;
+  let markPrepareSeen!: () => void;
+  const prepareGate = new Promise<void>((resolve) => {
+    releasePrepare = resolve;
+  });
+  const prepareSeen = new Promise<void>((resolve) => {
+    markPrepareSeen = resolve;
+  });
+  const prepareHandler = async (route: import('@playwright/test').Route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback();
+      return;
+    }
+    markPrepareSeen();
+    await prepareGate;
+    await route.fulfill({
+      status: 503,
+      contentType: 'application/problem+json',
+      body: JSON.stringify({ title: 'Injected image prepare failure', status: 503 }),
+    });
+  };
+  await page.route(preparePath, prepareHandler);
+  try {
+    const prepareResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/notes/${noteId}/images/prepare` &&
+        response.request().method() === 'POST'
+    );
+    await page.getByRole('button', { name: 'Insert image', exact: true }).click();
+    await page.getByLabel('Choose inline images').setInputFiles({
+      name: PNG_IMAGE.name,
+      mimeType: PNG_IMAGE.mimeType,
+      buffer: PNG_IMAGE.buffer,
+    });
+    await prepareSeen;
+    releasePrepare();
+    expect((await prepareResponse).status()).toBe(503);
+    await expect(page.getByText(PNG_IMAGE.name, { exact: true })).toBeVisible();
+  } finally {
+    releasePrepare();
+    await page.unroute(preparePath, prepareHandler);
+  }
 }
 
 async function readNoteWithFreshOwnerSession(
@@ -577,6 +644,193 @@ test(
     const notes = (await afterSave.json()).items;
     expect(notes).toHaveLength(1);
     expect(notes[0].title).toBe('Recovered new Note');
+  }
+);
+
+for (const destination of ['same owner', 'different owner'] as const) {
+  test(
+    `a quiet-check 401 keeps Note text and tags private to the ${destination}`,
+    { tag: ['@BUG-144.70'] },
+    async ({ page, api, owner, request, baseURL }) => {
+      if (!baseURL) throw new Error('The real e2e baseURL is required to expire a session');
+      const persistedTag = uniqueTagName();
+      const stagedTag = uniqueTagName();
+      const seeded = await api.createNote({
+        title: 'Quiet check recovery baseline',
+        content: textDocument('Saved body'),
+        tags: [{ name: persistedTag }],
+      });
+      await page.goto(`/notes/${seeded.id}`);
+      const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+      const editor = page.getByLabel('Note content editor', { exact: true });
+      await expect(title).toHaveValue('Quiet check recovery baseline');
+      await expect(page.getByRole('button', { name: `Remove tag ${persistedTag}` })).toBeVisible();
+
+      await installAndPauseClock(page);
+      await title.fill('Recovered quiet-check title');
+      await editor.fill('Recovered quiet-check body');
+      const tagInput = page.getByRole('combobox', { name: 'Add tags', exact: true });
+      const tagsResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname.startsWith('/api/v1/tags') &&
+          response.request().method() === 'GET'
+      );
+      await tagInput.fill(stagedTag);
+      await (await tagsResponse).finished();
+      await page.clock.runFor(100);
+      await page.getByRole('option', { name: `Add tag “${stagedTag}”`, exact: true }).click();
+      await expect(page.getByRole('button', { name: `Remove tag ${stagedTag}` })).toBeVisible();
+      if (destination === 'different owner') await stageUnfinishedImage(page, seeded.id);
+      let heldCheck: Awaited<ReturnType<typeof holdRequest>> | undefined;
+
+      try {
+        heldCheck = await holdRequest(page, '**/api/v1/users/me', 0, 'GET');
+        const checkResponse = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === '/api/v1/users/me' &&
+            response.request().method() === 'GET'
+        );
+        await dispatchTabReturnEvent(page, 'hidden');
+        await dispatchTabReturnEvent(page, 'visible');
+        await heldCheck.seen;
+        await expireSession(page.context(), baseURL);
+        heldCheck.released();
+        expect((await checkResponse).status()).toBe(401);
+        await expect(page).toHaveURL(/\/login$/);
+        await page.clock.resume();
+
+        const nextOwner =
+          destination === 'same owner'
+            ? owner
+            : await registerUser(request, { label: 'quiet-check-recovery-other-owner' });
+        await signInThroughUi(page, nextOwner, { clockControlled: true });
+        await navigateToNotesWorkspace(page, { clockControlled: true });
+
+        if (destination === 'same owner') {
+          await expect(page.getByText('You have an unsaved note draft.')).toBeVisible();
+          await page.getByRole('link', { name: 'Resume unsaved note' }).click();
+          await expect(title).toHaveValue('Recovered quiet-check title');
+          await expect(editor).toContainText('Recovered quiet-check body');
+          await expect(page.getByRole('button', { name: `Remove tag ${stagedTag}` })).toBeVisible();
+        } else {
+          await expect(page.getByText('You have an unsaved note draft.')).toHaveCount(0);
+          await expect(page.getByText('Recovered quiet-check title')).toHaveCount(0);
+          await expect(page.getByText(stagedTag, { exact: true })).toHaveCount(0);
+          await expect(page.getByText(PNG_IMAGE.name, { exact: true })).toHaveCount(0);
+          await expect(page.getByText('No active notes yet')).toBeVisible();
+          const notesResponse = await page.request.get('/api/v1/notes');
+          expect(notesResponse.status()).toBe(200);
+          expect((await notesResponse.json()).items).toHaveLength(0);
+        }
+      } finally {
+        heldCheck?.released();
+      }
+    }
+  );
+}
+
+test(
+  'BUG-144.70 keeps an unfinished image after a plain autosave 401 for the same owner',
+  { tag: ['@BUG-144.70'] },
+  async ({ page, api, owner, baseURL }) => {
+    if (!baseURL) throw new Error('The real e2e baseURL is required to expire a session');
+    const seeded = await api.createNote({
+      title: 'Ordinary 401 image recovery baseline',
+      content: textDocument('Saved body'),
+    });
+    await page.goto(`/notes/${seeded.id}`);
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    const editor = page.getByLabel('Note content editor', { exact: true });
+    await expect(title).toHaveValue('Ordinary 401 image recovery baseline');
+
+    await installAndPauseClock(page);
+    await stageUnfinishedImage(page, seeded.id);
+    const rejectedPatch = page.waitForResponse((response) => isNotePatch(response, seeded.id));
+    await title.fill('Recovered after ordinary 401');
+    await expireSession(page.context(), baseURL);
+    await page.clock.fastForward(1_100);
+    expect((await rejectedPatch).status()).toBe(401);
+    await expect(page).toHaveURL(/\/login$/);
+    await page.clock.resume();
+
+    await signInThroughUi(page, owner, { clockControlled: true });
+    await resumeRecoveredDraft(page, { clockControlled: true });
+    await expect(title).toHaveValue('Recovered after ordinary 401');
+    await expect(editor).toContainText('Saved body');
+    await expect(page.getByText('Select image file', { exact: true })).toBeVisible();
+    await expect(page.getByLabel(`Select ${PNG_IMAGE.name} again`)).toHaveCount(1);
+  }
+);
+
+test(
+  'BUG-144.70 recovers an existing Note draft after its update gets 401 during a quiet check',
+  { tag: ['@BUG-144.70'] },
+  async ({ page, api, owner, baseURL }) => {
+    if (!baseURL) throw new Error('The real e2e baseURL is required to expire a session');
+    const seeded = await api.createNote({
+      title: 'Request 401 recovery baseline',
+      content: textDocument('Saved body'),
+    });
+    await page.goto(`/notes/${seeded.id}`);
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    const editor = page.getByLabel('Note content editor', { exact: true });
+    await expect(title).toHaveValue('Request 401 recovery baseline');
+    await installAndPauseClock(page);
+
+    let releasePatch = () => {};
+    let markPatchStarted = () => {};
+    const patchGate = new Promise<void>((resolve) => {
+      releasePatch = resolve;
+    });
+    const patchStarted = new Promise<void>((resolve) => {
+      markPatchStarted = resolve;
+    });
+    const patchPath = `**/api/v1/notes/${seeded.id}`;
+    const patchHandler = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() !== 'PATCH') {
+        await route.fallback();
+        return;
+      }
+      markPatchStarted();
+      await patchGate;
+      await route.continue();
+    };
+    await page.route(patchPath, patchHandler);
+    let heldCheck: Awaited<ReturnType<typeof holdRequest>> | undefined;
+
+    try {
+      heldCheck = await holdRequest(page, '**/api/v1/users/me');
+      const userResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === '/api/v1/users/me' &&
+          response.request().method() === 'GET'
+      );
+      await dispatchTabReturnEvent(page, 'hidden');
+      await dispatchTabReturnEvent(page, 'visible');
+      await heldCheck.seen;
+
+      await expireSession(page.context(), baseURL);
+      const patchResponse = page.waitForResponse((response) => isNotePatch(response, seeded.id));
+      await title.fill('Recovered after request 401');
+      await editor.fill('Request 401 body draft');
+      await page.clock.fastForward(1_100);
+      await patchStarted;
+      releasePatch();
+      expect((await patchResponse).status()).toBe(401);
+      await expect(page).toHaveURL(/\/login$/);
+
+      heldCheck.released();
+      expect((await userResponse).status()).toBe(401);
+      await page.clock.resume();
+      await signInThroughUi(page, owner);
+      await resumeRecoveredDraft(page);
+      await expect(title).toHaveValue('Recovered after request 401');
+      await expect(editor).toContainText('Request 401 body draft');
+    } finally {
+      releasePatch();
+      heldCheck?.released();
+      await page.unroute(patchPath, patchHandler);
+    }
   }
 );
 

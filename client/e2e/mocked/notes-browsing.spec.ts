@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { observePrivateContentVisibility } from '../support/session';
 
 type NoteSummary = {
   id: number;
@@ -293,6 +294,17 @@ async function installNotesApi(
   };
 }
 
+async function dispatchTabReturn(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    window.dispatchEvent(new Event('blur'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+}
+
 test(
   'browses pages and restores collection, sort, view, and scroll on Back',
   { tag: ['@AC-70.1', '@AC-70.4', '@AC-70.8'] },
@@ -523,23 +535,87 @@ test('refreshes the saved Notes list and count after creating a note without a r
   expect(api.listRequests.length).toBeGreaterThan(1);
 });
 
-test('keeps the same editor instance through same-owner focus verification', async ({ page }) => {
-  const api = await installNotesApi(page);
-  await page.goto('/notes/7');
-  const editor = page.getByLabel('Note content editor');
-  const before = await editor.elementHandle();
-  await editor.click();
+test(
+  'BUG-144.68 waits for a held session check and creates a new Note once from the latest draft',
+  { tag: ['@BUG-144.68'] },
+  async ({ page }) => {
+    const api = await installNotesApi(page);
+    await page.goto('/notes/new');
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await expect(title).toBeVisible();
+    await page.clock.install();
+    await title.fill('First draft');
 
-  const releaseVerification = api.holdNextUserResponse();
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await expect(page.getByText('Verifying session…').first()).toBeVisible();
-  await expect(page.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'true');
-  releaseVerification();
+    const releaseVerification = api.holdNextUserResponse();
+    const requestSeen = page.waitForRequest(
+      (request) => new URL(request.url()).pathname === '/api/v1/users/me'
+    );
+    const responseSeen = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+    );
+    try {
+      await dispatchTabReturn(page);
+      await requestSeen;
+      await title.fill('Latest draft during the check');
+      await page.clock.fastForward(1_100);
+      await page.evaluate(async () => {
+        await fetch('/', { cache: 'no-store' });
+      });
+      expect(api.writes).toEqual([]);
+      await expect(page.getByText(/Save paused/i)).toHaveCount(0);
+      await expect(title).toHaveValue('Latest draft during the check');
 
-  await expect(page.getByTestId('private-content')).toHaveAttribute('aria-hidden', 'false');
-  expect(await editor.evaluate((current, prior) => current === prior, before)).toBe(true);
-  expect(api.writes).toEqual([]);
-});
+      releaseVerification();
+      expect((await responseSeen).status()).toBe(200);
+      await expect(page).toHaveURL(/\/notes\/900$/);
+      const savedTitle = page.getByRole('textbox', { name: 'Note title', exact: true });
+      await expect(savedTitle).toHaveValue('Latest draft during the check');
+      await expect(savedTitle).toBeFocused();
+      expect(api.writes).toEqual(['POST']);
+      await page.clock.fastForward(2_000);
+      expect(api.writes).toEqual(['POST']);
+    } finally {
+      releaseVerification();
+    }
+  }
+);
+
+test(
+  'BUG-144.65 keeps the same Note editor mounted during a held successful return check',
+  { tag: ['@BUG-144.65'] },
+  async ({ page }) => {
+    const api = await installNotesApi(page);
+    await page.goto('/notes/7');
+    const editor = page.getByLabel('Note content editor');
+    const before = await editor.elementHandle();
+    await editor.click();
+
+    const releaseVerification = api.holdNextUserResponse();
+    const finishVisibilityTrace = await observePrivateContentVisibility(page);
+    const requestSeen = page.waitForRequest(
+      (request) => new URL(request.url()).pathname === '/api/v1/users/me'
+    );
+    const responseSeen = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+    );
+    try {
+      await dispatchTabReturn(page);
+      await requestSeen;
+      await expect(page.getByTestId('private-content')).not.toHaveAttribute('aria-hidden', 'true');
+      await expect(editor).toBeFocused();
+      await page.keyboard.type(' stays editable');
+      await expect(editor).toContainText('<img src=x onerror=alert(1)> stays editable');
+      releaseVerification();
+
+      expect((await responseSeen).status()).toBe(200);
+      expect(await finishVisibilityTrace()).toBe(false);
+      expect(await editor.evaluate((current, prior) => current === prior, before)).toBe(true);
+      expect(api.writes).toEqual([]);
+    } finally {
+      releaseVerification();
+    }
+  }
+);
 
 test(
   'keeps the card grid responsive, compact, bounded, and keyboard navigable',
@@ -623,45 +699,69 @@ test(
   }
 );
 
-test('restores the same-owner Notes workspace after focus verification', async ({ page }) => {
-  const api = await installNotesApi(page, 1, 40);
-  await page.setViewportSize({ width: 1440, height: 420 });
-  await page.goto('/notes');
-  await page.getByRole('button', { name: 'Archived' }).click();
-  await page.getByRole('button', { name: 'Load more notes' }).click();
-  await page.getByLabel('Sort notes').selectOption('title_asc');
-  await page.getByRole('button', { name: 'List' }).click();
-  await page.getByRole('button', { name: 'Load more notes' }).click();
+test(
+  'BUG-144.65 keeps Notes browse state and scroll unchanged during a held successful return check',
+  { tag: ['@BUG-144.65'] },
+  async ({ page }) => {
+    const api = await installNotesApi(page, 1, 40);
+    await page.setViewportSize({ width: 1440, height: 420 });
+    await page.goto('/notes');
+    await page.getByRole('button', { name: 'Archived' }).click();
+    await page.getByRole('button', { name: 'Load more notes' }).click();
+    await page.getByLabel('Sort notes').selectOption('title_asc');
+    await page.getByRole('button', { name: 'List' }).click();
+    await page.getByRole('button', { name: 'Load more notes' }).click();
 
-  const main = page.locator('main');
-  await main.evaluate((element) => {
-    element.scrollTop = 650;
-  });
-  await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(600);
-  const scrollBeforeVerification = await main.evaluate((element) => element.scrollTop);
-  const requestCountBeforeVerification = api.listRequests.length;
-  const releaseVerification = api.holdNextUserResponse();
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const main = page.locator('main');
+    await main.evaluate((element) => {
+      element.scrollTop = 650;
+    });
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(600);
+    const scrollBeforeVerification = await main.evaluate((element) => element.scrollTop);
+    const requestCountBeforeVerification = api.listRequests.length;
+    const releaseVerification = api.holdNextUserResponse();
+    const finishVisibilityTrace = await observePrivateContentVisibility(page);
+    const requestSeen = page.waitForRequest(
+      (request) => new URL(request.url()).pathname === '/api/v1/users/me'
+    );
+    const responseSeen = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+    );
+    try {
+      await dispatchTabReturn(page);
+      await requestSeen;
 
-  const privateContent = page.getByTestId('private-content');
-  await expect(page.getByText('Verifying session…').first()).toBeVisible();
-  await expect(privateContent).toHaveAttribute('aria-hidden', 'true');
-  await expect(privateContent).toHaveCSS('visibility', 'hidden');
-  releaseVerification();
+      const privateContent = page.getByTestId('private-content');
+      await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
+      await expect(privateContent).not.toHaveAttribute('inert');
+      await expect
+        .poll(() => main.evaluate((element) => element.scrollTop))
+        .toBe(scrollBeforeVerification);
+      releaseVerification();
 
-  await expect(privateContent).toHaveAttribute('aria-hidden', 'false');
-  await expect(page.getByRole('list', { name: 'Notes list' }).getByRole('link')).toHaveCount(40);
-  await expect(page.getByRole('button', { name: 'Archived' })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  );
-  await expect(page.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByLabel('Sort notes')).toHaveValue('title_asc');
-  await expect
-    .poll(() => main.evaluate((element) => element.scrollTop))
-    .toBeGreaterThanOrEqual(scrollBeforeVerification - 2);
-  expect(api.listRequests).toHaveLength(requestCountBeforeVerification);
-});
+      expect((await responseSeen).status()).toBe(200);
+      expect(await finishVisibilityTrace()).toBe(false);
+      await expect(page.getByRole('list', { name: 'Notes list' }).getByRole('link')).toHaveCount(
+        40
+      );
+      await expect(page.getByRole('button', { name: 'Archived' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      await expect(page.getByRole('button', { name: 'List' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      await expect(page.getByLabel('Sort notes')).toHaveValue('title_asc');
+      await expect
+        .poll(() => main.evaluate((element) => element.scrollTop))
+        .toBeGreaterThanOrEqual(scrollBeforeVerification - 2);
+      expect(api.listRequests).toHaveLength(requestCountBeforeVerification);
+    } finally {
+      releaseVerification();
+    }
+  }
+);
 
 test('restores browsing state and scroll after retryable session verification failure', async ({
   page,
@@ -680,26 +780,36 @@ test('restores browsing state and scroll after retryable session verification fa
 
   const releaseFailure = api.holdNextUserResponse();
   api.failNextUserResponse();
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await expect(page.getByText('Verifying session…').first()).toBeVisible();
-  const privateContent = page.getByTestId('private-content');
-  await expect(privateContent).toHaveAttribute('aria-hidden', 'true');
-  releaseFailure();
-
-  await expect(page.getByRole('alert')).toContainText("couldn't verify your session");
-  await expect(privateContent).toHaveAttribute('aria-hidden', 'true');
-  await expect(privateContent.getByText('Preview for 201')).toBeHidden();
-  await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(480);
-  await page.getByRole('button', { name: 'Retry session verification' }).click();
-
-  await expect(privateContent).toHaveAttribute('aria-hidden', 'false');
-  await expect(page.getByRole('list', { name: 'Notes list' }).getByRole('link')).toHaveCount(40);
-  await expect(page.getByRole('button', { name: 'Archived' })).toHaveAttribute(
-    'aria-pressed',
-    'true'
+  const failedRequestSeen = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === '/api/v1/users/me'
   );
-  await expect(page.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(480);
+  try {
+    await dispatchTabReturn(page);
+    await failedRequestSeen;
+    const privateContent = page.getByTestId('private-content');
+    await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
+    releaseFailure();
+
+    await expect(page.getByRole('alert')).toContainText("couldn't verify your session");
+    await expect(privateContent).toHaveAttribute('aria-hidden', 'true');
+    await expect(privateContent.getByText('Preview for 201')).toBeHidden();
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(480);
+    await page.getByRole('button', { name: 'Retry session verification' }).click();
+
+    await expect(privateContent).toHaveAttribute('aria-hidden', 'false');
+    await expect(page.getByRole('list', { name: 'Notes list' }).getByRole('link')).toHaveCount(40);
+    await expect(page.getByRole('button', { name: 'Archived' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByRole('button', { name: 'List' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(480);
+  } finally {
+    releaseFailure();
+  }
 });
 
 test('resets Notes browse state and content when verification changes owners', async ({ page }) => {
@@ -715,27 +825,44 @@ test('resets Notes browse state and content when verification changes owners', a
 
   api.setOwner(2);
   const releaseVerification = api.holdNextUserResponse();
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  const privateContent = page.getByTestId('private-content');
-  await expect(privateContent).toHaveAttribute('aria-hidden', 'true');
-  await expect(privateContent).toHaveCSS('visibility', 'hidden');
-  releaseVerification();
-
-  await expect(privateContent).toHaveAttribute('aria-hidden', 'false');
-  await expect(page.getByRole('heading', { name: 'Owner 2 note 1', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Owner 1 note 240', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Active' })).toHaveAttribute(
-    'aria-pressed',
-    'true'
+  const finishVisibilityTrace = await observePrivateContentVisibility(page);
+  const requestSeen = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === '/api/v1/users/me'
   );
-  await expect(page.getByRole('button', { name: 'Cards' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByLabel('Sort notes')).toHaveValue('updated_desc');
-  expect(api.listRequests.at(-1)).toMatchObject({
-    collection: 'active',
-    sort: 'updated_desc',
-    page: 0,
-  });
-  expect(api.listOwners.at(-1)).toBe(2);
+  const responseSeen = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+  );
+  try {
+    await dispatchTabReturn(page);
+    await requestSeen;
+    const privateContent = page.getByTestId('private-content');
+    await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
+    await expect(page.getByRole('link', { name: /^Owner 1 note 201 / })).toBeVisible();
+    releaseVerification();
+
+    expect((await responseSeen).status()).toBe(200);
+    await expect(privateContent).toHaveAttribute('aria-hidden', 'false');
+    expect(await finishVisibilityTrace()).toBe(false);
+    await expect(page.getByRole('heading', { name: 'Owner 2 note 1', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: /^Owner 1 note 240 / })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Active' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByRole('button', { name: 'Cards' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(page.getByLabel('Sort notes')).toHaveValue('updated_desc');
+    expect(api.listRequests.at(-1)).toMatchObject({
+      collection: 'active',
+      sort: 'updated_desc',
+      page: 0,
+    });
+    expect(api.listOwners.at(-1)).toBe(2);
+  } finally {
+    releaseVerification();
+  }
 });
 
 test('keeps the current scroll position when Load More appends a page', async ({ page }) => {

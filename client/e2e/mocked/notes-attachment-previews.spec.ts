@@ -7,6 +7,7 @@ import {
   installMermaidDimensionProbe,
 } from '../support/mermaid-preview-assertions';
 import { BENIGN_PREVIEW_PDF } from '../support/preview-files';
+import { observePrivateContentVisibility } from '../support/session';
 
 const noteId = 808;
 const markdownFileId = 'a71234a2-5ec5-4a13-8c84-08dfe707cbaa';
@@ -585,10 +586,8 @@ async function verifyNativePdfPointerFocusModalBehavior(
   clickViewer: () => Promise<void>,
   ready: () => Promise<void>
 ): Promise<void> {
-  const privateContent = page.getByTestId('private-content');
   const openDialog = openPreviewDialogDom(page, session.filename);
   const previewTrigger = previewTriggerDom(page, session.filename);
-  const verificationOverlay = page.getByText('Verifying session…');
 
   await ready();
   const meRequestsBeforeFrameReturn = session.api.meRequests;
@@ -602,6 +601,7 @@ async function verifyNativePdfPointerFocusModalBehavior(
   const dialogChrome = session.dialog.getByRole('heading', { name: session.filename });
   const chromeBox = await dialogChrome.boundingBox();
   if (!chromeBox) throw new Error('The preview title has no visible bounding box.');
+  const finishVisibilityTrace = await observePrivateContentVisibility(page);
   const silentRevalidation = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === '/api/v1/users/me' &&
@@ -610,17 +610,12 @@ async function verifyNativePdfPointerFocusModalBehavior(
   await page.mouse.click(chromeBox.x + chromeBox.width / 2, chromeBox.y + chromeBox.height / 2);
   await silentRevalidation;
   await expect.poll(() => session.api.meRequests).toBeGreaterThan(meRequestsBeforeFrameReturn);
-  await expect(verificationOverlay).toBeHidden();
   const embedStayedMountedAfterFrameReturn = await embedBeforeFrameReturn.evaluate(
     (element) => element.isConnected && element === document.querySelector('dialog[open] embed')
   );
   const meRequestsAfterFrameReturn = session.api.meRequests;
-  const overlayVisibleAfterFrameReturn = await verificationOverlay.isVisible();
   const pageFocusedAfterFrameReturn = await page.evaluate(() => document.hasFocus());
-  await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
-  await expect(privateContent).not.toHaveAttribute('inert', '');
   expect(meRequestsAfterFrameReturn).toBeGreaterThan(meRequestsBeforeFrameReturn);
-  expect(overlayVisibleAfterFrameReturn).toBe(false);
   expect(pageFocusedAfterFrameReturn).toBe(true);
   expect(embedStayedMountedAfterFrameReturn).toBe(true);
   await expect(session.dialog).toBeVisible();
@@ -631,7 +626,6 @@ async function verifyNativePdfPointerFocusModalBehavior(
   await expect
     .poll(() => viewer.evaluate((element) => document.activeElement === element))
     .toBe(true);
-  const meRequestsBeforeEscape = session.api.meRequests;
   const dialogBeforeEscape = await openDialog.elementHandle();
   if (!dialogBeforeEscape) throw new Error('Cannot observe Escape without an open preview dialog.');
   await page.evaluate((filename) => {
@@ -657,6 +651,7 @@ async function verifyNativePdfPointerFocusModalBehavior(
     });
     Reflect.set(window, '__nativePdfEscapeTrace', trace);
   }, session.filename);
+  const meRequestsBeforeEscape = session.api.meRequests;
   await page.keyboard.press('Escape');
   await page.waitForTimeout(1_500);
   const escapeEventTrace = await page.evaluate(
@@ -671,21 +666,20 @@ async function verifyNativePdfPointerFocusModalBehavior(
     (element) => element instanceof HTMLDialogElement && element.isConnected && element.open
   );
   const escapeTriggeredVerification = session.api.meRequests > meRequestsBeforeEscape;
+  const meRequestsAfterEscape = session.api.meRequests;
   const embedStayedMountedAfterEscape = await embedBeforeFrameReturn.evaluate(
     (element) => element.isConnected && element === document.querySelector('dialog[open] embed')
   );
-  const overlayVisibleAfterEscape = await verificationOverlay.isVisible();
   await testInfo.attach('native-pdf-escape-consumption-evidence', {
     body: JSON.stringify(
       {
         afterPointerFocus,
         meRequestsBeforeEscape,
-        meRequestsAfterEscape: session.api.meRequests,
+        meRequestsAfterEscape,
         escapeTriggeredVerification,
         escapeEventTrace,
         dialogStayedOpenAfterEscape,
         embedStayedMountedAfterEscape,
-        overlayVisibleAfterEscape,
         embedPresentAfterEscape: await openDialog.locator('embed').count(),
       },
       null,
@@ -699,10 +693,8 @@ async function verifyNativePdfPointerFocusModalBehavior(
     dialogCloses: 0,
   });
   expect(dialogStayedOpenAfterEscape).toBe(true);
-  await expect(verificationOverlay).toBeHidden();
-  expect(overlayVisibleAfterEscape).toBe(false);
-  expect(session.api.meRequests).toBeGreaterThanOrEqual(meRequestsBeforeEscape);
   expect(embedStayedMountedAfterEscape).toBe(true);
+  expect(session.api.meRequests).toBe(meRequestsBeforeEscape);
   await expect(session.dialog).toBeVisible();
   await expect(openDialog).toHaveCount(1);
   await expect(viewer).toBeVisible();
@@ -721,7 +713,6 @@ async function verifyNativePdfPointerFocusModalBehavior(
     afterPointerFocus,
     meRequestsBeforeFrameReturn,
     meRequestsAfterFrameReturn,
-    overlayVisibleAfterFrameReturn,
     pageFocusedAfterFrameReturn,
     embedStayedMountedAfterFrameReturn,
     escapeEventTrace,
@@ -743,10 +734,10 @@ async function verifyNativePdfPointerFocusModalBehavior(
   await expect
     .poll(() => viewer.evaluate((element) => document.activeElement === element))
     .toBe(true);
-  const meRequestsBeforeMouseClose = session.api.meRequests;
   const closeButton = session.dialog.getByRole('button', { name: 'Close', exact: true });
   const mouseCloseBox = await closeButton.boundingBox();
   if (!mouseCloseBox) throw new Error('The modal Close button has no visible bounding box.');
+  const meRequestsBeforeMouseClose = session.api.meRequests;
   await page.mouse.click(
     mouseCloseBox.x + mouseCloseBox.width / 2,
     mouseCloseBox.y + mouseCloseBox.height / 2
@@ -769,9 +760,7 @@ async function verifyNativePdfPointerFocusModalBehavior(
   await page.waitForTimeout(1_500);
   const meRequestsAfterMouseClose = session.api.meRequests;
   const mouseCloseTriggeredVerification = meRequestsAfterMouseClose > meRequestsBeforeMouseClose;
-  await expect(verificationOverlay).toBeHidden();
-  await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
-  await expect(privateContent).not.toHaveAttribute('inert', '');
+  expect(meRequestsAfterMouseClose).toBe(meRequestsBeforeMouseClose);
 
   await session.trigger.click();
   await expect(session.dialog).toBeVisible();
@@ -795,14 +784,13 @@ async function verifyNativePdfPointerFocusModalBehavior(
   const meRequestsAfterKeyboardClose = session.api.meRequests;
   const keyboardCloseTriggeredVerification =
     meRequestsAfterKeyboardClose > meRequestsBeforeKeyboardClose;
-  await expect(verificationOverlay).toBeHidden();
-  await expect(privateContent).not.toHaveAttribute('aria-hidden', 'true');
-  await expect(privateContent).not.toHaveAttribute('inert', '');
+  expect(meRequestsAfterKeyboardClose).toBe(meRequestsBeforeKeyboardClose);
 
   const editorPreserved = await session.editorHandle.evaluate(
     (element) =>
       element.isConnected && element === document.querySelector('.tiptap[contenteditable="true"]')
   );
+  expect(await finishVisibilityTrace()).toBe(false);
   const evidence = {
     attachment: session.filename,
     ...keyboardEvidence,

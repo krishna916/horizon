@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import { pressAndExpectFocus } from '../support/keyboard';
 import { installNotesFake } from '../support/notes-fake-api';
 import { holdRequest } from '../support/network';
+import { observePrivateContentVisibility } from '../support/session';
 import {
   activateAndExpectFocus,
   chooseMenuItemAndExpectFocus,
@@ -826,8 +827,8 @@ test(
 );
 
 test(
-  'BUG-144.57 an interrupted Retry delete becomes usable after tab return and a later Retry focuses Undo',
-  { tag: ['@BUG-144.57'] },
+  'BUG-144.57 an interrupted Retry delete stays usable through a quiet return and later Retry focuses Undo',
+  { tag: ['@BUG-144.57', '@BUG-144.65'] },
   async ({ page }) => {
     const fake = await installNotesFake(page, [{ title: 'N1' }, { title: 'N2' }]);
     await openCards(page);
@@ -858,11 +859,16 @@ test(
         step: 'starting Retry delete before tab return',
       });
       await heldRetry.seen;
+      const finishVisibilityTrace = await observePrivateContentVisibility(page);
+      const responseSeen = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === '/api/v1/users/me'
+      );
       await dispatchTabReturn(page);
       await sessionCheck.seen;
-      await expect(page.getByTestId('private-content')).toHaveAttribute('inert');
-      sessionCheck.released();
       await expect(page.getByTestId('private-content')).not.toHaveAttribute('inert');
+      sessionCheck.released();
+      expect((await responseSeen).status()).toBe(200);
+      expect(await finishVisibilityTrace()).toBe(false);
       heldRetry.release();
 
       await expect(retry).not.toHaveAttribute('aria-disabled', 'true');
