@@ -289,7 +289,7 @@ export function useNoteAutosave({
     const sameVerifiedOwner = session.phase === 'verified' && session.verifiedUserId === ownerId;
     const confirmed = sameVerifiedOwner && isCurrentSessionConfirmedForOwner();
     if (!confirmed && sameVerifiedOwner) return;
-    for (const settle of [...sessionConfirmationWaitersRef.current]) settle(confirmed);
+    for (const settle of sessionConfirmationWaitersRef.current) settle(confirmed);
   }, [
     isCurrentSessionConfirmedForOwner,
     ownerId,

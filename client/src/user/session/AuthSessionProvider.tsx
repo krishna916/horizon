@@ -59,6 +59,10 @@ interface AuthSessionState {
   epoch: number;
 }
 
+function matchesVerifiedUser(current: AuthSessionState, userId: number): boolean {
+  return current.phase === 'verified' && current.userId === userId;
+}
+
 const AuthSessionContext = createContext<AuthSessionValue | null>(null);
 
 function isUnauthorized(error: unknown): boolean {
@@ -288,8 +292,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
 
         const current = stateRef.current;
         if (
-          current.phase === 'verified' &&
-          current.userId === response.data.id &&
+          matchesVerifiedUser(current, response.data.id) &&
           lastVerifiedUserIdRef.current === response.data.id
         ) {
           queryClient.setQueryData(['me'], response.data);

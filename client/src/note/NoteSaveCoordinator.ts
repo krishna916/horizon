@@ -1236,64 +1236,75 @@ export class NoteSaveCoordinator {
     if (this.disposed || this.paused || generation !== this.generation) return;
 
     if (!this.pendingCreate) {
-      if (!hasMeaningfulNoteDraft(this.draft) && !this.pendingCreateIntent) {
-        this.confirmedRevision = this.localRevision;
-        this.phase = 'clean';
-        this.publish();
-        return;
-      }
-      let key: string;
-      try {
-        key = createNoteRequestId();
-      } catch (error) {
-        this.outcomeUncertain = false;
-        this.requestIdError =
-          error instanceof Error
-            ? error.message
-            : 'Secure random generation is unavailable. Use a supported browser and try again.';
-        this.phase = 'failed';
-        this.publish();
-        return;
-      }
-      const body = normalizeNoteDraft(this.draft);
-      this.pendingCreate = {
-        body: this.pendingCreateIntent
-          ? { ...body, creationIntent: this.pendingCreateIntent }
-          : body,
-        key,
-        revision: this.localRevision,
-      };
-      this.pendingCreateIntent = null;
+      if (!this.freezePendingCreate()) return;
     }
 
-    const request = this.pendingCreate;
+    const request = this.pendingCreate!;
     try {
       const created = await this.transport.create(request.body, request.key);
       if (this.disposed || this.paused || generation !== this.generation) return;
-      this.outcomeUncertain = false;
-      this.requestIdError = null;
-      this.pendingCreate = null;
-      this.pendingCreateIntent = null;
-      this.persisted = { id: created.id, version: created.version };
-      this.knownTags = [...created.tags];
-      this.tagValidationError = null;
-      this.draft = reconcileNoteDraftTags(this.draft, request.body.tags, created.tags);
-      this.baseline = noteDraft(created);
-      this.confirmedRevision = request.revision;
-      this.phase = this.hasWork() ? 'dirty' : 'saved';
-      this.publish();
-      this.onCreated?.(created);
+      this.completeCreate(request, created);
     } catch (error) {
       if (this.disposed || generation !== this.generation) return;
-      this.outcomeUncertain = errorStatus(error) !== 400;
-      this.tagValidationError = tagValidationMessage(error);
-      if (!this.outcomeUncertain) {
-        if (request.body.creationIntent === 'FILE_FIRST') this.pendingCreateIntent = 'FILE_FIRST';
-        this.pendingCreate = null;
-      }
+      this.failCreate(request, error);
+    }
+  }
+
+  private freezePendingCreate(): boolean {
+    if (!hasMeaningfulNoteDraft(this.draft) && !this.pendingCreateIntent) {
+      this.confirmedRevision = this.localRevision;
+      this.phase = 'clean';
+      this.publish();
+      return false;
+    }
+    let key: string;
+    try {
+      key = createNoteRequestId();
+    } catch (error) {
+      this.outcomeUncertain = false;
+      this.requestIdError =
+        error instanceof Error
+          ? error.message
+          : 'Secure random generation is unavailable. Use a supported browser and try again.';
       this.phase = 'failed';
       this.publish();
+      return false;
     }
+    const body = normalizeNoteDraft(this.draft);
+    this.pendingCreate = {
+      body: this.pendingCreateIntent ? { ...body, creationIntent: this.pendingCreateIntent } : body,
+      key,
+      revision: this.localRevision,
+    };
+    this.pendingCreateIntent = null;
+    return true;
+  }
+
+  private completeCreate(request: FrozenCreate, created: NoteDetail): void {
+    this.outcomeUncertain = false;
+    this.requestIdError = null;
+    this.pendingCreate = null;
+    this.pendingCreateIntent = null;
+    this.persisted = { id: created.id, version: created.version };
+    this.knownTags = [...created.tags];
+    this.tagValidationError = null;
+    this.draft = reconcileNoteDraftTags(this.draft, request.body.tags, created.tags);
+    this.baseline = noteDraft(created);
+    this.confirmedRevision = request.revision;
+    this.phase = this.hasWork() ? 'dirty' : 'saved';
+    this.publish();
+    this.onCreated?.(created);
+  }
+
+  private failCreate(request: FrozenCreate, error: unknown): void {
+    this.outcomeUncertain = errorStatus(error) !== 400;
+    this.tagValidationError = tagValidationMessage(error);
+    if (!this.outcomeUncertain) {
+      if (request.body.creationIntent === 'FILE_FIRST') this.pendingCreateIntent = 'FILE_FIRST';
+      this.pendingCreate = null;
+    }
+    this.phase = 'failed';
+    this.publish();
   }
 
   private async updateNote(generation: number): Promise<void> {
