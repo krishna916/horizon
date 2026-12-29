@@ -279,6 +279,13 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
           const response = await userApi.getCurrentUser();
           if (generation !== generationRef.current) return;
           acceptVerifiedUser(response.data, epoch);
+          void queryClient.refetchQueries({
+            type: 'active',
+            predicate: (query) =>
+              isPrivateQuery(query.queryKey) &&
+              query.state.status === 'pending' &&
+              query.state.fetchStatus === 'idle',
+          });
         } catch (error) {
           if (generation !== generationRef.current) return;
           handleVerificationFailure(error, epoch);

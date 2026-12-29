@@ -50,6 +50,17 @@ function belongsToCurrentOwner(
   return snapshot.ownerId === verifiedUserId && snapshot.ownerRevision === ownerRevision;
 }
 
+function isSavedOpenDialog(
+  activeElement: Element | null,
+  snapshot: SessionFocusSnapshot | null
+): boolean {
+  return (
+    activeElement instanceof HTMLElement &&
+    activeElement === snapshot?.element &&
+    activeElement.matches('[role="dialog"]')
+  );
+}
+
 function remainsOnCurrentPage(
   snapshot: SessionFocusSnapshot,
   pageFocus: PageFocusContextValue | null
@@ -84,6 +95,10 @@ function resolveReturnFocusTarget(
   let target = isValidFocusTarget(snapshot.element, undefined, targetOptions)
     ? snapshot.element
     : null;
+  if (target?.matches('[role="dialog"]')) {
+    const taskTitle = target.querySelector<HTMLElement>('[data-task-field-read="title"]');
+    if (isValidFocusTarget(taskTitle)) target = taskTitle;
+  }
   target ??= findStableFocusTarget(snapshot);
   if (!target && snapshot.wasInsideNavigationDrawer) {
     const navigationTrigger = document.querySelector<HTMLElement>('[aria-label="Open navigation"]');
@@ -340,9 +355,11 @@ export function useSessionReturnFocus(): {
     if (session.phase !== 'verified' || !returnFocusCheckRef.current) return;
     const activeElement = document.activeElement;
     if (activeElement !== document.body && activeElement?.isConnected) {
-      pendingReturnFocusRef.current = null;
-      returnFocusCheckRef.current = false;
-      return;
+      if (!isSavedOpenDialog(activeElement, snapshot)) {
+        pendingReturnFocusRef.current = null;
+        returnFocusCheckRef.current = false;
+        return;
+      }
     }
     if (!snapshot) {
       if (focusCurrentPageTarget(pageFocusRef.current, privateContentRef.current)) {

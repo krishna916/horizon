@@ -376,6 +376,61 @@ describe('Task session return focus with the real app providers', () => {
   });
 
   // @covers BUG-163.4
+  it('focuses the loaded Task title when Retry restores focus to the saved overlay dialog', async () => {
+    const { detailSpy, session } = setup();
+    await setWorkspaceWidth(800);
+    const beta = await screen.findByRole('button', { name: /^Open Beta\b/ });
+    const heldDetail = deferred<AxiosResponse<TaskDetail>>();
+    detailSpy.mockImplementation((id) =>
+      id === 2 ? heldDetail.promise : Promise.resolve(response(taskDetail(id)))
+    );
+    fireEvent.click(beta);
+    const dialog = await screen.findByRole('dialog', { name: 'Task details' });
+    await waitFor(() => expect(dialog).toHaveFocus());
+
+    const retry = await showRetryAfterTabReturn(session);
+    await act(async () => {
+      heldDetail.resolve(response(taskDetail(2)));
+    });
+    await waitFor(() => {
+      const title = document.querySelector('[data-task-field-read="title"]');
+      expect(title).not.toBeNull();
+    });
+
+    await finishRetry(session, retry);
+
+    const title = document.querySelector<HTMLElement>('[data-task-field-read="title"]');
+    expect(title).not.toBeNull();
+    if (!title) throw new Error('The Beta Task title did not render.');
+    await waitFor(() => expect(title).toHaveFocus());
+  });
+
+  // @covers BUG-163.4
+  it('keeps focus on the overlay dialog after Retry until the held Task title arrives', async () => {
+    const { detailSpy, session } = setup();
+    await setWorkspaceWidth(800);
+    const beta = await screen.findByRole('button', { name: /^Open Beta\b/ });
+    const heldDetail = deferred<AxiosResponse<TaskDetail>>();
+    detailSpy.mockImplementation((id) =>
+      id === 2 ? heldDetail.promise : Promise.resolve(response(taskDetail(id)))
+    );
+    fireEvent.click(beta);
+    const dialog = await screen.findByRole('dialog', { name: 'Task details' });
+    await waitFor(() => expect(dialog).toHaveFocus());
+
+    const retry = await showRetryAfterTabReturn(session);
+    await finishRetry(session, retry);
+    await waitFor(() => expect(detailSpy).toHaveBeenCalledTimes(2));
+    expect(dialog).toHaveFocus();
+
+    await act(async () => {
+      heldDetail.resolve(response(taskDetail(2)));
+    });
+    const title = await screen.findByRole('button', { name: 'Task title: Beta' });
+    await waitFor(() => expect(title).toHaveFocus());
+  });
+
+  // @covers BUG-163.4
   it('focuses the Task title after Retry when the overlay detail response is held', async () => {
     const { app, detailSpy, session } = setup();
     await setWorkspaceWidth(800);

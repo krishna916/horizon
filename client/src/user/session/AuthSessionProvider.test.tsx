@@ -523,6 +523,100 @@ describe('AuthSessionProvider', () => {
     expect(queryClient.getQueryData(['notes', 1, 'list'])).toBe('old-note');
   });
 
+  it('restarts an active pending private query after verification without refetching loaded data', async () => {
+    const pendingCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const cancelledRequest = deferred<string>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pendingCheck.promise);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const pendingKey = ['tasks', 1, 'detail', 22] as const;
+    const loadedKey = ['notes', 1, 'list'] as const;
+    const pendingQuery = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(cancelledRequest.promise)
+      .mockResolvedValueOnce('Task detail after verification');
+    const loadedQuery = vi.fn(async () => 'unneeded replacement');
+    queryClient.setQueryData(loadedKey, 'already loaded note data');
+
+    const tree = (showPrivateQueries: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <SessionState />
+          {showPrivateQueries && (
+            <>
+              <PrivateQueryProbe queryKey={pendingKey} queryFn={pendingQuery} />
+              <PrivateQueryProbe queryKey={loadedKey} queryFn={loadedQuery} />
+            </>
+          )}
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    const view = render(tree(false));
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+    view.rerender(tree(true));
+    await waitFor(() => expect(pendingQuery).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(pendingKey)).toMatchObject({
+        status: 'pending',
+        fetchStatus: 'idle',
+      })
+    );
+    expect(queryClient.getQueryData(loadedKey)).toBe('already loaded note data');
+
+    await act(async () => pendingCheck.resolve(user(1)));
+
+    await waitFor(() =>
+      expect(queryClient.getQueryData(pendingKey)).toBe('Task detail after verification')
+    );
+    expect(pendingQuery).toHaveBeenCalledTimes(2);
+    expect(loadedQuery).not.toHaveBeenCalled();
+    await act(async () => cancelledRequest.resolve('late cancelled response'));
+    expect(queryClient.getQueryData(pendingKey)).toBe('Task detail after verification');
+  });
+
+  it('does not restart an old owner private query after verification changes owners', async () => {
+    const pendingCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const cancelledRequest = deferred<string>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pendingCheck.promise);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const oldOwnerKey = ['tasks', 1, 'detail', 23] as const;
+    const oldOwnerQuery = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(cancelledRequest.promise)
+      .mockResolvedValueOnce('private data for the new owner');
+    const tree = (showPrivateQuery: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <SessionState />
+          {showPrivateQuery && <PrivateQueryProbe queryKey={oldOwnerKey} queryFn={oldOwnerQuery} />}
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    const view = render(tree(false));
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+    view.rerender(tree(true));
+    await waitFor(() => expect(oldOwnerQuery).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(oldOwnerKey)).toMatchObject({ fetchStatus: 'idle' })
+    );
+    await act(async () => pendingCheck.resolve(user(2)));
+
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('2'));
+    expect(oldOwnerQuery).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(oldOwnerKey)).toBeUndefined();
+    await act(async () => cancelledRequest.resolve('late old owner response'));
+    expect(queryClient.getQueryData(oldOwnerKey)).toBeUndefined();
+  });
+
   it('runs all registered refresh callbacks for the same confirmed return', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     const beforeFocusRestore = vi.fn();
