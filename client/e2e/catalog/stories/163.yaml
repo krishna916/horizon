@@ -1,5 +1,5 @@
 issue: 163
-title: 'Failed session check during a page change replaces the app with the router error screen'
+title: '[Bug] Failed session check during a page change replaces the app with the router error screen'
 snapshotAt: 2026-12-29
 criteria:
   - id: BUG-163.1
