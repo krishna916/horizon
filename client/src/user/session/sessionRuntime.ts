@@ -1,8 +1,11 @@
 export type SessionUnauthorizedHandler = (requestEpoch: number) => void;
+export type SessionNavigationCheckFailureHandler = (requestSequence: number) => void;
 
 let currentSessionEpoch = 0;
 let currentOwnerRevision = 0;
+let currentSessionDecisionSequence = 0;
 let unauthorizedHandler: SessionUnauthorizedHandler | null = null;
+let navigationCheckFailureHandler: SessionNavigationCheckFailureHandler | null = null;
 
 export function getCurrentSessionEpoch(): number {
   return currentSessionEpoch;
@@ -10,6 +13,15 @@ export function getCurrentSessionEpoch(): number {
 
 export function setCurrentSessionEpoch(epoch: number): void {
   currentSessionEpoch = epoch;
+}
+
+export function getCurrentSessionDecisionSequence(): number {
+  return currentSessionDecisionSequence;
+}
+
+export function recordSessionCheckDecision(): number {
+  currentSessionDecisionSequence += 1;
+  return currentSessionDecisionSequence;
 }
 
 export function getCurrentOwnerRevision(): number {
@@ -29,4 +41,17 @@ export function subscribeToSessionUnauthorized(handler: SessionUnauthorizedHandl
 
 export function notifySessionUnauthorized(requestEpoch: number): void {
   if (requestEpoch === currentSessionEpoch) unauthorizedHandler?.(requestEpoch);
+}
+
+export function subscribeToSessionNavigationCheckFailed(
+  handler: SessionNavigationCheckFailureHandler
+): () => void {
+  navigationCheckFailureHandler = handler;
+  return () => {
+    if (navigationCheckFailureHandler === handler) navigationCheckFailureHandler = null;
+  };
+}
+
+export function notifySessionNavigationCheckFailed(requestSequence: number): void {
+  navigationCheckFailureHandler?.(requestSequence);
 }

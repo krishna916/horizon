@@ -1,0 +1,40 @@
+issue: 163
+title: 'Failed session check during a page change replaces the app with the router error screen'
+snapshotAt: 2026-12-29
+criteria:
+  - id: BUG-163.1
+    text: >-
+      A 500, 503, or no response during a page change shows the failed session check screen with
+      Retry focused and no private content visible, not even briefly.
+    level: any
+  - id: BUG-163.2
+    text: >-
+      Retry opens the chosen page with its heading focused; Back and Forward work too.
+    level: e2e
+  - id: BUG-163.3
+    text: >-
+      Text typed in a new Note around its first save survives the failure and is saved after Retry.
+    level: e2e
+  - id: BUG-163.4
+    text: >-
+      Opening a Task during a failure works after Retry; a dirty Task draft still gets its prompt
+      first, and Keep editing keeps the draft.
+    level: e2e
+  - id: BUG-163.5
+    text: >-
+      A fresh load or deep link shows the failed session check screen, and Retry opens the linked
+      page.
+    level: e2e
+  - id: BUG-163.6
+    text: Repeated failed Retry keeps the screen with Retry focused.
+    level: any
+  - id: BUG-163.7
+    text: >-
+      Retry that finds an ended session goes to Login; Retry that finds another user shows only
+      that user's data.
+    level: e2e
+  - id: BUG-163.8
+    text: >-
+      A late failure never replaces a newer confirmed session, and a superseded navigation reports
+      nothing.
+    level: any

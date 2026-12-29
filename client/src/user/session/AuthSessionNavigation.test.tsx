@@ -17,6 +17,8 @@ import { userApi } from '../api';
 import { AuthSessionProvider } from './AuthSessionProvider';
 import { SESSION_MARKER_KEY } from './sessionMarker';
 import { TaskDraftNavigationGuard, useTaskDraftGuard } from '@/task/TaskDraftNavigationGuard';
+import { Route as AuthenticatedRoute } from '@/routes/_authenticated';
+import * as sessionRuntime from './sessionRuntime';
 
 vi.mock('../api', () => ({ userApi: { getCurrentUser: vi.fn() } }));
 
@@ -114,5 +116,96 @@ describe('session loss with a dirty task draft', () => {
     await waitFor(() => expect(screen.getByTestId('route-location')).toHaveTextContent('/login'));
     expect(screen.getByText('Login page')).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  // @covers BUG-163.8
+  it('keeps the active navigation behind the session screen after an earlier navigation is superseded', async () => {
+    const failureSignal = vi.spyOn(sessionRuntime, 'notifySessionNavigationCheckFailed');
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryDelay: 0 } },
+    });
+    vi.mocked(userApi.getCurrentUser).mockResolvedValue({
+      data: { id: 1, email: 'one@example.com' },
+    } as never);
+
+    const rootRoute = createRootRoute({
+      component: () => (
+        <>
+          <RouteLocation />
+          <Outlet />
+        </>
+      ),
+    });
+    const sourceRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/source',
+      component: () => (
+        <AuthenticatedSessionBoundary>
+          <p>Source page</p>
+        </AuthenticatedSessionBoundary>
+      ),
+    });
+    const guardedRoute = (path: '/notes' | '/inbox', title: string) =>
+      createRoute({
+        getParentRoute: () => rootRoute,
+        path,
+        beforeLoad: (args) => AuthenticatedRoute.options.beforeLoad?.(args as never),
+        component: () => (
+          <AuthenticatedSessionBoundary>
+            <h1>{title}</h1>
+          </AuthenticatedSessionBoundary>
+        ),
+      });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([
+        sourceRoute,
+        guardedRoute('/notes', 'Notes'),
+        guardedRoute('/inbox', 'Inbox'),
+      ]),
+      history: createMemoryHistory({ initialEntries: ['/source'] }),
+      context: { queryClient },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <SessionOwnedTree>
+            <RouterProvider router={router} />
+          </SessionOwnedTree>
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+
+    await screen.findByText('Source page');
+    await waitFor(() => expect(screen.getByTestId('private-content')).not.toHaveAttribute('inert'));
+    const firstGuardRequest = deferred<never>();
+    const unavailable = Object.assign(new Error('Unavailable'), {
+      isAxiosError: true,
+      response: { status: 503 },
+    });
+    vi.mocked(userApi.getCurrentUser).mockReset();
+    vi.mocked(userApi.getCurrentUser)
+      .mockReturnValueOnce(firstGuardRequest.promise as never)
+      .mockRejectedValueOnce(unavailable);
+    let supersededNavigation!: Promise<unknown>;
+    act(() => {
+      supersededNavigation = router.navigate({ to: '/notes' });
+    });
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+    let activeNavigation!: Promise<unknown>;
+    act(() => {
+      activeNavigation = router.navigate({ to: '/inbox' });
+    });
+
+    await act(async () => {
+      firstGuardRequest.reject(unavailable);
+      await Promise.allSettled([supersededNavigation, activeNavigation]);
+    });
+
+    await waitFor(() => expect(screen.getByTestId('route-location')).toHaveTextContent('/inbox'));
+    expect(screen.getByRole('alert')).toHaveTextContent(/couldn't verify your session/i);
+    expect(screen.getByTestId('private-content')).toHaveAttribute('inert');
+    expect(screen.getByText('Inbox')).toBeInTheDocument();
+    expect(failureSignal).toHaveBeenCalledTimes(1);
+    failureSignal.mockRestore();
   });
 });

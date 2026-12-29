@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { useQueryClient } from '@tanstack/react-query';
+import { flushSync } from 'react-dom';
 import {
   createContext,
   useCallback,
@@ -16,6 +17,9 @@ import { isExplicitLogoutMarker, readSessionMarker, SESSION_MARKER_KEY } from '.
 import {
   setCurrentOwnerRevision,
   setCurrentSessionEpoch,
+  getCurrentSessionDecisionSequence,
+  recordSessionCheckDecision,
+  subscribeToSessionNavigationCheckFailed,
   subscribeToSessionUnauthorized,
 } from './sessionRuntime';
 
@@ -180,6 +184,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
 
   const acceptVerifiedUser = useCallback(
     (user: CurrentUserResponse, epoch: number) => {
+      recordSessionCheckDecision();
       const priorOwnerId = lastVerifiedUserIdRef.current;
       const ownerRevision =
         priorOwnerId !== null && priorOwnerId !== user.id
@@ -205,6 +210,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
 
   const handleVerificationFailure = useCallback(
     (error: unknown, epoch: number) => {
+      recordSessionCheckDecision();
       if (isUnauthorized(error)) {
         const hadVerifiedOwner = lastVerifiedUserIdRef.current !== null;
         lastVerifiedUserIdRef.current = null;
@@ -308,6 +314,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
           matchesVerifiedUser(current, response.data.id) &&
           lastVerifiedUserIdRef.current === response.data.id
         ) {
+          recordSessionCheckDecision();
           queryClient.setQueryData(['me'], response.data);
           startStalePrivateRefresh(generation, response.data);
           return;
@@ -334,6 +341,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
 
   const acceptLocalAuthentication = useCallback(
     (user: CurrentUserResponse) => {
+      recordSessionCheckDecision();
       const previous = stateRef.current;
       const priorOwnerId = lastVerifiedUserIdRef.current;
       const changedOwner = priorOwnerId !== null && priorOwnerId !== user.id;
@@ -361,6 +369,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
   );
 
   const acceptLocalLogout = useCallback(() => {
+    recordSessionCheckDecision();
     const previous = stateRef.current;
     generationRef.current += 1;
     silentCheckRef.current = null;
@@ -385,6 +394,7 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       const previous = stateRef.current;
       if (requestEpoch !== previous.epoch || previous.phase !== 'verified') return;
 
+      recordSessionCheckDecision();
       generationRef.current += 1;
       silentCheckRef.current = null;
       leftDuringSilentCheckRef.current = false;
@@ -401,6 +411,39 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
       });
     },
     [queryClient, updateState]
+  );
+
+  const handleNavigationCheckFailed = useCallback(
+    (requestSequence: number) => {
+      const previous = stateRef.current;
+      if (
+        previous.phase !== 'verified' ||
+        getCurrentSessionDecisionSequence() !== requestSequence
+      ) {
+        return;
+      }
+
+      flushSync(() => {
+        try {
+          beforeVerificationCaptureRef.current?.capture();
+        } catch {
+          // Focus capture must not leave an unconfirmed page visible.
+        }
+        generationRef.current += 1;
+        silentCheckRef.current = null;
+        leftDuringSilentCheckRef.current = false;
+        inFlightRef.current = null;
+        recordSessionCheckDecision();
+        updateState({
+          phase: 'retryable-error',
+          sessionCheckPending: false,
+          userId: null,
+          ownerRevision: previous.ownerRevision,
+          epoch: previous.epoch + 1,
+        });
+      });
+    },
+    [updateState]
   );
 
   useEffect(() => {
@@ -446,16 +489,26 @@ export function AuthSessionProvider({ children }: { readonly children: ReactNode
     window.addEventListener('focus', handleResume);
     document.addEventListener('visibilitychange', handleVisibility);
     const unsubscribeUnauthorized = subscribeToSessionUnauthorized(handleProtectedUnauthorized);
+    const unsubscribeNavigationCheckFailure = subscribeToSessionNavigationCheckFailed(
+      handleNavigationCheckFailed
+    );
     void verifySession(false);
 
     return () => {
       unsubscribeUnauthorized();
+      unsubscribeNavigationCheckFailure();
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener('blur', markWindowLeave);
       window.removeEventListener('focus', handleResume);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [handleProtectedUnauthorized, revalidateSessionSilently, signalExplicitLogout, verifySession]);
+  }, [
+    handleNavigationCheckFailed,
+    handleProtectedUnauthorized,
+    revalidateSessionSilently,
+    signalExplicitLogout,
+    verifySession,
+  ]);
 
   const value = useMemo<AuthSessionValue>(
     () => ({
