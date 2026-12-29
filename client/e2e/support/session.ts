@@ -48,6 +48,93 @@ export async function observePrivateContentVisibility(page: Page): Promise<() =>
     }, traceKey);
 }
 
+export async function observePrivateHeadingNeverExposed(
+  page: Page,
+  headingText: string,
+  privateText: string
+): Promise<() => Promise<void>> {
+  const traceKey = '__privateHeadingExposureTrace';
+  await page.evaluate(
+    ({ key, heading, text }) => {
+      const trace = { headingExposed: false, privateTextExposed: false, heading, text };
+      const isVisible = (element: HTMLElement): boolean => {
+        const rect = element.getBoundingClientRect();
+        return (
+          element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+          rect.width > 0 &&
+          rect.height > 0 &&
+          !element.closest('[inert], [aria-hidden="true"]')
+        );
+      };
+      const inspect = () => {
+        const privateContent = document.querySelector<HTMLElement>(
+          '[data-testid="private-content"]'
+        );
+        const main = privateContent?.querySelector<HTMLElement>('main');
+        if (!main) return;
+
+        const headings = main.querySelectorAll<HTMLElement>(
+          'h1, h2, h3, h4, h5, h6, [role="heading"]'
+        );
+        for (const candidate of headings) {
+          if (candidate.textContent?.trim() === trace.heading && isVisible(candidate)) {
+            trace.headingExposed = true;
+          }
+        }
+
+        const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const textNode = walker.currentNode;
+          if (!textNode.nodeValue?.includes(trace.text)) continue;
+          const parent = textNode.parentElement;
+          if (!parent || !isVisible(parent)) continue;
+          const range = document.createRange();
+          range.selectNodeContents(textNode);
+          if (
+            Array.from(range.getClientRects()).some((rect) => rect.width > 0 && rect.height > 0)
+          ) {
+            trace.privateTextExposed = true;
+          }
+        }
+      };
+      const observer = new MutationObserver(inspect);
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['aria-hidden', 'class', 'hidden', 'inert', 'style'],
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+      inspect();
+      Reflect.set(window, key, { observer, inspect, trace });
+    },
+    { key: traceKey, heading: headingText, text: privateText }
+  );
+
+  return async () => {
+    const exposure = await page.evaluate((key) => {
+      const current = Reflect.get(window, key) as
+        | {
+            observer: MutationObserver;
+            inspect: () => void;
+            trace: { headingExposed: boolean; privateTextExposed: boolean };
+          }
+        | undefined;
+      if (!current) throw new Error('The private heading exposure trace was not started.');
+      current.inspect();
+      current.observer.disconnect();
+      Reflect.deleteProperty(window, key);
+      return current.trace;
+    }, traceKey);
+    if (exposure.headingExposed) {
+      throw new Error(`The private heading "${headingText}" was exposed before Retry.`);
+    }
+    if (exposure.privateTextExposed) {
+      throw new Error(`The private text "${privateText}" was exposed before Retry.`);
+    }
+  };
+}
+
 export async function observePrivateContentOverlap(
   page: Page,
   firstMarker: string,
