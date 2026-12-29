@@ -678,8 +678,7 @@ export function TaskWorkspace({
         currentSections !== undefined &&
         !currentUser.isPending &&
         !currentUser.isError &&
-        !taskQuery.isPending &&
-        !taskQuery.isError;
+        !taskQuery.isPending;
       if (!rowsCanRender || section === null || !viewState.expanded[section]) {
         const visibleTask = findFirstFullyVisibleTaskOpener(
           document.querySelector<HTMLElement>('[data-testid="task-list-pane"]')
@@ -700,7 +699,6 @@ export function TaskWorkspace({
       currentUser.isError,
       currentUser.isPending,
       requestTaskFocus,
-      taskQuery.isError,
       taskQuery.isPending,
       taskItems,
       viewState.expanded,
@@ -1052,7 +1050,7 @@ export function TaskWorkspace({
     workspaceContent = (
       <output className="py-8 text-sm text-muted-foreground">Loading tasks…</output>
     );
-  } else if (taskQuery.isError) {
+  } else if (taskQuery.isError && !taskQuery.data) {
     workspaceContent = (
       <div role="alert" className="flex flex-wrap items-center gap-3 py-8 text-sm">
         <p className="text-muted-foreground">We couldn&apos;t load your tasks. Please try again.</p>

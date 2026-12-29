@@ -27,6 +27,10 @@ interface TaskDetailSurfaceProps {
 type PanelDetailFocusStatus = 'loading' | 'error' | 'available' | 'unavailable';
 type SettledPanelDetailFocusStatus = Exclude<PanelDetailFocusStatus, 'loading'>;
 
+function isMissingTask(error: unknown): boolean {
+  return isAxiosError(error) && error.response?.status === 404;
+}
+
 interface PanelDetailFocusStatusSnapshot {
   readonly taskId: number;
   readonly status: PanelDetailFocusStatus;
@@ -55,11 +59,10 @@ export function TaskDetailSurface({
     panelDetailFocusStatus = 'loading';
   } else if (currentUser.isError || !validTaskId) {
     panelDetailFocusStatus = 'unavailable';
-  } else if (taskQuery.isError) {
-    panelDetailFocusStatus =
-      isAxiosError(taskQuery.error) && taskQuery.error.response?.status === 404
-        ? 'unavailable'
-        : 'error';
+  } else if (isMissingTask(taskQuery.error)) {
+    panelDetailFocusStatus = 'unavailable';
+  } else if (taskQuery.isError && !taskQuery.data) {
+    panelDetailFocusStatus = 'error';
   } else if (taskQuery.data?.deletedAt !== null) {
     panelDetailFocusStatus = 'unavailable';
   }
@@ -156,25 +159,21 @@ export function TaskDetailSurface({
     content = <UnavailableTask />;
   } else if (taskQuery.isPending) {
     content = <output className="text-sm text-muted-foreground">Loading task details…</output>;
-  } else if (taskQuery.isError) {
-    if (isAxiosError(taskQuery.error) && taskQuery.error.response?.status === 404) {
-      content = <UnavailableTask />;
-    } else {
-      content = (
-        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-          <p className="text-muted-foreground">
-            We couldn&apos;t load this task. Please try again.
-          </p>
-          <button
-            type="button"
-            onClick={() => void taskQuery.refetch()}
-            className="rounded-md border border-border px-3 py-1.5 font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            Retry task details
-          </button>
-        </div>
-      );
-    }
+  } else if (isMissingTask(taskQuery.error)) {
+    content = <UnavailableTask />;
+  } else if (taskQuery.isError && !taskQuery.data) {
+    content = (
+      <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+        <p className="text-muted-foreground">We couldn&apos;t load this task. Please try again.</p>
+        <button
+          type="button"
+          onClick={() => void taskQuery.refetch()}
+          className="rounded-md border border-border px-3 py-1.5 font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          Retry task details
+        </button>
+      </div>
+    );
   } else if (!taskQuery.data || taskQuery.data.deletedAt !== null) {
     content = <UnavailableTask />;
   } else {

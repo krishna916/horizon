@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
     verifySession: vi.fn(),
   },
   note: null as NoteDetail | null,
+  imageEntries: [] as never[],
   attachments: [] as Attachment[],
   snapshot: {
     draft: { title: '', content: null as NoteDraft['content'] } as NoteDraft,
@@ -132,7 +133,7 @@ vi.mock('./useNoteAutosave', () => ({
       abandonFailed: vi.fn(),
     },
     images: {
-      entries: [],
+      entries: state.imageEntries,
       noteImages: {
         ownerId: 12,
         noteId: null,
@@ -278,6 +279,7 @@ describe('NoteEditorPage', () => {
     state.note = null;
     state.noteQueryError = false;
     state.attachments = [];
+    state.imageEntries = [];
     state.snapshot = {
       draft: { title: '', content: null as NoteDraft['content'] } as NoteDraft,
       phase: 'clean',
@@ -308,6 +310,7 @@ describe('NoteEditorPage', () => {
       retryTarget: undefined,
       retry: vi.fn(),
     };
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
   });
@@ -511,6 +514,44 @@ describe('NoteEditorPage', () => {
       target: { value: 'A real title' },
     });
     expect(state.edit).toHaveBeenCalledWith({ title: 'A real title', content: null });
+  });
+
+  it('shows Retry on an initial Note load failure with no cached data', () => {
+    state.note = null;
+    state.noteQueryError = true;
+
+    renderEditor('6');
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/couldn.t load this note/i);
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  it('keeps the Note editor and an active image upload after a failed background refresh', () => {
+    state.note = { ...archivedNote, title: 'Current server Note', archivedAt: null };
+    state.snapshot = {
+      ...state.snapshot,
+      draft: { title: 'Unsaved Note title', content, tags: [] },
+      persisted: { id: archivedNote.id, version: 2 },
+    };
+    state.noteQueryError = true;
+    state.imageEntries = [
+      {
+        id: 'active-image',
+        filename: 'progress.png',
+        phase: 'transferring',
+        progress: 45,
+        placeholderVisible: true,
+        retryable: false,
+        requiresFile: false,
+        error: null,
+      },
+    ] as never[];
+
+    renderEditor(String(archivedNote.id));
+
+    expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveValue('Unsaved Note title');
+    expect(screen.getByLabelText('Uploading progress.png')).toHaveValue(45);
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   });
 
   it('shows Archive and More actions only after a Note is persisted', () => {
@@ -928,7 +969,10 @@ describe('NoteEditorPage', () => {
       )
     );
     expect(state.prepareLifecycleMutation).toHaveBeenCalledOnce();
-    expect(state.completeLifecycleMutation).toHaveBeenCalledWith(restored);
+    expect(state.completeLifecycleMutation).toHaveBeenCalledWith(restored, {
+      id: archivedNote.id,
+      version: 7,
+    });
   });
 
   it('retries the actual failed editor lifecycle operation through the prepared version', async () => {
@@ -958,7 +1002,10 @@ describe('NoteEditorPage', () => {
         'archive'
       )
     );
-    expect(state.completeLifecycleMutation).toHaveBeenCalledWith(archived);
+    expect(state.completeLifecycleMutation).toHaveBeenCalledWith(archived, {
+      id: archivedNote.id,
+      version: 4,
+    });
     expect(state.lifecycleState.retry).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'More actions for Untitled note' })).toHaveFocus()
@@ -1146,7 +1193,10 @@ describe('NoteEditorPage', () => {
     );
     expect(screen.getByRole('textbox', { name: 'Note title' })).toBe(title);
     expect(title).toHaveValue('Keep editing');
-    expect(state.completeLifecycleMutation).toHaveBeenCalledWith(archived);
+    expect(state.completeLifecycleMutation).toHaveBeenCalledWith(archived, {
+      id: 6,
+      version: 3,
+    });
   });
 
   // @covers AC-73.5
@@ -1194,7 +1244,7 @@ describe('NoteEditorPage', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }));
     await waitFor(() => expect(state.onBack).toHaveBeenCalledOnce());
-    expect(state.completeLifecycleMutation).toHaveBeenCalledWith(null);
+    expect(state.completeLifecycleMutation).toHaveBeenCalledWith(null, { id: 6, version: 2 });
   });
 
   it('shows Tag validation feedback beside the Tag selector without losing the draft', () => {

@@ -189,6 +189,7 @@ export class NoteSaveCoordinator {
   private disposed = false;
   private lifecyclePreparing = false;
   private lifecycleHeld = false;
+  private lifecycleTarget: { id: number; version: number } | null = null;
   private lifecycleDeleted = false;
   private attachmentMutationPreparing = false;
   private attachmentMutationHeld = false;
@@ -657,17 +658,20 @@ export class NoteSaveCoordinator {
 
     if (!this.persisted && !this.hasWork() && !this.inFlight) return null;
 
+    const generation = this.generation;
     this.lifecyclePreparing = true;
     this.clearTimer();
     this.publish();
     try {
-      while (!this.lifecyclePreparationBlocked()) {
+      while (this.isCurrentGeneration(generation) && !this.lifecyclePreparationBlocked()) {
         if (this.inFlight) await this.inFlight;
+        if (!this.isCurrentGeneration(generation)) return null;
         if (this.lifecyclePreparationBlocked()) break;
         if (this.hasWork()) {
           const revisionBeforeFlush = this.localRevision;
           const versionBeforeFlush = this.persisted?.version ?? null;
           await this.flush();
+          if (!this.isCurrentGeneration(generation)) return null;
           if (
             !this.inFlight &&
             this.hasWork() &&
@@ -680,21 +684,32 @@ export class NoteSaveCoordinator {
         if (this.inFlight) continue;
         if (!this.hasWork()) {
           this.lifecycleHeld = true;
-          return this.persisted ? { ...this.persisted } : null;
+          this.lifecycleTarget = this.persisted ? { ...this.persisted } : null;
+          return this.lifecycleTarget;
         }
       }
       return null;
     } finally {
-      this.lifecyclePreparing = false;
-      if (!this.lifecycleHeld) {
-        if (this.phase === 'dirty' && this.hasWork() && !this.paused) this.scheduleSave();
+      if (this.isCurrentGeneration(generation)) {
+        this.lifecyclePreparing = false;
+        if (!this.lifecycleHeld) {
+          if (this.phase === 'dirty' && this.hasWork() && !this.paused) this.scheduleSave();
+        }
+        this.publish();
       }
-      this.publish();
     }
   }
 
-  completeLifecycleMutation(note: NoteDetail | null): void {
-    if (this.disposed || !this.lifecycleHeld) return;
+  completeLifecycleMutation(
+    note: NoteDetail | null,
+    target?: { id: number; version: number }
+  ): void {
+    if (
+      this.disposed ||
+      !this.lifecycleHeld ||
+      (target !== undefined && target !== this.lifecycleTarget)
+    )
+      return;
     this.clearTimer();
     this.pendingCreate = null;
     this.pendingUpdate = null;
@@ -702,6 +717,7 @@ export class NoteSaveCoordinator {
     this.tagValidationError = null;
     this.lifecycleHeld = false;
     this.lifecyclePreparing = false;
+    this.lifecycleTarget = null;
     if (note) {
       this.persisted = { id: note.id, version: note.version };
       this.knownTags = [...note.tags];
@@ -730,6 +746,7 @@ export class NoteSaveCoordinator {
     this.clearTimer();
     this.lifecycleHeld = false;
     this.lifecyclePreparing = false;
+    this.lifecycleTarget = null;
     this.persisted = { id: note.id, version: note.version };
     this.knownTags = [...note.tags];
     this.onServerReconciled?.(note);
@@ -756,10 +773,16 @@ export class NoteSaveCoordinator {
     this.publish();
   }
 
-  cancelLifecycleMutation(): void {
-    if (this.disposed || (!this.lifecycleHeld && !this.lifecyclePreparing)) return;
+  cancelLifecycleMutation(target?: { id: number; version: number }): void {
+    if (
+      this.disposed ||
+      (!this.lifecycleHeld && !this.lifecyclePreparing) ||
+      (target !== undefined && target !== this.lifecycleTarget)
+    )
+      return;
     this.lifecycleHeld = false;
     this.lifecyclePreparing = false;
+    this.lifecycleTarget = null;
     if (this.phase === 'dirty' && this.hasWork() && !this.paused) this.scheduleSave();
     this.publish();
   }
@@ -776,13 +799,16 @@ export class NoteSaveCoordinator {
 
   async resolveConflict(choice: 'keep-local' | 'load-server'): Promise<void> {
     if (this.resolvingConflict) return;
+    const generation = this.generation;
     this.resolvingConflict = true;
     this.publish();
     try {
       await this.resolveConflictOnce(choice);
     } finally {
-      this.resolvingConflict = false;
-      this.publish();
+      if (this.isCurrentGeneration(generation)) {
+        this.resolvingConflict = false;
+        this.publish();
+      }
     }
   }
 
@@ -898,6 +924,7 @@ export class NoteSaveCoordinator {
     if (this.disposed) return;
     this.generation += 1;
     this.sessionConfirmationAbortController?.abort();
+    this.sessionConfirmationAbortController = null;
     this.clearTimer();
     this.pendingCreate = null;
     this.pendingCreateIntent = null;
@@ -905,10 +932,23 @@ export class NoteSaveCoordinator {
     this.outcomeUncertain = false;
     this.tagValidationError = null;
     this.requestIdError = null;
+    this.replacementRevision += 1;
+    this.lifecyclePreparing = false;
+    this.lifecycleHeld = false;
+    this.lifecycleTarget = null;
+    this.navigationHeld = false;
+    this.resolvingConflict = false;
+    this.attachmentMutationPreparing = false;
+    this.attachmentMutationHeld = false;
+    this.attachmentOutcomeUnknown = false;
+    this.attachmentMutationOwner = null;
+    this.attachmentMutationPreparingOwner = null;
+    this.imageMutationConflictNeedsServer = false;
     this.draft = this.persisted ? { ...this.baseline } : { title: '', content: null, tags: [] };
     this.localRevision += 1;
     this.confirmedRevision = this.localRevision;
     this.debounceElapsed = false;
+    this.phase = this.persisted ? 'saved' : 'clean';
     this.paused = true;
     this.publish();
   }
@@ -1103,6 +1143,7 @@ export class NoteSaveCoordinator {
       persisted.version = latest.version;
       return true;
     } catch {
+      if (this.disposed || this.paused || generation !== this.generation) return false;
       this.phase = 'failed';
       this.publish();
       return false;
@@ -1439,6 +1480,10 @@ export class NoteSaveCoordinator {
   private clearTimer(): void {
     if (this.debounceTimer !== null) clearTimeout(this.debounceTimer);
     this.debounceTimer = null;
+  }
+
+  private isCurrentGeneration(generation: number): boolean {
+    return !this.disposed && generation === this.generation;
   }
 
   private publish(): void {

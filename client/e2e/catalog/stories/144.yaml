@@ -204,8 +204,8 @@ criteria:
     text: 'A new Note first save waits for session confirmation and sends the latest draft exactly once.'
     level: any
   - id: BUG-144.69
-    text: 'A confirmed return refreshes stale data without replacing local edits, and a Note changed elsewhere still shows its conflict.'
+    text: 'A failed stale Task GET preserves an in-progress title draft, caret and focus; successful stale refreshes still apply remote data without replacing local edits.'
     level: any
   - id: BUG-144.70
-    text: 'A quiet-check 401 preserves unsaved Note text and tags for the same owner, while another owner sees none of them. Image recovery after an ordinary 401 still works.'
+    text: 'A quiet-check 401 preserves same-owner Note text and tags; explicit cross-tab sign-out clears the old draft and permits fresh same-owner edits after verification; another owner sees none. Unfinished image recovery remains available after an ordinary 401.'
     level: e2e

@@ -1322,6 +1322,91 @@ test(
 );
 
 test(
+  'BUG-144.69 keeps the Task title, caret and focus after one stale detail GET fails',
+  { tag: ['@BUG-144.69'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: 'Task failed stale refresh base' });
+    await page.goto(`/tasks/${task.id}`);
+    const titleRead = taskTitleReadButton(page, task.title);
+    const titleInput = page.getByRole('textbox', { name: 'Title', exact: true });
+    await expect(titleRead).toBeVisible();
+    await titleRead.focus();
+    await pressAndExpectFocus(page, 'Enter', titleInput, {
+      target: titleRead,
+      step: 'opening the Task title before its stale GET fails',
+    });
+
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300_001));
+    await titleInput.fill('Local title before failed refresh');
+    await titleInput.evaluate((element: HTMLInputElement) => element.setSelectionRange(8, 8));
+
+    let releaseFailedRefresh!: () => void;
+    let markFailedRefreshStarted!: () => void;
+    const failedRefreshGate = new Promise<void>((resolve) => {
+      releaseFailedRefresh = resolve;
+    });
+    const failedRefreshStarted = new Promise<void>((resolve) => {
+      markFailedRefreshStarted = resolve;
+    });
+    let failedRefreshCount = 0;
+    await page.route(`**/api/v1/tasks/${task.id}`, async (route) => {
+      if (route.request().method() !== 'GET' || failedRefreshCount > 0) {
+        await route.fallback();
+        return;
+      }
+      failedRefreshCount += 1;
+      markFailedRefreshStarted();
+      await failedRefreshGate;
+      await route.fulfill({ status: 503, contentType: 'application/problem+json', body: '{}' });
+    });
+    const finishVisibilityTrace = await observePrivateContentVisibility(page);
+    const userResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/v1/users/me' &&
+        response.request().method() === 'GET'
+    );
+    const taskRefreshResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/tasks/${task.id}` &&
+        response.request().method() === 'GET'
+    );
+    try {
+      await dispatchTabReturnEvent(page, 'hidden');
+      await dispatchTabReturnEvent(page, 'visible');
+      expect((await userResponse).status()).toBe(200);
+      await failedRefreshStarted;
+      await expect(titleInput).toHaveValue('Local title before failed refresh');
+      await expect(titleInput).toBeFocused();
+      releaseFailedRefresh();
+
+      expect((await taskRefreshResponse).status()).toBe(503);
+      await (await taskRefreshResponse).finished();
+      await page.clock.runFor(100);
+      await expect(titleInput).toBeVisible();
+      await expect(titleInput).toHaveValue('Local title before failed refresh');
+      await expect(titleInput).toBeFocused();
+      expect(
+        await titleInput.evaluate((element: HTMLInputElement) => [
+          element.selectionStart,
+          element.selectionEnd,
+        ])
+      ).toEqual([8, 8]);
+      expect(failedRefreshCount).toBe(1);
+      expect(await finishVisibilityTrace()).toBe(false);
+      await expect(page.getByRole('button', { name: 'Retry task details' })).toHaveCount(0);
+      await expectUiInvariants(page, {
+        step: 'after the stale Task detail GET failed once',
+        clockControlled: true,
+      });
+    } finally {
+      releaseFailedRefresh();
+      await page.unroute(`**/api/v1/tasks/${task.id}`);
+    }
+  }
+);
+
+test(
   'BUG-144.65 keeps the Task title editor and caret during a successful return check',
   { tag: ['@BUG-144.19', '@BUG-144.65'] },
   async ({ api, page }) => {

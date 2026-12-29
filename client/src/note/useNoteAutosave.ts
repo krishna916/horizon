@@ -59,6 +59,7 @@ export function useNoteAutosave({
   const onServerReconciledRef = useRef(onServerReconciled);
   const lifecycleRef = useRef(0);
   const discardedRef = useRef(false);
+  const sessionDiscardedRef = useRef(false);
   const observedExplicitLogoutRevisionRef = useRef(session.explicitLogoutRevision);
   const imageRecoveryRef = useRef<NoteImageRecoveryState | undefined>(recovery?.imageRecovery);
   const [snapshotState, setSnapshotState] = useState<NoteSaveSnapshot | null>(null);
@@ -157,7 +158,7 @@ export function useNoteAutosave({
       waitForSessionConfirmation,
       isCurrentSessionConfirmed: isCurrentSessionConfirmedForOwner,
       onChange: (next) => {
-        if (discardedRef.current) return;
+        if (discardedRef.current || sessionDiscardedRef.current) return;
         if (
           sessionRef.current.epoch !== getCurrentSessionEpoch() ||
           sessionRef.current.ownerRevision !== getCurrentOwnerRevision()
@@ -200,8 +201,8 @@ export function useNoteAutosave({
   const attachmentQueue = useNoteAttachments({ ownerId, saveLane: coordinator, uploadQueue });
   const onImageRecoveryChange = useCallback(
     (imageRecovery: NoteImageRecoveryState | undefined) => {
+      if (discardedRef.current || sessionDiscardedRef.current) return;
       imageRecoveryRef.current = imageRecovery;
-      if (discardedRef.current) return;
       const current = coordinator.snapshot();
       if (current.hasUnsavedChanges || current.hasTagOnlyDraft || imageRecovery !== undefined) {
         const saveRecovery = coordinator.recoverySnapshot();
@@ -274,6 +275,9 @@ export function useNoteAutosave({
 
   useLayoutEffect(() => {
     sessionRef.current = session;
+    if (session.phase === 'verified' && session.verifiedUserId === ownerId) {
+      sessionDiscardedRef.current = false;
+    }
     recoveryRef.current = recoveryContext;
     ownerIdRef.current = ownerId;
     editorRouteRef.current = editorRoute;
@@ -339,14 +343,20 @@ export function useNoteAutosave({
       observedExplicitLogoutRevisionRef.current !== session.explicitLogoutRevision;
     const differentOwnerConfirmed =
       session.phase === 'verified' && session.verifiedUserId !== ownerId;
-    if (!explicitLogout && !differentOwnerConfirmed) return;
+    const sameOwnerVerified = session.phase === 'verified' && session.verifiedUserId === ownerId;
+    if (!explicitLogout && !differentOwnerConfirmed) {
+      if (sameOwnerVerified) sessionDiscardedRef.current = false;
+      return;
+    }
     if (explicitLogout) observedExplicitLogoutRevisionRef.current = session.explicitLogoutRevision;
+    sessionDiscardedRef.current = true;
     discardAllAttachments();
     discardAllImages();
     coordinator.discardLocalChanges();
+    setSnapshotState(coordinator.snapshot());
     imageRecoveryRef.current = undefined;
     recoveryRef.current.discard();
-    discardedRef.current = true;
+    if (sameOwnerVerified) sessionDiscardedRef.current = false;
   }, [
     coordinator,
     discardAllAttachments,
@@ -374,7 +384,8 @@ export function useNoteAutosave({
       imageRecoveryRef.current = imageRecovery;
       if (
         (current.hasUnsavedChanges || current.hasTagOnlyDraft || imageRecovery) &&
-        !discardedRef.current
+        !discardedRef.current &&
+        !sessionDiscardedRef.current
       ) {
         const saveRecovery = coordinator.recoverySnapshot();
         recoveryRef.current.stash(
@@ -407,7 +418,8 @@ export function useNoteAutosave({
     [coordinator]
   );
   const completeLifecycleMutation = useCallback(
-    (note: NoteDetail | null) => coordinator.completeLifecycleMutation(note),
+    (note: NoteDetail | null, target?: { id: number; version: number }) =>
+      coordinator.completeLifecycleMutation(note, target),
     [coordinator]
   );
   const recoverLifecycleMutation = useCallback(
@@ -419,7 +431,7 @@ export function useNoteAutosave({
     [coordinator]
   );
   const cancelLifecycleMutation = useCallback(
-    () => coordinator.cancelLifecycleMutation(),
+    (target?: { id: number; version: number }) => coordinator.cancelLifecycleMutation(target),
     [coordinator]
   );
   const retry = useCallback(() => coordinator.retry(), [coordinator]);

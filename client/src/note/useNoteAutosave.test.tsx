@@ -10,6 +10,7 @@ import { userApi } from '@/user/api';
 import { noteApi } from './api';
 import { noteAttachmentApi } from './attachments/attachmentApi';
 import { getCurrentSessionEpoch, notifySessionUnauthorized } from '@/user/session/sessionRuntime';
+import { SESSION_MARKER_KEY } from '@/user/session/sessionMarker';
 import { noteQueryKeys } from './queries';
 import { NoteDraftRecoveryProvider, useNoteDraftRecovery } from './NoteDraftRecoveryProvider';
 import type { NoteDraftRecoveryEntry } from './NoteDraftRecoveryProvider';
@@ -149,16 +150,18 @@ function createImageAdapter(): NoteImageEditorAdapter {
   } as unknown as NoteImageEditorAdapter;
 }
 
-function AutosaveProbe() {
+function AutosaveProbe({ note = initial }: { readonly note?: NoteDetail }) {
   const queryClient = useQueryClient();
   const session = useAuthSession();
-  const [draft, setDraft] = useState<NoteDraft>({
-    title: initial.title ?? '',
-    content: initial.content,
-  });
+  const recovery = useNoteDraftRecovery();
+  const [draft, setDraft] = useState<NoteDraft>(() => ({
+    title: note.title ?? '',
+    content: note.content,
+    tags: note.tags?.map(({ id }) => ({ id })) ?? [],
+  }));
   const autosave = useNoteAutosave({
     ownerId: 1,
-    initialNote: initial,
+    initialNote: note,
     initialDraft: draft,
     editorRoute: '/notes/7',
     onCreated: vi.fn(),
@@ -168,7 +171,27 @@ function AutosaveProbe() {
       <output data-testid="phase">{`${session.phase}:${autosave.snapshot.phase}`}</output>
       <output data-testid="draft">{autosave.snapshot.draft.content ? 'body' : 'empty'}</output>
       <output data-testid="draft-content">{JSON.stringify(autosave.snapshot.draft.content)}</output>
+      <output data-testid="existing-tags">
+        {autosave.snapshot.draft.tags
+          ?.map((tag) => ('name' in tag ? tag.name : tag.id))
+          .join(',') ?? ''}
+      </output>
+      <output data-testid="existing-recovery-title">
+        {recovery.peekForVerifiedOwner(1)?.draft.title ?? ''}
+      </output>
       <output data-testid="unsaved">{String(autosave.snapshot.hasUnsavedChanges)}</output>
+      <label>
+        Existing Note title
+        <input
+          aria-label="Existing Note title"
+          value={autosave.snapshot.draft.title}
+          onChange={(event) => {
+            const next = { ...autosave.snapshot.draft, title: event.currentTarget.value };
+            setDraft(next);
+            autosave.edit(next);
+          }}
+        />
+      </label>
       <button
         type="button"
         onClick={() => {
@@ -177,6 +200,16 @@ function AutosaveProbe() {
         }}
       >
         Edit
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const next = { ...autosave.snapshot.draft, tags: [{ name: 'Before sign-out' }] };
+          setDraft(next);
+          autosave.edit(next);
+        }}
+      >
+        Stage private tag
       </button>
       <button type="button" onClick={() => void autosave.flush()}>
         Flush
@@ -243,6 +276,18 @@ function NewNoteAutosaveProbe() {
         {autosave.attachments.entries.map((entry) => entry.phase).join(',')}
       </output>
       <output data-testid="new-route">{editorRoute}</output>
+      <label>
+        New Note title
+        <input
+          aria-label="New Note title"
+          value={autosave.snapshot.draft.title}
+          onChange={(event) => {
+            const next = { ...autosave.snapshot.draft, title: event.currentTarget.value };
+            setDraft(next);
+            autosave.edit(next);
+          }}
+        />
+      </label>
       <button
         type="button"
         onClick={() => {
@@ -401,7 +446,8 @@ function ImageRecoveryAutosaveHarness({ recovery }: { recovery: NoteDraftRecover
 
 function renderAutosave(
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-  strict = false
+  strict = false,
+  note = initial
 ) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
@@ -414,10 +460,10 @@ function renderAutosave(
     ...render(
       strict ? (
         <StrictMode>
-          <AutosaveProbe />
+          <AutosaveProbe note={note} />
         </StrictMode>
       ) : (
-        <AutosaveProbe />
+        <AutosaveProbe note={note} />
       ),
       { wrapper }
     ),
@@ -437,8 +483,60 @@ function renderNewNoteAutosave() {
   return { ...render(<NewNoteAutosaveProbe />, { wrapper }), queryClient };
 }
 
+function dispatchSessionMarker(marker: string) {
+  localStorage.setItem(SESSION_MARKER_KEY, marker);
+  window.dispatchEvent(new StorageEvent('storage', { key: SESSION_MARKER_KEY, newValue: marker }));
+}
+
+async function reverifySameOwnerAfterDiscard(
+  flow: 'paired-markers' | 'failed-check',
+  phaseTestId: string,
+  titleName: string,
+  clearedTitle: string,
+  noteKind: 'existing' | 'new'
+) {
+  const owner = { id: 1, email: 'one@example.com' };
+  const expectDiscardedDraft = () => {
+    expect(screen.getByRole('textbox', { name: titleName })).toHaveValue(clearedTitle);
+    if (noteKind === 'existing') {
+      expect(screen.getByTestId('existing-recovery-title')).toBeEmptyDOMElement();
+    } else {
+      expect(screen.getByTestId('new-recovery')).toHaveTextContent('false');
+    }
+  };
+  if (flow === 'paired-markers') {
+    const latestCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    vi.mocked(userApi.getCurrentUser).mockReturnValueOnce(latestCheck.promise);
+    act(() => {
+      dispatchSessionMarker('logout:paired');
+      dispatchSessionMarker('change:paired');
+    });
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId(phaseTestId).textContent).toMatch(/^verifying:/);
+    expectDiscardedDraft();
+    expect(noteApi.update).not.toHaveBeenCalled();
+    expect(noteApi.create).not.toHaveBeenCalled();
+    await act(async () => latestCheck.resolve({ data: owner } as never));
+    await waitFor(() => expect(screen.getByTestId(phaseTestId).textContent).toMatch(/^verified:/));
+    return;
+  }
+
+  vi.mocked(userApi.getCurrentUser).mockRejectedValueOnce({ response: { status: 503 } });
+  act(() => dispatchSessionMarker('logout:failed-check'));
+  await waitFor(() =>
+    expect(screen.getByTestId(phaseTestId).textContent).toMatch(/^retryable-error:/)
+  );
+  expectDiscardedDraft();
+  expect(noteApi.update).not.toHaveBeenCalled();
+  expect(noteApi.create).not.toHaveBeenCalled();
+
+  vi.mocked(userApi.getCurrentUser).mockResolvedValueOnce({ data: owner } as never);
+  act(() => dispatchSessionMarker('change:after-failure'));
+  await waitFor(() => expect(screen.getByTestId(phaseTestId).textContent).toMatch(/^verified:/));
+}
+
 describe('useNoteAutosave', () => {
-  afterEach(() => vi.clearAllMocks());
+  afterEach(() => vi.resetAllMocks());
 
   it('holds a new Note through a restarted return check and creates once from the latest draft', async () => {
     const firstCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
@@ -713,6 +811,115 @@ describe('useNoteAutosave', () => {
     expect(screen.getByTestId('new-recovery')).toHaveTextContent('false');
     expect(screen.getByTestId('new-tags')).toHaveTextContent('');
   });
+
+  // @covers BUG-144.70
+  it.each([
+    { flow: 'paired-markers', noteKind: 'existing' },
+    { flow: 'paired-markers', noteKind: 'new' },
+    { flow: 'failed-check', noteKind: 'existing' },
+    { flow: 'failed-check', noteKind: 'new' },
+  ] as const)(
+    'accepts fresh typing in a $noteKind Note after same-owner return via $flow',
+    async ({ flow, noteKind }) => {
+      localStorage.clear();
+      vi.mocked(userApi.getCurrentUser).mockReset();
+      vi.mocked(noteApi.get).mockReset();
+      vi.mocked(noteApi.update).mockReset();
+      vi.mocked(noteApi.create).mockReset();
+      vi.mocked(userApi.getCurrentUser).mockResolvedValueOnce({
+        data: { id: 1, email: 'one@example.com' },
+      } as never);
+      const serverNote = { ...initial, title: 'Server', version: 3, tags: [] };
+      vi.mocked(noteApi.get).mockResolvedValue(response(serverNote));
+      vi.mocked(noteApi.update).mockImplementation(async (_id, request) =>
+        response({ ...serverNote, ...request, version: serverNote.version + 1 })
+      );
+      vi.mocked(noteApi.create).mockResolvedValue(
+        response({ ...initial, id: 30, title: 'Freshabc', version: 1 })
+      );
+
+      const rendered =
+        noteKind === 'existing'
+          ? renderAutosave(undefined, false, serverNote)
+          : renderNewNoteAutosave();
+      const phaseTestId = noteKind === 'existing' ? 'phase' : 'new-phase';
+      const titleName = noteKind === 'existing' ? 'Existing Note title' : 'New Note title';
+      await waitFor(() =>
+        expect(screen.getByTestId(phaseTestId).textContent).toMatch(/^verified:/)
+      );
+      const title = screen.getByRole('textbox', { name: titleName });
+      if (noteKind === 'existing') {
+        await waitFor(() => expect(title).toHaveValue('Server'));
+      }
+      fireEvent.change(title, { target: { value: 'Old private draft' } });
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: noteKind === 'existing' ? 'Stage private tag' : 'Stage Tags',
+        })
+      );
+      expect(title).toHaveValue('Old private draft');
+      expect(
+        screen.getByTestId(noteKind === 'existing' ? 'existing-tags' : 'new-tags')
+      ).toHaveTextContent(noteKind === 'existing' ? 'Before sign-out' : 'Planning');
+
+      await reverifySameOwnerAfterDiscard(
+        flow,
+        phaseTestId,
+        titleName,
+        noteKind === 'existing' ? 'Server' : '',
+        noteKind
+      );
+
+      expect(
+        screen.getByTestId(noteKind === 'existing' ? 'existing-tags' : 'new-tags')
+      ).toBeEmptyDOMElement();
+      if (noteKind === 'existing') {
+        expect(screen.getByTestId('existing-recovery-title')).toBeEmptyDOMElement();
+      } else {
+        expect(screen.getByTestId('new-recovery')).toHaveTextContent('false');
+      }
+      const serverTitle = noteKind === 'existing' ? 'Server' : '';
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: titleName })).toHaveValue(serverTitle)
+      );
+      expect(noteApi.update).not.toHaveBeenCalled();
+      expect(noteApi.create).not.toHaveBeenCalled();
+
+      const suffix = noteKind === 'existing' ? 'abc' : 'Freshabc';
+      const freshTitle = `${serverTitle}${suffix}`;
+      for (const character of suffix) {
+        const current = screen.getByRole('textbox', { name: titleName }) as HTMLInputElement;
+        fireEvent.change(current, { target: { value: `${current.value}${character}` } });
+      }
+      expect(screen.getByRole('textbox', { name: titleName })).toHaveValue(freshTitle);
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: noteKind === 'existing' ? 'Flush' : 'Flush new note',
+        })
+      );
+
+      if (noteKind === 'existing') {
+        await waitFor(() => expect(noteApi.update).toHaveBeenCalledOnce());
+        expect(noteApi.update).toHaveBeenCalledWith(7, {
+          expectedVersion: 3,
+          title: 'Serverabc',
+          content: null,
+          tags: [],
+        });
+        expect(noteApi.create).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(noteApi.create).toHaveBeenCalledOnce());
+        expect(noteApi.create).toHaveBeenCalledWith(
+          { title: 'Freshabc', content: null, tags: [] },
+          expect.any(String)
+        );
+        expect(noteApi.update).not.toHaveBeenCalled();
+      }
+
+      rendered.unmount();
+      localStorage.clear();
+    }
+  );
 
   it('does not restore an old editor draft after a different owner signs in', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValue({

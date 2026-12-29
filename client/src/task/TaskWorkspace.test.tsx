@@ -1206,27 +1206,32 @@ describe('TaskWorkspace', () => {
   });
 
   // @covers AC-17.5, AC-17.6
-  it('hides stale rows on request failure and retries successfully', async () => {
+  it('keeps cached rows on request failure and applies the next successful refresh', async () => {
     listSpy
       .mockResolvedValueOnce(response([task(1, 'Previously loaded task')]) as never)
       .mockRejectedValueOnce(new Error('network unavailable'));
     const { Wrapper, queryClient } = createWrapper();
 
-    render(<TaskWorkspace />, { wrapper: Wrapper });
+    const rendered = render(<TaskWorkspace />, { wrapper: Wrapper });
     expect(await screen.findByText('Previously loaded task')).toBeInTheDocument();
 
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ['tasks', 1] });
     });
+    rendered.rerender(<TaskWorkspace />);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn't load your tasks/i);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Completed history' })).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Archived tasks' })).toBeInTheDocument();
-    expect(screen.queryByText('Previously loaded task')).not.toBeInTheDocument();
+    expect(screen.getByText('Previously loaded task')).toBeInTheDocument();
     listSpy.mockResolvedValueOnce(response([task(2, 'Recovered task')]) as never);
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['tasks', 1] });
+    });
+    rendered.rerender(<TaskWorkspace />);
 
     expect(await screen.findByText('Recovered task')).toBeInTheDocument();
+    expect(screen.queryByText('Previously loaded task')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 

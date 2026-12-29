@@ -447,6 +447,110 @@ describe('TaskDetailSurface', () => {
     expect(getSpy).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    { field: 'title', failure: '503' },
+    { field: 'title', failure: 'network error' },
+    { field: 'description', failure: '503' },
+    { field: 'description', failure: 'network error' },
+    { field: 'checklist', failure: '503' },
+    { field: 'checklist', failure: 'network error' },
+  ] as const)(
+    'keeps the cached Task $field draft after a failed $failure detail refetch',
+    async ({ field, failure }) => {
+      const cachedTask: TaskDetail = {
+        ...detail(7, 'Cached Task detail'),
+        checklist: [
+          { id: 31, title: 'Call florist', dueDate: null, completedAt: null, position: 0 },
+        ],
+      };
+      const error =
+        failure === '503'
+          ? Object.assign(new Error('service unavailable'), {
+              isAxiosError: true,
+              response: { status: 503 },
+            })
+          : new Error('network unavailable');
+      getSpy.mockResolvedValueOnce(response(cachedTask) as never).mockRejectedValueOnce(error);
+      const { Wrapper, queryClient } = createWrapper();
+      const rendered = render(<TaskDetailSurface taskId={7} surface="page" />, {
+        wrapper: Wrapper,
+      });
+
+      let draft: HTMLElement;
+      if (field === 'title') {
+        fireEvent.doubleClick(
+          await screen.findByRole('button', { name: 'Task title: Cached Task detail' })
+        );
+        draft = screen.getByLabelText('Title');
+        fireEvent.change(draft, { target: { value: 'Typed Task title' } });
+      } else if (field === 'description') {
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit task description' }));
+        draft = await screen.findByLabelText('Task description editor');
+        fireEvent.paste(draft, {
+          clipboardData: {
+            types: ['text/plain'],
+            getData: (type: string) => (type === 'text/plain' ? 'Typed Task description' : ''),
+          },
+        });
+      } else {
+        fireEvent.click(
+          await screen.findByRole('button', { name: 'Edit checklist item Call florist' })
+        );
+        draft = screen.getByLabelText('Checklist item title');
+        fireEvent.change(draft, { target: { value: 'Call the florist' } });
+      }
+
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ['tasks', 1, 'detail', 7], exact: true });
+      });
+      rendered.rerender(<TaskDetailSurface taskId={7} surface="page" />);
+
+      expect(getSpy).toHaveBeenCalledTimes(2);
+      expect(queryClient.getQueryState(['tasks', 1, 'detail', 7])).toMatchObject({
+        status: 'error',
+      });
+      expect(draft).toBeInTheDocument();
+      expect(draft).toBeVisible();
+      if (field === 'title' || field === 'checklist') {
+        expect(draft).toHaveValue(field === 'title' ? 'Typed Task title' : 'Call the florist');
+      } else {
+        expect(draft).toHaveTextContent('Typed Task description');
+      }
+      expect(screen.queryByRole('button', { name: 'Retry task details' })).not.toBeInTheDocument();
+    }
+  );
+
+  it('applies the next successful background detail refresh after a failed request', async () => {
+    getSpy
+      .mockResolvedValueOnce(response(detail(7, 'Cached task title')) as never)
+      .mockRejectedValueOnce(new Error('temporary network failure'))
+      .mockResolvedValueOnce(response(detail(7, 'Refreshed task title')) as never);
+    const { Wrapper, queryClient } = createWrapper();
+    const rendered = render(<TaskDetailSurface taskId={7} surface="page" />, {
+      wrapper: Wrapper,
+    });
+
+    expect(
+      await screen.findByRole('button', { name: 'Task title: Cached task title' })
+    ).toBeVisible();
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['tasks', 1, 'detail', 7], exact: true });
+    });
+    rendered.rerender(<TaskDetailSurface taskId={7} surface="page" />);
+    expect(screen.getByRole('button', { name: 'Task title: Cached task title' })).toBeVisible();
+
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['tasks', 1, 'detail', 7], exact: true });
+    });
+    rendered.rerender(<TaskDetailSurface taskId={7} surface="page" />);
+
+    expect(
+      await screen.findByRole('button', { name: 'Task title: Refreshed task title' })
+    ).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Retry task details' })).not.toBeInTheDocument();
+    expect(getSpy).toHaveBeenCalledTimes(3);
+  });
+
   it('does not fetch for invalid IDs and gives a working close action', () => {
     const onClose = vi.fn();
     const { Wrapper } = createWrapper();
