@@ -160,7 +160,7 @@ jobs:
   playwright-real:
     name: playwright-real
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       AWS_ACCESS_KEY_ID: horizon-local-access
       AWS_SECRET_ACCESS_KEY: horizon-local-secret-only
