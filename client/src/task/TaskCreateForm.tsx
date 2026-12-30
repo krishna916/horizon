@@ -274,6 +274,13 @@ export function TaskCreateForm({
     setFormError(null);
   }, [form, onSubmittingChange]);
 
+  const releaseHeldSubmission = useCallback(() => {
+    awaitingConfirmationRef.current = null;
+    submitting.current = false;
+    setIsSubmitting(false);
+    onSubmittingChange(false);
+  }, [onSubmittingChange]);
+
   const send = useCallback(
     (snapshot: TaskCreateRecovery): Promise<void> | undefined => {
       if (submitting.current || completed.current || cancelled.current) {
@@ -312,14 +319,15 @@ export function TaskCreateForm({
   }, [clearHeldSubmission, confirmed, executeSend, isConfirmedFor]);
 
   useEffect(() => {
-    if (
-      awaitingConfirmationRef.current &&
-      authSession &&
-      (authSession.phase === 'retryable-error' || authSession.phase === 'unauthenticated')
-    ) {
-      clearHeldSubmission();
+    if (!awaitingConfirmationRef.current || !authSession) return;
+    if (authSession.phase === 'retryable-error') {
+      queueMicrotask(releaseHeldSubmission);
+      return;
     }
-  }, [authSession, clearHeldSubmission]);
+    if (authSession.phase === 'unauthenticated') {
+      queueMicrotask(clearHeldSubmission);
+    }
+  }, [authSession, clearHeldSubmission, releaseHeldSubmission]);
 
   const onSubmit = async (values: TaskCreateValues) => {
     if (

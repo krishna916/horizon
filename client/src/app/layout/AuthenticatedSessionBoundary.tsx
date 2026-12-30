@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAuthSession } from '@/user/session/AuthSessionProvider';
 import { useSessionReturnFocus } from '@/user/session/useSessionReturnFocus';
+import { Button } from '@/components/ui/button';
 import { SessionPrivatePortalContext } from '@/user/session/SessionPrivatePortalContext';
 import { discardActiveTaskDrafts } from '@/task/TaskDraftNavigationGuard';
 
@@ -50,11 +51,16 @@ export function AuthenticatedSessionBoundary({ children }: { readonly children: 
         </output>
       )}
       {phase === 'retryable-error' && (
-        <div className="pointer-events-auto fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-background">
+        <div className="pointer-events-auto fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-background px-6 text-center">
           <p role="alert">We couldn't verify your session. Your private content is hidden.</p>
-          <button ref={retryButtonRef} type="button" onClick={() => void verifySession()}>
+          <Button
+            ref={retryButtonRef}
+            type="button"
+            variant="outline"
+            onClick={() => void verifySession()}
+          >
             Retry session verification
-          </button>
+          </Button>
         </div>
       )}
       {phase === 'unauthenticated' && (

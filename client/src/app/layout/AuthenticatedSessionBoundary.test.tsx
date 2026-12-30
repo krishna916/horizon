@@ -607,6 +607,23 @@ describe('AuthenticatedSessionBoundary', () => {
     expect(title.selectionStart).toBe(5);
   });
 
+  it('centres and pads the failed-check message at narrow widths', async () => {
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce({ data: { id: 1, email: 'one@example.com' } } as Awaited<
+        ReturnType<typeof userApi.getCurrentUser>
+      >)
+      .mockRejectedValueOnce(new Error('network'));
+    renderBoundary(<button>Private control</button>);
+    await screen.findByRole('button', { name: 'Private control' });
+
+    act(() => startFullVerification());
+
+    const alert = await screen.findByRole('alert');
+    const failedCheckScreen = alert.parentElement;
+    expect(failedCheckScreen).not.toBeNull();
+    expect(failedCheckScreen).toHaveClass('px-6', 'text-center');
+  });
+
   it('restores the TipTap selection after the verified app is exposed again', async () => {
     const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
     vi.mocked(userApi.getCurrentUser)

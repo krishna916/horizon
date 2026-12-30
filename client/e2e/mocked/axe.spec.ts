@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { expectNoAxeViolations, type AxeExclusion } from '../support/axe';
+import { MockSession } from '../support/mock-session';
+import { installNotesFake } from '../support/notes-fake-api';
 
 test('reports contrast violations with rule, impact, target, and node summary', async ({
   page,
@@ -114,6 +116,36 @@ test('matches semantic selectors to axe nodes with a shared generated class sele
     ],
   });
 });
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`failed page-change session screen has no axe violations in ${theme} theme`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    const session = new MockSession();
+    await session.install(page);
+    await installNotesFake(page, [{ title: 'Session failure destination note' }]);
+    await page.goto('/tasks');
+    await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible();
+    await page.route('**/api/v1/users/me', async (route) => {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/problem+json',
+        body: '{}',
+      });
+    });
+
+    await page.getByRole('link', { name: 'Notes', exact: true }).first().click();
+    const retry = page.getByRole('button', {
+      name: 'Retry session verification',
+      exact: true,
+    });
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    await expect(retry).toBeFocused();
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`));
+    await expectNoAxeViolations(page, { step: `page-change session screen in ${theme} theme` });
+  });
+}
 
 // Compile-time check, enforced by `npm run typecheck`: every scoped exclusion names its issue.
 // @ts-expect-error issue is required for every scoped exclusion

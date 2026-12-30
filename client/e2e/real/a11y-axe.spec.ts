@@ -217,6 +217,33 @@ const STATES: readonly AxeState[] = [
     },
   },
   {
+    name: 'failed page-change session check',
+    exclusions: SHELL_EXCLUSIONS,
+    setup: async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto('/tasks');
+      await page.route('**/api/v1/users/me', async (route) => {
+        if (route.request().method() !== 'GET') {
+          await route.fallback();
+          return;
+        }
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/problem+json',
+          body: '{}',
+        });
+      });
+      await page.getByRole('link', { name: 'Notes', exact: true }).first().click();
+      await expect(page).toHaveURL(/\/notes\/?$/);
+      const retry = page.getByRole('button', {
+        name: 'Retry session verification',
+        exact: true,
+      });
+      await expect(retry).toBeVisible();
+      await expect(retry).toBeFocused();
+    },
+  },
+  {
     name: 'Note sign-out guard',
     exclusions: [...SHELL_EXCLUSIONS, DESTRUCTIVE_BUTTON_EXCLUSION],
     setup: async ({ api, page }) => {

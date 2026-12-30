@@ -255,10 +255,21 @@ function PendingArrivalProbe() {
   );
 }
 
+function RegisteredTargetProbe() {
+  const context = useContext(PageFocusContext);
+  const target = context?.resolveCurrentTarget?.('/source') ?? null;
+  return (
+    <output data-testid="registered-target-probe">
+      {target?.getAttribute('data-testid') ?? 'null'}
+    </output>
+  );
+}
+
 function RootHarness() {
   return (
     <PageFocusProvider>
       <PendingArrivalProbe />
+      <RegisteredTargetProbe />
       <button data-testid="persistent-control">Persistent control</button>
       <Outlet />
     </PageFocusProvider>
@@ -628,6 +639,25 @@ describe('PageFocusProvider', () => {
       window.dispatchEvent(new Event('page-focus-test-ready'));
     });
     expect(target).toHaveFocus();
+  });
+
+  it('returns null from a registered page target until its ready flag is true', async () => {
+    const router = createTestRouter('/source');
+    renderRouter(router);
+    await screen.findByTestId('heading-Source');
+
+    await act(async () => {
+      await router.navigate({ href: '/waiting' });
+    });
+
+    const resolvedTarget = screen.getByTestId('registered-target-probe');
+    expect(resolvedTarget).toHaveTextContent('null');
+
+    await act(async () => {
+      window.dispatchEvent(new Event('page-focus-test-ready'));
+    });
+
+    expect(resolvedTarget).toHaveTextContent('heading-Delayed');
   });
 
   it('does not steal connected focus when a delayed page becomes ready', async () => {

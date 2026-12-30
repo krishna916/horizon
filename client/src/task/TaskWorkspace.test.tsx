@@ -1450,7 +1450,7 @@ describe('TaskWorkspace', () => {
     expect(opener).toHaveFocus();
   });
 
-  it('keeps the /tasks focus target registered while a Task side panel opens and closes', async () => {
+  it('leaves the /tasks target unresolved while an opened Task panel is unmeasured', async () => {
     listSpy.mockResolvedValue(response([task(17, 'Task panel focus registration')]) as never);
     const { Wrapper } = createWrapper();
     const registry = createPageFocusRegistry();
@@ -1479,7 +1479,7 @@ describe('TaskWorkspace', () => {
 
     fireEvent.click(opener);
     const close = await screen.findByRole('button', { name: 'Close task details' });
-    expect(registry.value.resolveCurrentTarget?.('/today')).toBe(heading);
+    expect(registry.value.resolveCurrentTarget?.('/today')).toBeNull();
     fireEvent.click(close);
 
     await waitFor(() => expect(registry.value.resolveCurrentTarget?.('/today')).toBe(heading));
@@ -1581,6 +1581,44 @@ describe('TaskWorkspace', () => {
       );
       expect(rowOpener).not.toBeNull();
       expect(rowOpener).toHaveFocus();
+    });
+  });
+
+  it('waits for the selected row instead of resolving the All Tasks heading while the list loads', async () => {
+    const listResponse = deferred<AxiosResponse<TaskListResponse>>();
+    const detailResponse = deferred<AxiosResponse<TaskDetail>>();
+    listSpy.mockReturnValue(listResponse.promise as never);
+    vi.spyOn(taskApi, 'get').mockReturnValue(detailResponse.promise as never);
+    TestResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const { Wrapper } = createWrapper();
+    const registry = createPageFocusRegistry();
+
+    render(
+      <PageFocusContext.Provider value={registry.value}>
+        <TaskWorkspace selection={{ kind: 'valid', id: 510 }} onClosePanel={() => {}} />
+      </PageFocusContext.Provider>,
+      { wrapper: Wrapper }
+    );
+    const resizeObserver = TestResizeObserver.instances[0];
+    if (!resizeObserver) throw new Error('TaskSplitView did not register its width observer.');
+    act(() => resizeObserver.resize(1280));
+
+    const heading = await screen.findByRole('heading', { name: 'All Tasks' });
+    await waitFor(() => expect(taskApi.get).toHaveBeenCalledWith(510));
+    expect(registry.resolveCurrentTarget?.('/today')).not.toBe(heading);
+    expect(registry.resolveCurrentTarget?.('/today')).toBeNull();
+
+    await act(async () => {
+      listResponse.resolve(response([task(510, 'Late selected Task row')]));
+    });
+    const rowOpener = await screen.findByRole('button', {
+      name: /^Open Late selected Task row\b/,
+    });
+    await waitFor(() => expect(registry.resolveCurrentTarget?.('/today')).toBe(rowOpener));
+
+    await act(async () => {
+      detailResponse.resolve({ data: detail(510, 'Late selected Task row') } as never);
     });
   });
 
@@ -1840,6 +1878,7 @@ describe('TaskWorkspace', () => {
     TestResizeObserver.instances = [];
     vi.stubGlobal('ResizeObserver', TestResizeObserver);
     const { Wrapper } = createWrapper();
+    const registry = createPageFocusRegistry();
 
     function Harness() {
       const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
@@ -1854,7 +1893,12 @@ describe('TaskWorkspace', () => {
       );
     }
 
-    render(<Harness />, { wrapper: Wrapper });
+    render(
+      <PageFocusContext.Provider value={registry.value}>
+        <Harness />
+      </PageFocusContext.Provider>,
+      { wrapper: Wrapper }
+    );
     const opener = await screen.findByRole('button', {
       name: /^Open Task with late overlay details\b/,
     });
@@ -1866,6 +1910,7 @@ describe('TaskWorkspace', () => {
 
     const dialog = await screen.findByRole('dialog', { name: 'Task details' });
     expect(dialog).toHaveFocus();
+    expect(registry.resolveCurrentTarget?.('/today')).toBeNull();
     await waitFor(() => expect(taskApi.get).toHaveBeenCalledWith(9));
     expect(screen.queryByText(/Verifying session/i)).not.toBeInTheDocument();
     await act(async () => {
@@ -1876,6 +1921,7 @@ describe('TaskWorkspace', () => {
     const title = await screen.findByRole('button', {
       name: 'Task title: Task with late overlay details',
     });
+    expect(registry.resolveCurrentTarget?.('/today')).toBe(title);
     await waitFor(() => expect(title).toHaveFocus());
     const close = screen.getByRole('button', { name: 'Close task details' });
     close.focus();

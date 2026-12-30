@@ -11,6 +11,7 @@ import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 
 const state = vi.hoisted(() => ({
   noteQueryError: false,
+  noteQueryPending: false,
   session: {
     phase: 'verified',
     verifiedUserId: 12 as number | null,
@@ -85,7 +86,7 @@ vi.mock('@/user/session/AuthSessionProvider', () => ({
 }));
 vi.mock('./queries', () => ({
   useNoteDetail: () => ({
-    isPending: false,
+    isPending: state.noteQueryPending,
     isSuccess: state.note !== null,
     isError: state.noteQueryError,
     error: state.noteQueryError ? new Error('Note request failed') : null,
@@ -245,16 +246,24 @@ function renderEditor(routeNoteId: string | null = null, arrivalFrom?: string) {
   setCurrentSessionEpoch(state.session.epoch);
   setCurrentOwnerRevision(state.session.ownerRevision);
   const pathname = routeNoteId === null ? '/notes/new' : `/notes/${routeNoteId}`;
+  const targets = new Map<string, (arrival: { from: string; to: string }) => HTMLElement | null>();
   const focusContext: PageFocusContextValue = {
     pathname,
     pendingArrival: arrivalFrom
       ? { id: 1, from: arrivalFrom, to: pathname, resolveOverride: null }
       : null,
     getNavigationRevision: () => 0,
+    registerTarget: (targetPathname, resolve) => {
+      targets.set(targetPathname, resolve);
+      return () => {
+        if (targets.get(targetPathname) === resolve) targets.delete(targetPathname);
+      };
+    },
+    resolveCurrentTarget: (from) => targets.get(pathname)?.({ from, to: pathname }) ?? null,
     override: () => () => {},
     consumeArrival: vi.fn(),
   };
-  const editor = (
+  const createEditor = () => (
     <NoteEditorPage
       routeNoteId={routeNoteId}
       ownerId={12}
@@ -262,9 +271,18 @@ function renderEditor(routeNoteId: string | null = null, arrivalFrom?: string) {
       onCreated={vi.fn()}
     />
   );
-  return arrivalFrom
-    ? render(<PageFocusContext.Provider value={focusContext}>{editor}</PageFocusContext.Provider>)
-    : render(editor);
+  const createTree = () =>
+    arrivalFrom ? (
+      <PageFocusContext.Provider value={focusContext}>{createEditor()}</PageFocusContext.Provider>
+    ) : (
+      createEditor()
+    );
+  const view = render(createTree());
+  return {
+    ...view,
+    resolveCurrentTarget: (from: string) => focusContext.resolveCurrentTarget?.(from, null) ?? null,
+    rerenderEditor: () => view.rerender(createTree()),
+  };
 }
 
 describe('NoteEditorPage', () => {
@@ -278,6 +296,7 @@ describe('NoteEditorPage', () => {
     };
     state.note = null;
     state.noteQueryError = false;
+    state.noteQueryPending = false;
     state.attachments = [];
     state.imageEntries = [];
     state.snapshot = {
@@ -409,6 +428,23 @@ describe('NoteEditorPage', () => {
     renderEditor(String(archivedNote.id), '/notes');
 
     expect(await screen.findByRole('button', { name: 'Back to Notes' })).toHaveFocus();
+  });
+
+  it('waits for a held existing Note response before resolving its page target', async () => {
+    state.noteQueryPending = true;
+    const view = renderEditor(String(archivedNote.id), '/notes');
+
+    const loadingBackButton = screen.getByRole('button', { name: 'Back to Notes' });
+    expect(view.resolveCurrentTarget('/notes')).toBeNull();
+    expect(loadingBackButton).not.toHaveFocus();
+
+    state.note = { ...archivedNote, title: 'Loaded held Note' };
+    state.noteQueryPending = false;
+    view.rerenderEditor();
+
+    const loadedBackButton = await screen.findByRole('button', { name: 'Back to Notes' });
+    expect(view.resolveCurrentTarget('/notes')).toBe(loadedBackButton);
+    expect(loadedBackButton).toHaveFocus();
   });
 
   it('focuses Back to Notes when loading an existing Note fails', async () => {

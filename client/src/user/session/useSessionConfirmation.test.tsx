@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userApi } from '../api';
 import type { CurrentUserResponse } from '../types';
 import { AuthSessionProvider, useAuthSession } from './AuthSessionProvider';
+import { SESSION_NAVIGATION_CHECK_QUERY_KEY } from './sessionRuntime';
 import { useSessionConfirmation } from './useSessionConfirmation';
 
 vi.mock('../api', () => ({ userApi: { getCurrentUser: vi.fn() } }));
@@ -94,6 +95,31 @@ describe('useSessionConfirmation', () => {
       await fetch;
     });
     await waitFor(() => expect(screen.getByTestId('confirmed')).toHaveTextContent('true'));
+  });
+
+  it('does not confirm during a page-change check and confirms after it succeeds', async () => {
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(['me'], currentUser(1));
+    const request = deferred<CurrentUserResponse>();
+    const fetch = queryClient.fetchQuery({
+      queryKey: [...SESSION_NAVIGATION_CHECK_QUERY_KEY, 1],
+      queryFn: () => request.promise,
+      staleTime: 0,
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ConfirmationState />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByTestId('confirmed')).toHaveTextContent('false');
+    expect(screen.getByTestId('for-user')).toHaveTextContent('false');
+    await act(async () => {
+      request.resolve(currentUser(1));
+      await fetch;
+    });
+    await waitFor(() => expect(screen.getByTestId('confirmed')).toHaveTextContent('true'));
+    expect(screen.getByTestId('for-user')).toHaveTextContent('true');
   });
 
   it('does not confirm a cached user while AuthSessionProvider is verifying', async () => {

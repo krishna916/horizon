@@ -14,13 +14,18 @@ export function usePageFocusTarget(
   const registerTarget = context?.registerTarget;
   const claimedArrivalIdRef = useRef<number | null>(null);
   const resolveRef = useRef(resolve);
+  const readyRef = useRef(ready);
   const sessionReady =
     session === null || session.phase === 'verified' || session.phase === 'unauthenticated';
-  const registeredResolve = useCallback((arrival: PageArrival) => resolveRef.current(arrival), []);
+  const registeredResolve = useCallback(
+    (arrival: PageArrival) => (readyRef.current ? resolveRef.current(arrival) : null),
+    []
+  );
 
   useLayoutEffect(() => {
     resolveRef.current = resolve;
-  }, [resolve]);
+    readyRef.current = ready;
+  }, [ready, resolve]);
 
   useLayoutEffect(() => {
     if (pagePathname === null) return;

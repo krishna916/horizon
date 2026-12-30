@@ -2,6 +2,7 @@ import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useSyncExternalStore } from 'react';
 import type { CurrentUserResponse } from '../types';
 import { useOptionalAuthSession } from './AuthSessionProvider';
+import { SESSION_NAVIGATION_CHECK_QUERY_KEY } from './sessionRuntime';
 
 interface SessionConfirmation {
   readonly confirmed: boolean;
@@ -11,7 +12,8 @@ interface SessionConfirmation {
 export function useSessionConfirmation(): SessionConfirmation {
   const queryClient = useQueryClient();
   const session = useOptionalAuthSession();
-  const fetching = useIsFetching({ queryKey: ['me'], exact: true });
+  const currentUserFetching = useIsFetching({ queryKey: ['me'], exact: true });
+  const navigationCheckFetching = useIsFetching({ queryKey: SESSION_NAVIGATION_CHECK_QUERY_KEY });
   const subscribeToCurrentUser = useCallback(
     (onStoreChange: () => void) =>
       queryClient.getQueryCache().subscribe((event) => {
@@ -32,7 +34,8 @@ export function useSessionConfirmation(): SessionConfirmation {
   );
   const phaseConfirmed = session === null || session.phase === 'verified';
   const confirmed =
-    fetching === 0 &&
+    currentUserFetching === 0 &&
+    navigationCheckFetching === 0 &&
     query?.status === 'success' &&
     phaseConfirmed &&
     !session?.sessionCheckPending;
@@ -43,6 +46,7 @@ export function useSessionConfirmation(): SessionConfirmation {
       const currentSession = session;
       return (
         queryClient.isFetching({ queryKey: ['me'], exact: true }) === 0 &&
+        queryClient.isFetching({ queryKey: SESSION_NAVIGATION_CHECK_QUERY_KEY }) === 0 &&
         currentQuery?.status === 'success' &&
         currentQuery.data?.id === userId &&
         (currentSession === null || currentSession.isCurrentSessionConfirmed())

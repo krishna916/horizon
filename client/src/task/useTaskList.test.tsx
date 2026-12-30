@@ -9,6 +9,15 @@ import { taskApi } from './api';
 import type { TaskListResponse, TaskSummary } from './types';
 import { useTaskList } from './useTaskList';
 
+const authSessionState = vi.hoisted(() => ({
+  phase: null as 'verified' | 'verifying' | 'retryable-error' | null,
+}));
+
+vi.mock('@/user/session/AuthSessionProvider', () => ({
+  useOptionalAuthSession: () =>
+    authSessionState.phase === null ? null : { phase: authSessionState.phase },
+}));
+
 const task = (id: number, title: string): TaskSummary => ({
   id,
   key: `TASK-${id}`,
@@ -39,6 +48,7 @@ describe('task list query', () => {
   let getSpy: MockInstance<typeof apiClient.get>;
 
   beforeEach(() => {
+    authSessionState.phase = null;
     getSpy = vi.spyOn(apiClient, 'get');
   });
 
@@ -74,6 +84,29 @@ describe('task list query', () => {
     await waitFor(() => expect(result.current.data?.items[0]?.title).toBe('User one task'));
     expect(getSpy).toHaveBeenCalledTimes(1);
     expect(getSpy).toHaveBeenCalledWith('/tasks');
+  });
+
+  it('pauses list requests outside a verified session without dropping cached data', async () => {
+    authSessionState.phase = 'retryable-error';
+    getSpy.mockResolvedValue(response([task(1, 'Refetched task data')]) as never);
+    const { Wrapper, queryClient } = createWrapper();
+    queryClient.setQueryData(['tasks', 1], { items: [task(1, 'Existing task data')] });
+    const { result, rerender } = renderHook(() => useTaskList(1), { wrapper: Wrapper });
+
+    expect(result.current.data?.items[0]?.title).toBe('Existing task data');
+    expect(result.current.fetchStatus).toBe('idle');
+    expect(getSpy).not.toHaveBeenCalled();
+
+    authSessionState.phase = 'verifying';
+    rerender();
+    expect(result.current.fetchStatus).toBe('idle');
+    expect(result.current.data?.items[0]?.title).toBe('Existing task data');
+    expect(getSpy).not.toHaveBeenCalled();
+
+    authSessionState.phase = 'verified';
+    rerender();
+    await waitFor(() => expect(result.current.data?.items[0]?.title).toBe('Refetched task data'));
+    expect(getSpy).toHaveBeenCalledTimes(1);
   });
 
   it('does not expose the previous account data while a different user list is pending', async () => {

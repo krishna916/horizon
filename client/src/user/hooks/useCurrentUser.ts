@@ -13,6 +13,7 @@ export const useCurrentUser = () => {
     },
     retry: false,
     staleTime: 0,
+    refetchOnMount: authSession === null,
     refetchOnWindowFocus: authSession === null,
   });
 };

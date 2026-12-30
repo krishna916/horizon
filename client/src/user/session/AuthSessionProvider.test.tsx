@@ -1,9 +1,14 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userApi } from '../api';
 import { SESSION_MARKER_KEY } from './sessionMarker';
+import {
+  getCurrentSessionDecisionSequence,
+  notifySessionNavigationCheckFailed,
+} from './sessionRuntime';
 import { AuthSessionProvider, useAuthSession } from './AuthSessionProvider';
 
 vi.mock('../api', () => ({
@@ -42,15 +47,16 @@ function SessionState() {
   );
 }
 
-function renderSession() {
+function renderSession(strictMode = false) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
+  const tree = (
     <QueryClientProvider client={queryClient}>
       <AuthSessionProvider>
         <SessionState />
       </AuthSessionProvider>
     </QueryClientProvider>
   );
+  const view = render(strictMode ? <StrictMode>{tree}</StrictMode> : tree);
   return { ...view, queryClient };
 }
 
@@ -77,6 +83,138 @@ function loseAndReturn() {
   window.dispatchEvent(new Event('blur'));
   window.dispatchEvent(new Event('focus'));
 }
+
+interface NavigationFailureSetup {
+  readonly requestSequence: number;
+  readonly expectedPhase: AuthSessionPhaseForTest;
+  readonly settleAfterSignal?: () => Promise<void>;
+  readonly phaseAfterSettlement?: AuthSessionPhaseForTest;
+  readonly assertAfterSettlement?: () => void;
+}
+
+type AuthSessionPhaseForTest = 'verified' | 'verifying' | 'retryable-error' | 'unauthenticated';
+
+function getNavigationFailureSnapshot() {
+  return {
+    requestSequence: getCurrentSessionDecisionSequence(),
+  };
+}
+
+async function prepareVerifiedSession() {
+  vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
+  renderSession();
+  await waitFor(() => expect(screen.getByTestId('phase')).toHaveTextContent('verified'));
+}
+
+async function prepareDuringRetry(): Promise<NavigationFailureSetup> {
+  const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+  vi.mocked(userApi.getCurrentUser)
+    .mockResolvedValueOnce(user(1))
+    .mockReturnValueOnce(pending.promise);
+  renderSession();
+  await waitFor(() => expect(screen.getByTestId('phase')).toHaveTextContent('verified'));
+  const snapshot = getNavigationFailureSnapshot();
+  fireEvent.click(screen.getByText('retry'));
+  await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+  expect(getCurrentSessionDecisionSequence()).toBe(snapshot.requestSequence);
+  return {
+    ...snapshot,
+    expectedPhase: 'verifying',
+    phaseAfterSettlement: 'verified',
+    settleAfterSignal: async () => {
+      await act(async () => pending.resolve(user(1)));
+    },
+  };
+}
+
+async function prepareAfterQuietSuccess(): Promise<NavigationFailureSetup> {
+  const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+  vi.mocked(userApi.getCurrentUser)
+    .mockResolvedValueOnce(user(1))
+    .mockReturnValueOnce(pending.promise);
+  renderSession();
+  await waitFor(() => expect(screen.getByTestId('phase')).toHaveTextContent('verified'));
+  const snapshot = getNavigationFailureSnapshot();
+  await act(async () => {
+    loseAndReturn();
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+  await act(async () => pending.resolve(user(1)));
+  await waitFor(() => expect(screen.getByTestId('check-pending')).toHaveTextContent('false'));
+  expect(getCurrentSessionDecisionSequence()).toBe(snapshot.requestSequence + 1);
+  return { ...snapshot, expectedPhase: 'verified' };
+}
+
+async function prepareDuringQuietCheck(): Promise<NavigationFailureSetup> {
+  const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+  vi.mocked(userApi.getCurrentUser)
+    .mockResolvedValueOnce(user(1))
+    .mockReturnValueOnce(pending.promise);
+  renderSession();
+  await waitFor(() => expect(screen.getByTestId('phase')).toHaveTextContent('verified'));
+  const snapshot = getNavigationFailureSnapshot();
+  await act(async () => {
+    loseAndReturn();
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+  expect(getCurrentSessionDecisionSequence()).toBe(snapshot.requestSequence);
+  return {
+    ...snapshot,
+    expectedPhase: 'retryable-error',
+    phaseAfterSettlement: 'retryable-error',
+    settleAfterSignal: async () => {
+      await act(async () => pending.resolve(user(2)));
+    },
+    assertAfterSettlement: () => {
+      expect(screen.getByTestId('user')).toHaveTextContent('none');
+    },
+  };
+}
+
+async function prepareUnauthenticated(): Promise<NavigationFailureSetup> {
+  await prepareVerifiedSession();
+  const snapshot = getNavigationFailureSnapshot();
+  fireEvent.click(screen.getByText('logout'));
+  await waitFor(() => expect(screen.getByTestId('phase')).toHaveTextContent('unauthenticated'));
+  expect(getCurrentSessionDecisionSequence()).toBe(snapshot.requestSequence + 1);
+  return { ...snapshot, expectedPhase: 'unauthenticated' };
+}
+
+async function prepareFirstLoad(): Promise<NavigationFailureSetup> {
+  const pending = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+  vi.mocked(userApi.getCurrentUser).mockReturnValueOnce(pending.promise);
+  const requestSequence = getCurrentSessionDecisionSequence();
+  renderSession();
+  await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(1));
+  expect(getCurrentSessionDecisionSequence()).toBe(requestSequence);
+  const snapshot = { requestSequence };
+  return {
+    ...snapshot,
+    expectedPhase: 'verifying',
+    phaseAfterSettlement: 'verified',
+    settleAfterSignal: async () => {
+      await act(async () => pending.resolve(user(1)));
+    },
+  };
+}
+
+async function prepareStrictMode(): Promise<NavigationFailureSetup> {
+  vi.mocked(userApi.getCurrentUser).mockResolvedValue(user(1));
+  renderSession(true);
+  await waitFor(() => expect(screen.getByTestId('phase')).toHaveTextContent('verified'));
+  return { ...getNavigationFailureSnapshot(), expectedPhase: 'retryable-error' };
+}
+
+const NAVIGATION_FAILURE_CASES = [
+  { name: 'during Retry', prepare: prepareDuringRetry },
+  { name: 'after a quiet success', prepare: prepareAfterQuietSuccess },
+  { name: 'during a quiet check', prepare: prepareDuringQuietCheck },
+  { name: 'while unauthenticated', prepare: prepareUnauthenticated },
+  { name: 'during first load', prepare: prepareFirstLoad },
+  { name: 'under StrictMode', prepare: prepareStrictMode },
+] as const;
 
 function PrivateQueryProbe({
   queryKey,
@@ -211,6 +349,25 @@ describe('AuthSessionProvider', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
+
+  // @covers BUG-163.8
+  it.each(NAVIGATION_FAILURE_CASES)(
+    '$name navigation failure follows the current session decision',
+    async ({ prepare }) => {
+      const setup = await prepare();
+
+      act(() => notifySessionNavigationCheckFailed(setup.requestSequence));
+
+      expect(screen.getByTestId('phase')).toHaveTextContent(setup.expectedPhase);
+      if (!setup.settleAfterSignal) return;
+
+      await setup.settleAfterSignal();
+      expect(screen.getByTestId('phase')).toHaveTextContent(
+        setup.phaseAfterSettlement ?? setup.expectedPhase
+      );
+      setup.assertAfterSettlement?.();
+    }
+  );
 
   it('hides the verified user before a storage-change verification resolves', async () => {
     vi.mocked(userApi.getCurrentUser).mockResolvedValueOnce(user(1));
@@ -364,6 +521,100 @@ describe('AuthSessionProvider', () => {
     expect(staleInactive).toHaveBeenCalledTimes(1);
     expect(queryClient.getQueryData(['tasks', 1, 'list'])).toBe('refreshed');
     expect(queryClient.getQueryData(['notes', 1, 'list'])).toBe('old-note');
+  });
+
+  it('restarts an active pending private query after verification without refetching loaded data', async () => {
+    const pendingCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const cancelledRequest = deferred<string>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pendingCheck.promise);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const pendingKey = ['notes', 1, 'detail', 22] as const;
+    const loadedKey = ['notes', 1, 'list'] as const;
+    const pendingQuery = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(cancelledRequest.promise)
+      .mockResolvedValueOnce('Note detail after verification');
+    const loadedQuery = vi.fn(async () => 'unneeded replacement');
+    queryClient.setQueryData(loadedKey, 'already loaded note data');
+
+    const tree = (showPrivateQueries: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <SessionState />
+          {showPrivateQueries && (
+            <>
+              <PrivateQueryProbe queryKey={pendingKey} queryFn={pendingQuery} />
+              <PrivateQueryProbe queryKey={loadedKey} queryFn={loadedQuery} />
+            </>
+          )}
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    const view = render(tree(false));
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+    view.rerender(tree(true));
+    await waitFor(() => expect(pendingQuery).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(pendingKey)).toMatchObject({
+        status: 'pending',
+        fetchStatus: 'idle',
+      })
+    );
+    expect(queryClient.getQueryData(loadedKey)).toBe('already loaded note data');
+
+    await act(async () => pendingCheck.resolve(user(1)));
+
+    await waitFor(() =>
+      expect(queryClient.getQueryData(pendingKey)).toBe('Note detail after verification')
+    );
+    expect(pendingQuery).toHaveBeenCalledTimes(2);
+    expect(loadedQuery).not.toHaveBeenCalled();
+    await act(async () => cancelledRequest.resolve('late cancelled response'));
+    expect(queryClient.getQueryData(pendingKey)).toBe('Note detail after verification');
+  });
+
+  it('does not restart an old owner private query after verification changes owners', async () => {
+    const pendingCheck = deferred<Awaited<ReturnType<typeof userApi.getCurrentUser>>>();
+    const cancelledRequest = deferred<string>();
+    vi.mocked(userApi.getCurrentUser)
+      .mockResolvedValueOnce(user(1))
+      .mockReturnValueOnce(pendingCheck.promise);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const oldOwnerKey = ['tasks', 1, 'detail', 23] as const;
+    const oldOwnerQuery = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(cancelledRequest.promise)
+      .mockResolvedValueOnce('private data for the new owner');
+    const tree = (showPrivateQuery: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <AuthSessionProvider>
+          <SessionState />
+          {showPrivateQuery && <PrivateQueryProbe queryKey={oldOwnerKey} queryFn={oldOwnerQuery} />}
+        </AuthSessionProvider>
+      </QueryClientProvider>
+    );
+    const view = render(tree(false));
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('1'));
+    view.rerender(tree(true));
+    await waitFor(() => expect(oldOwnerQuery).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(oldOwnerKey)).toMatchObject({ fetchStatus: 'idle' })
+    );
+    await act(async () => pendingCheck.resolve(user(2)));
+
+    await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('2'));
+    expect(oldOwnerQuery).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(oldOwnerKey)).toBeUndefined();
+    await act(async () => cancelledRequest.resolve('late old owner response'));
+    expect(queryClient.getQueryData(oldOwnerKey)).toBeUndefined();
   });
 
   it('runs all registered refresh callbacks for the same confirmed return', async () => {
