@@ -108,6 +108,7 @@ function renderReorder(
     onSave,
     onCancel,
     onSessionChange,
+    onDraftStateChange,
     rerenderItems: (nextItems: ChecklistItem[]) => view.rerender(renderTree(nextItems)),
   };
 }
@@ -298,6 +299,60 @@ const focusCases: {
 ];
 
 describe('ChecklistReorder', () => {
+  // @covers BUG-159.9
+  it('adopts a reordered refresh when the draft is clean and keeps Save unavailable', () => {
+    const onSave = vi.fn().mockResolvedValue(true);
+    const view = renderReorder(onSave, [...items, thirdItem]);
+    const focusedButton = screen.getByRole('button', { name: 'Move Book a table down' });
+    focusedButton.focus();
+    view.rerenderItems([
+      { ...items[1]!, position: 0 },
+      { ...thirdItem, position: 1 },
+      { ...items[0]!, position: 2 },
+    ]);
+
+    expect(screen.getAllByRole('listitem').map((row) => row.getAttribute('aria-label'))).toEqual([
+      'Book a table',
+      'Buy flowers',
+      'Call florist',
+    ]);
+    const save = screen.getByRole('button', { name: 'Save checklist order' });
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    expect(save).not.toBeDisabled();
+    expect(focusedButton).toHaveFocus();
+    expect(view.onDraftStateChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dirty: false, pending: false })
+    );
+    fireEvent.click(save);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  // @covers BUG-159.9
+  it('adopts server order for a clean draft when items are added and removed', () => {
+    const view = renderReorder(vi.fn().mockResolvedValue(true), [...items, thirdItem]);
+    const addedItem: ChecklistItem = {
+      id: 8,
+      title: 'Added elsewhere',
+      dueDate: null,
+      completedAt: null,
+      position: 1,
+    };
+    view.rerenderItems([{ ...thirdItem, position: 0 }, addedItem, { ...items[0]!, position: 2 }]);
+
+    expect(screen.getAllByRole('listitem').map((row) => row.getAttribute('aria-label'))).toEqual([
+      'Buy flowers',
+      'Added elsewhere',
+      'Call florist',
+    ]);
+    expect(screen.getByRole('button', { name: 'Save checklist order' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(view.onDraftStateChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dirty: false, pending: false })
+    );
+  });
+
   it('focuses the first Move down control on entry', () => {
     renderReorder();
 

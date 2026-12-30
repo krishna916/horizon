@@ -432,6 +432,79 @@ test(
   }
 );
 
+test(
+  'BUG-159.9 an untouched reorder draft adopts the server order after Undo refetches',
+  { tag: ['@BUG-159.9'] },
+  async ({ api, page }) => {
+    const firstTitle = uniqueTitle('First item');
+    const secondTitle = uniqueTitle('Second item');
+    const removedTitle = uniqueTitle('Restored item');
+    const task = await api.createTask({
+      title: uniqueTitle('Clean checklist reorder refresh'),
+      checklist: [{ title: firstTitle }, { title: secondTitle }, { title: removedTitle }],
+    });
+    const initial = await requireTask(api, task.id);
+    const firstItem = initial.checklist.find(({ title }) => title === firstTitle);
+    const secondItem = initial.checklist.find(({ title }) => title === secondTitle);
+    const removedItem = initial.checklist.find(({ title }) => title === removedTitle);
+    if (!firstItem || !secondItem || !removedItem) {
+      throw new Error('The checklist items for the clean refresh test were not returned');
+    }
+    await openTaskPanel(page, task);
+
+    await page
+      .getByRole('button', { name: `Remove checklist item ${removedTitle}`, exact: true })
+      .click();
+    await expectChecklistTitles(page, [firstTitle, secondTitle]);
+    const undo = page.getByRole('button', { name: `Undo removing ${removedTitle}`, exact: true });
+    await expect(undo).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after removing an item before opening the clean draft',
+    });
+
+    const reorder = page.getByRole('button', { name: 'Reorder checklist', exact: true });
+    const firstDown = page.getByRole('button', { name: `Move ${firstTitle} down`, exact: true });
+    await pressAndExpectFocus(page, 'Enter', firstDown, {
+      target: reorder,
+      step: 'after opening an untouched reorder draft',
+    });
+    await expectReorderTitles(page, [firstTitle, secondTitle]);
+    await expectUiInvariants(page, { step: 'after opening the untouched reorder draft' });
+
+    await api.reorderChecklist(task.id, [secondItem.id, firstItem.id]);
+    await expectUiInvariants(page, { step: 'after another client reordered the active items' });
+
+    const restoreResponsePromise = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        response.url().includes(`/checklist-items/${removedItem.id}/restore`)
+    );
+    await undo.click();
+    const restoreResponse = await restoreResponsePromise;
+    expect(restoreResponse.status()).toBe(200);
+    await expectReorderTitles(page, [secondTitle, firstTitle, removedTitle]);
+    const restoredMoveUp = page.getByRole('button', {
+      name: `Move ${removedTitle} up`,
+      exact: true,
+    });
+    await expect(restoredMoveUp).toBeFocused();
+    await expectUiInvariants(page, { step: 'after Undo refetched the changed server order' });
+
+    const save = page.getByRole('button', { name: 'Save checklist order', exact: true });
+    await expect(save).toHaveAttribute('aria-disabled', 'true');
+    const notesLink = page.getByRole('link', { name: 'Notes', exact: true }).first();
+    await notesLink.click();
+    await expect(page).toHaveURL(/\/notes\/?$/);
+    await expect(
+      page.getByRole('alertdialog', { name: 'Discard draft?', exact: true })
+    ).toHaveCount(0);
+    await expect(notesLink).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after leaving the clean reorder draft without a prompt',
+    });
+  }
+);
+
 for (const remainingCount of [1, 0]) {
   test(
     `BUG-159.8 Save succeeds and focuses Checklist when ${remainingCount} items remain`,

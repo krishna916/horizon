@@ -34,6 +34,11 @@ criteria:
       A save that leaves one item or none (the others removed elsewhere): it succeeds and focus
       goes to the Checklist heading.
     level: e2e
+  - id: BUG-159.9
+    text: >-
+      An untouched reorder draft adopts another client's server order after Undo refetches it,
+      keeps Save unavailable, and allows side-panel navigation without an unsaved-changes prompt.
+    level: e2e
   - id: BUG-159.5
     text: >-
       API rules: rules 1–4 and R1–R3, no partial writes on rejection, completed items included.

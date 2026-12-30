@@ -115,7 +115,13 @@ export function ChecklistReorder({
     orderedIds.some((id, index) => id !== baselineIds[index]);
 
   if (!pending && itemsAtDraft !== items) {
-    const reconciledIds = reconcileOrder(orderedIds, items);
+    const draftWasClean = sameOrder(
+      orderedIds,
+      itemsAtDraft.map((item) => item.id)
+    );
+    const reconciledIds = draftWasClean
+      ? items.map((item) => item.id)
+      : reconcileOrder(orderedIds, items);
     setItemsAtDraft(items);
     if (!sameOrder(orderedIds, reconciledIds)) {
       setOrderedIds(reconciledIds);
