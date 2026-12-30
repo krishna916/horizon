@@ -561,6 +561,27 @@ describe('ChecklistSection', () => {
     expect(screen.getByRole('button', { name: 'Move Buy flowers up' })).toHaveFocus();
   });
 
+  // @covers BUG-159.7
+  it('returns focus to Checklist when Undo restores the only item in the reorder list', async () => {
+    const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
+    const restored: ChecklistItem = { ...item, id: 6, title: 'Buy flowers', position: 2 };
+    const view = renderChecklist([item, second, restored]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove checklist item Buy flowers' }));
+    const undo = await screen.findByRole('button', { name: 'Undo removing Buy flowers' });
+    fireEvent.click(screen.getByRole('button', { name: 'Reorder checklist' }));
+    view.setItems([]);
+    actions.restoreItem.mockImplementationOnce(async () => {
+      view.setItems([restored]);
+      return restored;
+    });
+    undo.focus();
+    fireEvent.click(undo);
+
+    await waitFor(() => expect(actions.restoreItem).toHaveBeenCalledWith(restored.id));
+    expect(screen.getByRole('listitem', { name: 'Buy flowers' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Checklist' })).toHaveFocus();
+  });
+
   it('uses the open title input when Undo restores an item during title editing', async () => {
     const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
     renderChecklist([item, second]);
@@ -873,7 +894,9 @@ describe('ChecklistSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reorder checklist' }));
     fireEvent.click(screen.getByRole('button', { name: 'Move Book a table up' }));
 
-    expect(screen.getByRole('button', { name: 'Save checklist order' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Save checklist order' })).not.toHaveAttribute(
+      'aria-disabled'
+    );
     expect(
       screen.queryByRole('button', { name: 'Remove checklist item Call florist' })
     ).not.toBeInTheDocument();
