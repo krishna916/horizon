@@ -78,6 +78,21 @@ public class TaskChecklistCommandService {
     public List<ChecklistItem> reorder(Long taskId, List<Long> itemIds) {
         Task task = lockOwnedTask(taskId);
         List<ChecklistItem> active = findActiveItems(task.getId());
+        validateSubmittedIds(itemIds);
+        if (itemIds.isEmpty()) {
+            return active;
+        }
+
+        Map<Long, ChecklistItem> activeById = new HashMap<>();
+        active.forEach(item -> activeById.put(item.getId(), item));
+        requireKnownIds(itemIds, activeById, task.getId());
+
+        List<ChecklistItem> ordered = mergedOrder(itemIds, activeById, active);
+        normalize(ordered);
+        return checklistItemRepository.saveAllAndFlush(ordered);
+    }
+
+    private void validateSubmittedIds(List<Long> itemIds) {
         if (itemIds == null) {
             throw new ChecklistOrderConflictException();
         }
@@ -90,19 +105,20 @@ public class TaskChecklistCommandService {
         if (submittedIds.size() != itemIds.size()) {
             throw new ChecklistOrderConflictException();
         }
-        if (itemIds.isEmpty()) {
-            return active;
-        }
+    }
 
-        Map<Long, ChecklistItem> activeById = new HashMap<>();
-        active.forEach(item -> activeById.put(item.getId(), item));
+    private void requireKnownIds(
+            List<Long> itemIds, Map<Long, ChecklistItem> activeById, Long taskId) {
         for (Long itemId : itemIds) {
             if (!activeById.containsKey(itemId)
-                    && checklistItemRepository.findByIdAndTaskId(itemId, task.getId()).isEmpty()) {
+                    && checklistItemRepository.findByIdAndTaskId(itemId, taskId).isEmpty()) {
                 throw new TaskNotFoundException();
             }
         }
+    }
 
+    private List<ChecklistItem> mergedOrder(
+            List<Long> itemIds, Map<Long, ChecklistItem> activeById, List<ChecklistItem> active) {
         List<ChecklistItem> ordered = new ArrayList<>(active.size());
         Set<Long> orderedIds = new HashSet<>();
         for (Long itemId : itemIds) {
@@ -117,8 +133,7 @@ public class TaskChecklistCommandService {
                 ordered.add(item);
             }
         }
-        normalize(ordered);
-        return checklistItemRepository.saveAllAndFlush(ordered);
+        return ordered;
     }
 
     @Transactional

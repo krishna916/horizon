@@ -38,6 +38,12 @@ type ReorderFocus =
   | { readonly itemId: number; readonly kind: 'grip' }
   | { readonly itemId: number; readonly kind: 'move'; readonly direction: 'up' | 'down' };
 
+type ReconcileFocusTarget =
+  | { readonly kind: 'move'; readonly itemId: number; readonly direction: 'up' | 'down' }
+  | { readonly kind: 'grip'; readonly itemId: number }
+  | { readonly kind: 'save' }
+  | { readonly kind: 'return' };
+
 function reconcileOrder(currentIds: number[], items: ChecklistItem[]): number[] {
   const activeIds = new Set(items.map((item) => item.id));
   const nextIds = currentIds.filter((id) => activeIds.has(id));
@@ -78,6 +84,94 @@ function adjacentSurvivingItem(previousIds: number[], currentIds: number[], item
       .reverse()
       .find((id) => activeIds.has(id))
   );
+}
+
+function restoredItemFocusTarget(
+  reconciledIds: number[],
+  restoredItemId: number
+): ReconcileFocusTarget {
+  const direction = availableMoveDirection(reconciledIds, restoredItemId, 'down');
+  if (reconciledIds.includes(restoredItemId) && direction !== null) {
+    return { kind: 'move', itemId: restoredItemId, direction };
+  }
+  return { kind: 'return' };
+}
+
+function disappearingGripFocusTarget(
+  previousIds: number[],
+  reconciledIds: number[],
+  itemId: number
+): ReconcileFocusTarget | null {
+  if (reconciledIds.includes(itemId)) return null;
+  const neighborId = adjacentSurvivingItem(previousIds, reconciledIds, itemId);
+  if (neighborId === undefined) return { kind: 'save' };
+  return { kind: 'grip', itemId: neighborId };
+}
+
+function survivingMoveFocusTarget(
+  reconciledIds: number[],
+  itemId: number,
+  preferredDirection: 'up' | 'down',
+  focusIsBody: boolean
+): ReconcileFocusTarget | null {
+  const direction = availableMoveDirection(reconciledIds, itemId, preferredDirection);
+  if (direction === null) return { kind: 'save' };
+  if (direction !== preferredDirection || focusIsBody) {
+    return { kind: 'move', itemId, direction };
+  }
+  return null;
+}
+
+function disappearingMoveFocusTarget(
+  previousIds: number[],
+  reconciledIds: number[],
+  itemId: number,
+  preferredDirection: 'up' | 'down'
+): ReconcileFocusTarget {
+  const neighborId = adjacentSurvivingItem(previousIds, reconciledIds, itemId);
+  if (neighborId === undefined) return { kind: 'save' };
+  const direction = availableMoveDirection(reconciledIds, neighborId, preferredDirection);
+  if (direction === null) return { kind: 'save' };
+  return { kind: 'move', itemId: neighborId, direction };
+}
+
+function moveFocusTarget(
+  previousIds: number[],
+  reconciledIds: number[],
+  focusedControl: Extract<ReorderFocus, { kind: 'move' }>,
+  focusIsBody: boolean
+): ReconcileFocusTarget | null {
+  if (!reconciledIds.includes(focusedControl.itemId)) {
+    return disappearingMoveFocusTarget(
+      previousIds,
+      reconciledIds,
+      focusedControl.itemId,
+      focusedControl.direction
+    );
+  }
+  return survivingMoveFocusTarget(
+    reconciledIds,
+    focusedControl.itemId,
+    focusedControl.direction,
+    focusIsBody
+  );
+}
+
+function focusTargetForReconciliation(
+  previousIds: number[],
+  reconciledIds: number[],
+  restoredItemId: number | null,
+  focusedControl: ReorderFocus | null,
+  focusIsOwned: boolean,
+  focusIsBody: boolean
+): ReconcileFocusTarget | null {
+  if (!focusIsOwned) return null;
+  if (restoredItemId !== null) return restoredItemFocusTarget(reconciledIds, restoredItemId);
+  if (focusedControl === null) return null;
+  if (focusedControl.kind === 'grip') {
+    return disappearingGripFocusTarget(previousIds, reconciledIds, focusedControl.itemId);
+  }
+  return moveFocusTarget(previousIds, reconciledIds, focusedControl, focusIsBody);
 }
 
 export function ChecklistReorder({
@@ -156,58 +250,29 @@ export function ChecklistReorder({
     const activeElement = document.activeElement;
     const focusIsOwned =
       activeElement === document.body || Boolean(rootRef.current?.contains(activeElement));
-    const focusedControl = lastFocusedControlRef.current;
     const restoredItemId = takeRestoredItemFocus?.() ?? null;
+    const focusTarget = focusTargetForReconciliation(
+      previousIds,
+      reconciledIds,
+      restoredItemId,
+      lastFocusedControlRef.current,
+      focusIsOwned,
+      activeElement === document.body
+    );
 
-    if (focusIsOwned && restoredItemId !== null) {
-      const direction = availableMoveDirection(reconciledIds, restoredItemId, 'down');
-      if (reconciledIds.includes(restoredItemId) && direction) {
-        requestFocus(() => resolveMoveButton(restoredItemId, direction));
-      } else {
+    switch (focusTarget?.kind) {
+      case 'move':
+        requestFocus(() => resolveMoveButton(focusTarget.itemId, focusTarget.direction));
+        break;
+      case 'grip':
+        requestFocus(() => resolveGripButton(focusTarget.itemId));
+        break;
+      case 'save':
+        requestFocus(() => saveButtonRef.current);
+        break;
+      case 'return':
         onRequestReturnFocus();
-      }
-    } else if (focusIsOwned && focusedControl) {
-      if (focusedControl.kind === 'grip') {
-        if (!reconciledIds.includes(focusedControl.itemId)) {
-          const neighborId = adjacentSurvivingItem(
-            previousIds,
-            reconciledIds,
-            focusedControl.itemId
-          );
-          requestFocus(() =>
-            neighborId === undefined ? saveButtonRef.current : resolveGripButton(neighborId)
-          );
-        }
-      } else {
-        const itemStillExists = reconciledIds.includes(focusedControl.itemId);
-        if (itemStillExists) {
-          const direction = availableMoveDirection(
-            reconciledIds,
-            focusedControl.itemId,
-            focusedControl.direction
-          );
-          if (direction === null) {
-            requestFocus(() => saveButtonRef.current);
-          } else if (direction !== focusedControl.direction || activeElement === document.body) {
-            requestFocus(() => resolveMoveButton(focusedControl.itemId, direction));
-          }
-        } else {
-          const neighborId = adjacentSurvivingItem(
-            previousIds,
-            reconciledIds,
-            focusedControl.itemId
-          );
-          const direction =
-            neighborId === undefined
-              ? null
-              : availableMoveDirection(reconciledIds, neighborId, focusedControl.direction);
-          if (neighborId === undefined || direction === null) {
-            requestFocus(() => saveButtonRef.current);
-          } else {
-            requestFocus(() => resolveMoveButton(neighborId, direction));
-          }
-        }
-      }
+        break;
     }
   }, [
     focusReconciliation,
