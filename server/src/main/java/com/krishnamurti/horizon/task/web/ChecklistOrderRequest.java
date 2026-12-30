@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** Exact ordered active sibling IDs submitted for a checklist reorder. */
+/** Submitted item IDs for a task checklist reorder. */
 public record ChecklistOrderRequest(List<Long> itemIds) {
 
     public ChecklistOrderRequest {
