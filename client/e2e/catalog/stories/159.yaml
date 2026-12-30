@@ -26,7 +26,8 @@ criteria:
   - id: BUG-159.7
     text: >-
       Undo while the reorder list is open: the restored item appears at the spot Undo gave it, and
-      Save keeps it there; survives reload.
+      focus goes to its Move down button, else Move up, else the Checklist heading; Save keeps it
+      there and it survives reload.
     level: e2e
   - id: BUG-159.8
     text: >-

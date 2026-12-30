@@ -81,6 +81,8 @@ Each item representation: `{ id, title, dueDate, completedAt, position }`. No `t
 
 **Validation/errors:** Nonblank trimmed item title at most 255 characters; valid calendar date or null; reject unsupported fields, malformed payloads and invalid IDs with the project's existing `400` behavior. Return `404` for inaccessible task/child. Return `409 Conflict` for a reorder submitted against a changed live set or an invalid concurrent restoration conflict; client refreshes and allows a fresh attempt. Completion/reopen should remain idempotent. Preserve current API auth/session and Problem Details patterns.
 
+**Amendment (2026-12-30, #159):** Since this date, a reorder against a changed live set is no longer refused. The server saves listed active items in order, puts unlisted active items after them in their current order, ignores items removed from the Task, and accepts `[]`; unknown or foreign IDs still return `404`, while duplicates and a missing list still return `409`.
+
 **Important approved tradeoff:** Parent `POST /api/v1/tasks/{id}/complete` stays **unconditional**. The incomplete-checklist warning is **frontend-only**, with no extra confirmation flag, backend `409` policy, or server change to existing parent completion behavior. A stale-data race or direct API client can complete a task without seeing the warning; this is intentionally accepted.
 
 ## 5. Frontend composition and state flow
