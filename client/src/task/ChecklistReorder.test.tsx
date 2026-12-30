@@ -1,8 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import type { ChecklistItem } from './types';
+import { taskChecklistApi } from './api';
 import { ChecklistReorder } from './ChecklistReorder';
+import type { ChecklistItem, TaskDetail } from './types';
+import { useTaskChecklist } from './useTaskChecklist';
 
 const items: ChecklistItem[] = [
   { id: 4, title: 'Call florist', dueDate: null, completedAt: null, position: 0 },
@@ -22,6 +25,45 @@ const fourthItem: ChecklistItem = {
   completedAt: null,
   position: 3,
 };
+
+interface RestoredDraftHarnessProps {
+  readonly ownerId: number;
+  readonly taskId: number;
+  readonly restoredItemId: number;
+  readonly onSave: (orderedIds: number[]) => Promise<boolean>;
+}
+
+function RestoredDraftHarness({
+  ownerId,
+  taskId,
+  restoredItemId,
+  onSave,
+}: RestoredDraftHarnessProps) {
+  const queryKey = ['tasks', ownerId, 'detail', taskId] as const;
+  const { data } = useQuery<TaskDetail>({
+    queryKey,
+    queryFn: async () => {
+      throw new Error('The seeded checklist query must remain disabled');
+    },
+    enabled: false,
+  });
+  const checklist = useTaskChecklist(ownerId, taskId);
+  return (
+    <>
+      <button type="button" onClick={() => void checklist.restoreItem(restoredItemId)}>
+        Restore removed item
+      </button>
+      <ChecklistReorder
+        items={data?.checklist ?? []}
+        onSave={onSave}
+        onCancel={() => undefined}
+        onRequestReturnFocus={() => undefined}
+        onSessionChange={() => undefined}
+        onDraftStateChange={() => undefined}
+      />
+    </>
+  );
+}
 
 function renderReorder(
   onSave = vi.fn().mockResolvedValue(true),
@@ -224,6 +266,15 @@ const focusCases: {
     expectedIds: [5, 4],
   },
   {
+    name: 'moves focus from Retry to Save when refreshed items make the draft clean',
+    initialItems: [...items, thirdItem],
+    movedButton: 'Move Book a table up',
+    focusedButton: 'Retry checklist order',
+    refreshedItems: [items[1]!, items[0]!],
+    expectedFocus: 'Save checklist order',
+    failBeforeRefresh: true,
+  },
+  {
     name: 'does not steal focus from Cancel while still saving the merged ids',
     initialItems: [...items, thirdItem],
     movedButton: 'Move Book a table up',
@@ -251,6 +302,77 @@ describe('ChecklistReorder', () => {
     renderReorder();
 
     expect(screen.getByRole('button', { name: 'Move Call florist down' })).toHaveFocus();
+  });
+
+  // @covers BUG-159.7
+  it('restores an item at its old slot in an open reorder draft', async () => {
+    const first: ChecklistItem = { ...items[0]!, id: 40, title: 'First', position: 0 };
+    const restored: ChecklistItem = { ...items[0]!, id: 41, title: 'Restored', position: 1 };
+    const third: ChecklistItem = { ...items[0]!, id: 42, title: 'Third', position: 1 };
+    const fourth: ChecklistItem = { ...items[0]!, id: 43, title: 'Fourth', position: 2 };
+    const taskId = 12;
+    const ownerId = 1;
+    const queryKey = ['tasks', ownerId, 'detail', taskId] as const;
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    queryClient.setQueryData<TaskDetail>(queryKey, {
+      id: taskId,
+      key: `TASK-${taskId}`,
+      title: `Task ${taskId}`,
+      priority: null,
+      dueDate: null,
+      inbox: false,
+      completedAt: null,
+      archivedAt: null,
+      createdAt: '2026-10-20T10:00:00Z',
+      updatedAt: '2026-10-20T10:00:00Z',
+      tags: [],
+      description: null,
+      deletedAt: null,
+      checklist: [first, third, fourth],
+    });
+    vi.spyOn(taskChecklistApi, 'restore').mockResolvedValue({ data: restored } as never);
+    const onSave = vi.fn().mockResolvedValue(true);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RestoredDraftHarness
+          ownerId={ownerId}
+          taskId={taskId}
+          restoredItemId={restored.id}
+          onSave={onSave}
+        />
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move Third up' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore removed item' }));
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('listitem').map((row) => row.getAttribute('aria-label'))).toEqual([
+        'Third',
+        'Restored',
+        'First',
+        'Fourth',
+      ]);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save checklist order' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith([42, 41, 40, 43]));
+    queryClient.clear();
+  });
+
+  // @covers BUG-159.6
+  it('keeps focus on the body when the user blurs the list before items change', () => {
+    const view = renderReorder(vi.fn().mockResolvedValue(true), [...items, thirdItem]);
+    const focused = screen.getByRole('button', { name: 'Move Book a table up' });
+    focused.focus();
+    expect(focused).toHaveFocus();
+    focused.blur();
+    expect(document.body).toHaveFocus();
+
+    view.rerenderItems([items[0]!, thirdItem]);
+
+    expect(document.body).toHaveFocus();
   });
 
   it('focuses the first Move down control when mounted in StrictMode', () => {

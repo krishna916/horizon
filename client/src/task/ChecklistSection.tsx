@@ -40,6 +40,7 @@ export function ChecklistSection({
   const [actionPending, setActionPending] = useState(false);
   const [hiddenItemIds, setHiddenItemIds] = useState<Set<number>>(() => new Set());
   const [removedItem, setRemovedItem] = useState<ChecklistItem | null>(null);
+  const restoredReorderItemIdRef = useRef<number | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const addInputRef = useRef<HTMLInputElement>(null);
   const actionPendingRef = useRef(false);
@@ -256,9 +257,18 @@ export function ChecklistSection({
 
   const requestReorderFocus = useCallback(() => {
     requestFocus(
-      () => sectionRef.current?.querySelector<HTMLElement>('[data-checklist-reorder]') ?? null
+      () =>
+        sectionRef.current?.querySelector<HTMLElement>('[data-checklist-reorder]') ??
+        sectionRef.current?.querySelector<HTMLElement>('#task-checklist-heading') ??
+        null
     );
   }, [requestFocus]);
+
+  const takeRestoredItemFocus = useCallback(() => {
+    const itemId = restoredReorderItemIdRef.current;
+    restoredReorderItemIdRef.current = null;
+    return itemId;
+  }, []);
 
   const cancelReorder = useCallback(() => {
     setReordering(false);
@@ -298,17 +308,18 @@ export function ChecklistSection({
   async function undoRemovedItem(): Promise<boolean> {
     if (!removedItem || mutationIsPending()) return false;
     const itemId = removedItem.id;
-    focusHandoff.request(() => resolveUndoButton());
+    if (!reordering) focusHandoff.request(resolveUndoButton);
     actionPendingRef.current = true;
     setActionPending(true);
     try {
       await checklist.restoreItem(itemId);
+      if (reordering) restoredReorderItemIdRef.current = itemId;
       setHiddenItemIds((current) => {
         const next = new Set(current);
         next.delete(itemId);
         return next;
       });
-      if (document.activeElement === resolveUndoButton()) {
+      if (!reordering && document.activeElement === resolveUndoButton()) {
         focusHandoff.request(() => resolveAvailableEditButton(itemId));
       }
       return true;
@@ -377,6 +388,7 @@ export function ChecklistSection({
           onSave={saveReorder}
           onCancel={cancelReorder}
           onRequestReturnFocus={requestReorderFocus}
+          takeRestoredItemFocus={takeRestoredItemFocus}
           onSessionChange={setReordering}
           onDraftStateChange={setReorderDraft}
         />

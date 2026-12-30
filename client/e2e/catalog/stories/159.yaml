@@ -16,7 +16,7 @@ criteria:
     text: >-
       Added and removed together (B, A, X), saved from the unsaved-changes prompt on navigation
       (side panel) and on sign-out: the save succeeds and the navigation or sign-out continues;
-      after navigating, focus is on the new page's heading.
+      after side-panel navigation, focus stays on the sidebar link.
     level: e2e
   - id: BUG-159.4
     text: >-

@@ -65,12 +65,25 @@ export function useTaskChecklist(userId: number, taskId: number) {
             break;
           case 'patch':
           case 'complete':
-          case 'reopen':
-          case 'restore': {
+          case 'reopen': {
             const updated = result as ChecklistItem;
             checklist = checklist.some((item) => item.id === updated.id)
               ? checklist.map((item) => (item.id === updated.id ? updated : item))
               : [...checklist, updated];
+            break;
+          }
+          case 'restore': {
+            const restored = result as ChecklistItem;
+            checklist = [
+              ...checklist
+                .filter((item) => item.id !== restored.id)
+                .map((item) =>
+                  item.position >= restored.position
+                    ? { ...item, position: item.position + 1 }
+                    : item
+                ),
+              restored,
+            ];
             break;
           }
           case 'reorder':

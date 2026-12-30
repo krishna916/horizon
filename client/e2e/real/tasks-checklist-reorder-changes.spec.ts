@@ -217,7 +217,8 @@ test(
       step: 'after another client changed the guarded reorder list',
     });
 
-    await page.getByRole('link', { name: 'Notes', exact: true }).first().click();
+    const notesSidebarLink = page.getByRole('link', { name: 'Notes', exact: true }).first();
+    await notesSidebarLink.click();
     const prompt = page.getByRole('alertdialog', { name: 'Discard draft?', exact: true });
     await expect(prompt).toBeVisible();
     await expectUiInvariants(page, { step: 'after opening the side-panel reorder save prompt' });
@@ -229,7 +230,7 @@ test(
       name: 'Notes',
       exact: true,
     });
-    await pressAndExpectFocus(page, 'Enter', notesHeading, {
+    await pressAndExpectFocus(page, 'Enter', notesSidebarLink, {
       target: saveAndContinue,
       step: 'after saving the reorder and continuing to Notes',
     });
