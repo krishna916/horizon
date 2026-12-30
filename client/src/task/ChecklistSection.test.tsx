@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChecklistItem } from './types';
+import type { TaskDraftRegistration } from './TaskDraftNavigationGuard';
 import { ChecklistSection } from './ChecklistSection';
 
 const actions = vi.hoisted(() => ({
@@ -12,6 +13,10 @@ const actions = vi.hoisted(() => ({
   restoreItem: vi.fn(),
   reorderItems: vi.fn(),
 }));
+const draftGuard = vi.hoisted(() => ({
+  register: vi.fn(),
+  clear: vi.fn(),
+}));
 
 vi.mock('./useTaskChecklist', () => ({
   useTaskChecklist: () => ({
@@ -19,6 +24,9 @@ vi.mock('./useTaskChecklist', () => ({
     isPending: false,
     isError: false,
   }),
+}));
+vi.mock('./TaskDraftNavigationGuard', () => ({
+  useTaskDraftGuard: () => draftGuard,
 }));
 
 const item: ChecklistItem = {
@@ -531,6 +539,7 @@ describe('ChecklistSection', () => {
     expect(screen.getByRole('heading', { name: 'Checklist' })).toHaveFocus();
   });
 
+  // @covers BUG-159.7
   it('restores an item while a reorder draft is dirty', async () => {
     const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
     const third: ChecklistItem = { ...item, id: 6, title: 'Buy flowers', position: 2 };
@@ -549,7 +558,7 @@ describe('ChecklistSection', () => {
     expect(
       screen.queryByRole('button', { name: 'Undo removing Buy flowers' })
     ).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Checklist' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Move Buy flowers up' })).toHaveFocus();
   });
 
   it('uses the open title input when Undo restores an item during title editing', async () => {
@@ -876,5 +885,67 @@ describe('ChecklistSection', () => {
     expect(actions.completeItem).not.toHaveBeenCalled();
     expect(actions.removeItem).not.toHaveBeenCalled();
     expect(actions.addItem).not.toHaveBeenCalled();
+  });
+
+  // @covers BUG-159.6
+  it.each([
+    { name: 'one item remains', savedItems: [{ ...item, id: 5, title: 'Book a table' }] },
+    { name: 'no items remain', savedItems: [] as ChecklistItem[] },
+  ])('focuses Checklist after a successful save when $name', async ({ savedItems }) => {
+    const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
+    const third: ChecklistItem = { ...item, id: 6, title: 'Buy flowers', position: 2 };
+    const pendingSave = deferred<ChecklistItem[]>();
+    actions.reorderItems.mockReturnValue(pendingSave.promise);
+    const view = renderChecklist([item, second, third]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reorder checklist' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move Book a table up' }));
+    const save = screen.getByRole('button', { name: 'Save checklist order' });
+    save.focus();
+    fireEvent.click(save);
+    await waitFor(() => expect(actions.reorderItems).toHaveBeenCalledWith([5, 4, 6]));
+
+    view.setItems(savedItems);
+    pendingSave.resolve(savedItems);
+
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Checklist' })).toHaveFocus());
+    expect(screen.queryByRole('button', { name: 'Reorder checklist' })).not.toBeInTheDocument();
+  });
+
+  // @covers BUG-159.6
+  it('retries a failed guard save with ids merged from refreshed checklist items', async () => {
+    const second: ChecklistItem = { ...item, id: 5, title: 'Book a table', position: 1 };
+    const third: ChecklistItem = { ...item, id: 6, title: 'Buy flowers', position: 2 };
+    const added: ChecklistItem = { ...item, id: 7, title: 'Added elsewhere', position: 1 };
+    actions.reorderItems
+      .mockRejectedValueOnce(new Error('save failed'))
+      .mockResolvedValueOnce([second, added, item, third]);
+    const view = renderChecklist([item, second, third]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reorder checklist' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move Book a table up' }));
+    await waitFor(() =>
+      expect(draftGuard.register).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind: 'checklist', dirty: true })
+      )
+    );
+    const registration = draftGuard.register.mock.calls.at(-1)?.[0] as
+      TaskDraftRegistration | undefined;
+    const saveDraft = registration?.save;
+    if (!saveDraft) throw new Error('The dirty checklist save was not registered with the guard');
+
+    await act(async () => {
+      expect(await saveDraft()).toBe(false);
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not save checklist order.');
+    const retry = screen.getByRole('button', { name: 'Retry checklist order' });
+    retry.focus();
+    view.setItems([item, added, second, third]);
+    expect(retry).toHaveFocus();
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(actions.reorderItems).toHaveBeenCalledTimes(2));
+    expect(actions.reorderItems).toHaveBeenNthCalledWith(1, [5, 4, 6]);
+    expect(actions.reorderItems).toHaveBeenNthCalledWith(2, [5, 7, 4, 6]);
   });
 });

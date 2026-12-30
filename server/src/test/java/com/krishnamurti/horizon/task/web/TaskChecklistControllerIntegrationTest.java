@@ -230,21 +230,31 @@ class TaskChecklistControllerIntegrationTest {
         assertThat(activeIds(taskId)).containsExactly(third, first, second);
     }
 
+    // @covers BUG-159.5
     @Test
-    void reorderRejectsStaleMissingAndDuplicateIdsWithoutPartialWrites() throws Exception {
+    void reorderRejectsDuplicateIdsAndFillsInUnlistedItems() throws Exception {
         createTask("Checklist stale reorder");
         Long taskId = taskIdForTitle("Checklist stale reorder");
         Long first = addItemAndGetId(taskId, "First");
-        addItemAndGetId(taskId, "Second");
+        Long second = addItemAndGetId(taskId, "Second");
         List<Long> before = activeIds(taskId);
 
-        mockMvc.perform(reorder(taskId, List.of(first, first))).andExpect(status().isConflict());
-        mockMvc.perform(reorder(taskId, List.of(first))).andExpect(status().isConflict());
+        // Regression guard: duplicate active ids still conflict without a partial write.
+        mockMvc.perform(reorder(taskId, List.of(second, second))).andExpect(status().isConflict());
         assertThat(activeIds(taskId)).containsExactlyElementsOf(before);
+
+        mockMvc.perform(reorder(taskId, List.of(second)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(second))
+                .andExpect(jsonPath("$[0].position").value(0))
+                .andExpect(jsonPath("$[1].id").value(first))
+                .andExpect(jsonPath("$[1].position").value(1));
+        assertThat(activeIds(taskId)).containsExactly(second, first);
     }
 
+    // @covers BUG-159.5
     @Test
-    void staleReorderAfterDeletingOwnedItemReturns409WithoutWrites() throws Exception {
+    void staleReorderIgnoresDeletedOwnedItemsAndRejectsForeignOrUnknownItems() throws Exception {
         createTask("Checklist deleted-item reorder");
         Long taskId = taskIdForTitle("Checklist deleted-item reorder");
         Long first = addItemAndGetId(taskId, "First");
@@ -256,42 +266,67 @@ class TaskChecklistControllerIntegrationTest {
 
         mockMvc.perform(delete(itemPath(taskId, deleted)).cookie(ownerCookie))
                 .andExpect(status().isNoContent());
+        mockMvc.perform(delete(itemPath(otherTaskId, foreignItem)).cookie(ownerCookie))
+                .andExpect(status().isNoContent());
 
-        mockMvc.perform(reorder(taskId, List.of(first, deleted, third)))
+        // Regression guard: duplicated removed ids remain a 409 and do not mutate active order.
+        mockMvc.perform(reorder(taskId, List.of(third, deleted, deleted, first)))
                 .andExpect(status().isConflict())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(409));
-        mockMvc.perform(reorder(taskId, List.of(first, 9_999_999L)))
+        assertThat(activeIds(taskId)).containsExactly(first, third);
+
+        mockMvc.perform(reorder(taskId, List.of(third, deleted, first)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(third))
+                .andExpect(jsonPath("$[0].position").value(0))
+                .andExpect(jsonPath("$[1].id").value(first))
+                .andExpect(jsonPath("$[1].position").value(1));
+        assertThat(activeIds(taskId)).containsExactly(third, first);
+
+        mockMvc.perform(reorder(taskId, List.of(first, 9_999_999L, third)))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(reorder(taskId, List.of(first, foreignItem)))
+        mockMvc.perform(reorder(taskId, List.of(third, foreignItem, first)))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(reorder(taskId, java.util.Arrays.asList(third, null, first)))
                 .andExpect(status().isNotFound());
 
-        assertThat(activeIds(taskId)).containsExactly(first, third);
-        assertThat(positionFor(first)).isZero();
-        assertThat(positionFor(third)).isEqualTo(1);
+        assertThat(activeIds(taskId)).containsExactly(third, first);
+        assertThat(positionFor(third)).isZero();
+        assertThat(positionFor(first)).isEqualTo(1);
     }
 
+    // @covers BUG-159.5
     @Test
-    void staleReorderAfterAddingOwnedItemReturns409WithoutWrites() throws Exception {
+    void staleReorderFillsInMultipleUnlistedItemsInTheirCurrentOrder() throws Exception {
         createTask("Checklist added-item reorder");
         Long taskId = taskIdForTitle("Checklist added-item reorder");
         Long first = addItemAndGetId(taskId, "First");
         Long second = addItemAndGetId(taskId, "Second");
-        List<Long> staleOrder = List.of(first, second);
-        Long added = addItemAndGetId(taskId, "Added after snapshot");
+        Long addedFirst = addItemAndGetId(taskId, "Added first after snapshot");
+        Long addedSecond = addItemAndGetId(taskId, "Added second after snapshot");
 
-        mockMvc.perform(reorder(taskId, staleOrder))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.status").value(409));
+        mockMvc.perform(reorder(taskId, List.of(second)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(second))
+                .andExpect(jsonPath("$[0].position").value(0))
+                .andExpect(jsonPath("$[1].id").value(first))
+                .andExpect(jsonPath("$[1].position").value(1))
+                .andExpect(jsonPath("$[2].id").value(addedFirst))
+                .andExpect(jsonPath("$[2].position").value(2))
+                .andExpect(jsonPath("$[3].id").value(addedSecond))
+                .andExpect(jsonPath("$[3].position").value(3));
 
-        assertThat(activeIds(taskId)).containsExactly(first, second, added);
-        assertThat(positionFor(first)).isZero();
-        assertThat(positionFor(second)).isEqualTo(1);
-        assertThat(positionFor(added)).isEqualTo(2);
+        assertThat(activeIds(taskId)).containsExactly(second, first, addedFirst, addedSecond);
+        assertThat(positionFor(second)).isZero();
+        assertThat(positionFor(first)).isEqualTo(1);
+        assertThat(positionFor(addedFirst)).isEqualTo(2);
+        assertThat(positionFor(addedSecond)).isEqualTo(3);
     }
 
-    // @covers AC-22.6
+    // @covers AC-22.6, BUG-159.5
     @Test
+    // Regression guard: an active item owned by another Task remains hidden as 404.
     void foreignChildInReorderReturns404() throws Exception {
         createTask("Checklist reorder first parent");
         createTask("Checklist reorder second parent");
@@ -300,6 +335,102 @@ class TaskChecklistControllerIntegrationTest {
         Long itemId = addItemAndGetId(firstTask, "First parent item");
 
         mockMvc.perform(reorder(secondTask, List.of(itemId))).andExpect(status().isNotFound());
+    }
+
+    // @covers BUG-159.5
+    @Test
+    void reorderedCompletedItemsStayIncludedWhetherListedOrUnlisted() throws Exception {
+        createTask("Checklist completed reorder");
+        Long taskId = taskIdForTitle("Checklist completed reorder");
+        Long completedListed = addItemAndGetId(taskId, "Completed listed");
+        Long openListed = addItemAndGetId(taskId, "Open listed");
+        Long completedUnlisted = addItemAndGetId(taskId, "Completed unlisted");
+        Long openUnlisted = addItemAndGetId(taskId, "Open unlisted");
+        mockMvc.perform(post(itemPath(taskId, completedListed) + "/complete").cookie(ownerCookie))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(itemPath(taskId, completedUnlisted) + "/complete").cookie(ownerCookie))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(reorder(taskId, List.of(completedListed, openListed)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(completedListed))
+                .andExpect(jsonPath("$[0].completedAt").isNotEmpty())
+                .andExpect(jsonPath("$[1].id").value(openListed))
+                .andExpect(jsonPath("$[2].id").value(completedUnlisted))
+                .andExpect(jsonPath("$[2].completedAt").isNotEmpty())
+                .andExpect(jsonPath("$[3].id").value(openUnlisted));
+        assertThat(activeIds(taskId))
+                .containsExactly(completedListed, openListed, completedUnlisted, openUnlisted);
+        assertThat(
+                        List.of(
+                                positionFor(completedListed),
+                                positionFor(openListed),
+                                positionFor(completedUnlisted),
+                                positionFor(openUnlisted)))
+                .containsExactly(0, 1, 2, 3);
+    }
+
+    // @covers BUG-159.5
+    @Test
+    void reorderFillsInRestoredItemsAtTheirCurrentPosition() throws Exception {
+        createTask("Checklist restored reorder");
+        Long taskId = taskIdForTitle("Checklist restored reorder");
+        Long first = addItemAndGetId(taskId, "First");
+        Long restored = addItemAndGetId(taskId, "Restored");
+        Long last = addItemAndGetId(taskId, "Last");
+        mockMvc.perform(delete(itemPath(taskId, restored)).cookie(ownerCookie))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(post(itemPath(taskId, restored) + "/restore").cookie(ownerCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.position").value(1));
+
+        mockMvc.perform(reorder(taskId, List.of(last, first)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(last))
+                .andExpect(jsonPath("$[1].id").value(first))
+                .andExpect(jsonPath("$[2].id").value(restored))
+                .andExpect(jsonPath("$[2].position").value(2));
+        assertThat(activeIds(taskId)).containsExactly(last, first, restored);
+    }
+
+    // @covers BUG-159.5
+    @Test
+    void emptyReorderIsSuccessfulNoOp() throws Exception {
+        createTask("Checklist empty reorder");
+        Long taskId = taskIdForTitle("Checklist empty reorder");
+        Long first = addItemAndGetId(taskId, "First");
+        Long second = addItemAndGetId(taskId, "Second");
+
+        mockMvc.perform(reorder(taskId, List.of()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(first))
+                .andExpect(jsonPath("$[0].position").value(0))
+                .andExpect(jsonPath("$[1].id").value(second))
+                .andExpect(jsonPath("$[1].position").value(1));
+        assertThat(activeIds(taskId)).containsExactly(first, second);
+    }
+
+    // @covers BUG-159.5
+    @Test
+    void missingOrderBodyStillConflictsAndNullIdsStillReturnNotFound() throws Exception {
+        createTask("Checklist invalid reorder");
+        Long taskId = taskIdForTitle("Checklist invalid reorder");
+        Long first = addItemAndGetId(taskId, "First");
+        Long second = addItemAndGetId(taskId, "Second");
+        List<Long> before = activeIds(taskId);
+
+        // Regression guard: omitted itemIds remains a 409.
+        mockMvc.perform(
+                        put("/api/v1/tasks/{taskId}/checklist-items/order", taskId)
+                                .cookie(ownerCookie)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{}"))
+                .andExpect(status().isConflict());
+        // Regression guard: null ids remain a 404 and cannot partially write the requested move.
+        mockMvc.perform(reorder(taskId, java.util.Arrays.asList(second, null, first)))
+                .andExpect(status().isNotFound());
+
+        assertThat(activeIds(taskId)).containsExactlyElementsOf(before);
     }
 
     @Test

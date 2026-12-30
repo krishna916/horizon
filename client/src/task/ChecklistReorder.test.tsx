@@ -8,22 +8,243 @@ const items: ChecklistItem[] = [
   { id: 4, title: 'Call florist', dueDate: null, completedAt: null, position: 0 },
   { id: 5, title: 'Book a table', dueDate: null, completedAt: null, position: 1 },
 ];
+const thirdItem: ChecklistItem = {
+  id: 6,
+  title: 'Buy flowers',
+  dueDate: null,
+  completedAt: null,
+  position: 2,
+};
+const fourthItem: ChecklistItem = {
+  id: 7,
+  title: 'Pick up flowers',
+  dueDate: null,
+  completedAt: null,
+  position: 3,
+};
 
-function renderReorder(onSave = vi.fn().mockResolvedValue(true), initialItems = items) {
+function renderReorder(
+  onSave = vi.fn().mockResolvedValue(true),
+  initialItems = items,
+  includeOutside = false,
+  includePrompt = false
+) {
   const onCancel = vi.fn();
   const onSessionChange = vi.fn();
-  const view = render(
-    <ChecklistReorder
-      items={initialItems}
-      onSave={onSave}
-      onCancel={onCancel}
-      onRequestReturnFocus={vi.fn()}
-      onSessionChange={onSessionChange}
-      onDraftStateChange={vi.fn()}
-    />
-  );
-  return { ...view, onSave, onCancel, onSessionChange };
+  const onRequestReturnFocus = vi.fn();
+  const onDraftStateChange = vi.fn();
+  const renderTree = (nextItems: ChecklistItem[]) => {
+    const reorder = (
+      <ChecklistReorder
+        items={nextItems}
+        onSave={onSave}
+        onCancel={onCancel}
+        onRequestReturnFocus={onRequestReturnFocus}
+        onSessionChange={onSessionChange}
+        onDraftStateChange={onDraftStateChange}
+      />
+    );
+    return (
+      <>
+        {includeOutside && (
+          <button type="button" aria-label="Outside reorder">
+            Outside reorder
+          </button>
+        )}
+        {includePrompt && (
+          <div role="alertdialog" aria-label="Discard draft?" aria-modal="true">
+            <button type="button">Save and continue</button>
+          </div>
+        )}
+        {reorder}
+      </>
+    );
+  };
+  const view = render(renderTree(initialItems));
+  return {
+    ...view,
+    onSave,
+    onCancel,
+    onSessionChange,
+    rerenderItems: (nextItems: ChecklistItem[]) => view.rerender(renderTree(nextItems)),
+  };
 }
+
+const refreshedDraftCases: {
+  name: string;
+  initialItems: ChecklistItem[];
+  movedButton: string;
+  refreshedItems: ChecklistItem[];
+  expectedIds: number[];
+  expectedTitles: string[];
+}[] = [
+  {
+    name: 'drops removed items and keeps the remaining user order',
+    initialItems: [...items, thirdItem],
+    movedButton: 'Move Book a table up',
+    refreshedItems: items,
+    expectedIds: [5, 4],
+    expectedTitles: ['Book a table', 'Call florist'],
+  },
+  {
+    name: 'inserts a new item at its current server index and uses current item data',
+    initialItems: [...items, thirdItem],
+    movedButton: 'Move Book a table up',
+    refreshedItems: [
+      { ...items[0]!, title: 'Call florist updated' },
+      { id: 8, title: 'Added elsewhere', dueDate: null, completedAt: null, position: 1 },
+      { ...items[1]!, title: 'Book a table updated', completedAt: '2026-12-30T00:00:00Z' },
+      { ...thirdItem, completedAt: '2026-12-30T00:00:00Z' },
+    ],
+    expectedIds: [5, 8, 4, 6],
+    expectedTitles: [
+      'Book a table updated',
+      'Added elsewhere',
+      'Call florist updated',
+      'Buy flowers',
+    ],
+  },
+];
+
+const cleanDraftCases: { name: string; refreshedItems: ChecklistItem[] }[] = [
+  { name: 'one item remains', refreshedItems: [items[0]!] },
+  { name: 'no items remain', refreshedItems: [] },
+];
+
+const focusCases: {
+  name: string;
+  initialItems: ChecklistItem[];
+  movedButton?: string;
+  focusedButton: string;
+  refreshedItems: ChecklistItem[];
+  expectedFocus: string;
+  beforeFocusButton?: string;
+  saveAfterRefresh?: boolean;
+  failBeforeRefresh?: boolean;
+  includeOutside?: boolean;
+  includePrompt?: boolean;
+  expectedIds?: number[];
+}[] = [
+  {
+    name: 'moves to the same control on the next item when the focused item disappears',
+    initialItems: [...items, thirdItem, fourthItem],
+    movedButton: 'Move Book a table up',
+    focusedButton: 'Move Call florist down',
+    refreshedItems: [items[1]!, thirdItem, fourthItem],
+    expectedFocus: 'Move Buy flowers down',
+  },
+  {
+    name: 'uses the other control on the next item when the same direction is unavailable',
+    initialItems: [...items, thirdItem],
+    movedButton: 'Move Book a table up',
+    focusedButton: 'Move Call florist down',
+    refreshedItems: [items[1]!, thirdItem],
+    expectedFocus: 'Move Buy flowers up',
+  },
+  {
+    name: 'falls back to the previous item when there is no next item',
+    initialItems: [...items, thirdItem],
+    movedButton: 'Move Book a table up',
+    focusedButton: 'Move Buy flowers up',
+    refreshedItems: items,
+    expectedFocus: 'Move Call florist up',
+  },
+  {
+    name: 'moves to the other control when a surviving item reaches the first position',
+    initialItems: [...items, thirdItem],
+    focusedButton: 'Move Book a table up',
+    refreshedItems: [items[1]!, thirdItem],
+    expectedFocus: 'Move Book a table down',
+  },
+  {
+    name: 'moves a disappearing drag grip to the next item grip',
+    initialItems: [...items, thirdItem, fourthItem],
+    focusedButton: 'Reorder checklist item Book a table',
+    refreshedItems: [items[0]!, thirdItem, fourthItem],
+    expectedFocus: 'Reorder checklist item Buy flowers',
+  },
+  {
+    name: 'moves a disappearing drag grip to the previous item grip when there is no next item',
+    initialItems: [...items, thirdItem],
+    focusedButton: 'Reorder checklist item Buy flowers',
+    refreshedItems: items,
+    expectedFocus: 'Reorder checklist item Book a table',
+  },
+  {
+    name: 'moves a disappearing drag grip to Save when no neighbour remains',
+    initialItems: items,
+    movedButton: 'Move Book a table up',
+    focusedButton: 'Reorder checklist item Call florist',
+    refreshedItems: [],
+    expectedFocus: 'Save checklist order',
+  },
+  {
+    name: 'moves to Move up when a surviving focused item becomes last',
+    initialItems: [...items, thirdItem, fourthItem],
+    movedButton: 'Move Buy flowers up',
+    focusedButton: 'Move Book a table down',
+    refreshedItems: items,
+    expectedFocus: 'Move Book a table up',
+  },
+  {
+    name: 'moves a disappearing Move button to Save when no neighbour remains',
+    initialItems: items,
+    movedButton: 'Move Book a table up',
+    focusedButton: 'Move Call florist up',
+    refreshedItems: [],
+    expectedFocus: 'Save checklist order',
+  },
+  {
+    name: 'moves to Save when the only surviving item has no usable move controls',
+    initialItems: items,
+    focusedButton: 'Move Call florist down',
+    refreshedItems: [items[0]!],
+    expectedFocus: 'Save checklist order',
+  },
+  // Regression guard: refreshing a list must not pull focus from the open navigation prompt.
+  {
+    name: 'does not move focus while the unsaved-changes prompt is open',
+    initialItems: [...items, thirdItem],
+    movedButton: 'Move Book a table up',
+    focusedButton: 'Save and continue',
+    beforeFocusButton: 'Move Buy flowers up',
+    refreshedItems: items,
+    expectedFocus: 'Save and continue',
+    includePrompt: true,
+  },
+  {
+    name: 'keeps Retry focused and retries the merged ids after refreshed items arrive',
+    initialItems: [...items, thirdItem],
+    movedButton: 'Move Book a table up',
+    focusedButton: 'Retry checklist order',
+    refreshedItems: items,
+    expectedFocus: 'Retry checklist order',
+    failBeforeRefresh: true,
+    saveAfterRefresh: true,
+    expectedIds: [5, 4],
+  },
+  {
+    name: 'does not steal focus from Cancel while still saving the merged ids',
+    initialItems: [...items, thirdItem],
+    movedButton: 'Move Book a table up',
+    focusedButton: 'Cancel checklist order',
+    refreshedItems: items,
+    expectedFocus: 'Cancel checklist order',
+    saveAfterRefresh: true,
+    expectedIds: [5, 4],
+  },
+  {
+    name: 'does not steal focus from outside the list while still saving the merged ids',
+    initialItems: [...items, thirdItem],
+    movedButton: 'Move Book a table up',
+    focusedButton: 'Outside reorder',
+    refreshedItems: items,
+    expectedFocus: 'Outside reorder',
+    saveAfterRefresh: true,
+    includeOutside: true,
+    expectedIds: [5, 4],
+  },
+];
 
 describe('ChecklistReorder', () => {
   it('focuses the first Move down control on entry', () => {
@@ -242,5 +463,98 @@ describe('ChecklistReorder', () => {
 
     resolveSave(false);
     await screen.findByRole('alert');
+  });
+
+  // @covers BUG-159.6
+  it.each(refreshedDraftCases)('reconciles refreshed checklist data: $name', async (scenario) => {
+    const onSave = vi.fn().mockResolvedValue(true);
+    const view = renderReorder(onSave, scenario.initialItems);
+    fireEvent.click(screen.getByRole('button', { name: scenario.movedButton }));
+    view.rerenderItems(scenario.refreshedItems);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save checklist order' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave).toHaveBeenLastCalledWith(scenario.expectedIds);
+
+    const rows = screen.getAllByRole('listitem');
+    expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(scenario.expectedTitles);
+    expect(
+      screen.getByRole('button', { name: `Move ${scenario.expectedTitles[0]} up` })
+    ).toBeDisabled();
+    expect(
+      screen.getByRole('button', {
+        name: `Move ${scenario.expectedTitles[scenario.expectedTitles.length - 1]} down`,
+      })
+    ).toBeDisabled();
+  });
+
+  // @covers BUG-159.6
+  it.each(cleanDraftCases)(
+    'clears failed-save UI when the refreshed draft is clean: $name',
+    async (scenario) => {
+      const onSave = vi.fn().mockResolvedValueOnce(false);
+      const view = renderReorder(onSave);
+      fireEvent.click(screen.getByRole('button', { name: 'Move Book a table up' }));
+      const save = screen.getByRole('button', { name: 'Save checklist order' });
+      save.focus();
+      fireEvent.click(save);
+      await screen.findByRole('alert');
+      expect(screen.getByRole('button', { name: 'Retry checklist order' })).toBeInTheDocument();
+
+      view.rerenderItems(scenario.refreshedItems);
+
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Retry checklist order' })
+      ).not.toBeInTheDocument();
+      expect(save).toHaveAttribute('aria-disabled', 'true');
+      expect((save as HTMLButtonElement).disabled).toBe(false);
+      expect(save).toHaveFocus();
+      expect(onSave).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  // @covers BUG-159.6
+  it.each(focusCases)('keeps the settled reorder focus: $name', async (scenario) => {
+    const onSave = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const view = renderReorder(
+      onSave,
+      scenario.initialItems,
+      scenario.includeOutside,
+      scenario.includePrompt
+    );
+    if (scenario.movedButton) {
+      fireEvent.click(screen.getByRole('button', { name: scenario.movedButton }));
+    }
+
+    if (scenario.failBeforeRefresh) {
+      fireEvent.click(screen.getByRole('button', { name: 'Save checklist order' }));
+      await screen.findByRole('alert');
+    }
+    if (scenario.beforeFocusButton) {
+      const beforeFocus = screen.getByRole('button', { name: scenario.beforeFocusButton });
+      beforeFocus.focus();
+      expect(beforeFocus).toHaveFocus();
+    }
+    const focused = screen.getByRole('button', { name: scenario.focusedButton });
+    focused.focus();
+    expect(focused).toHaveFocus();
+    view.rerenderItems(scenario.refreshedItems);
+
+    const expectedFocus = screen.getByRole('button', { name: scenario.expectedFocus });
+    if (scenario.includePrompt) {
+      expect(screen.getByRole('alertdialog', { name: 'Discard draft?' })).toBeInTheDocument();
+    }
+    expect(expectedFocus).toHaveFocus();
+
+    if (scenario.saveAfterRefresh) {
+      const saveTarget =
+        scenario.focusedButton === 'Retry checklist order'
+          ? expectedFocus
+          : screen.getByRole('button', { name: 'Save checklist order' });
+      fireEvent.click(saveTarget);
+      await waitFor(() => expect(onSave).toHaveBeenCalledTimes(scenario.failBeforeRefresh ? 2 : 1));
+      expect(onSave).toHaveBeenLastCalledWith(scenario.expectedIds);
+    }
   });
 });
