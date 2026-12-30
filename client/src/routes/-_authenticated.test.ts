@@ -4,6 +4,7 @@ import { userApi } from '@/user/api';
 import {
   getCurrentSessionDecisionSequence,
   recordSessionCheckDecision,
+  SESSION_NAVIGATION_CHECK_QUERY_KEY,
   subscribeToSessionNavigationCheckFailed,
 } from '@/user/session/sessionRuntime';
 import { Route } from './_authenticated';
@@ -85,7 +86,8 @@ describe('authenticated route session guard', () => {
           await vi.waitFor(() => expect(userApi.getCurrentUser).toHaveBeenCalledTimes(3));
           await vi.waitFor(() =>
             expect(
-              queryClient.getQueryState(['session-navigation-check', firstSequence])?.status
+              queryClient.getQueryState([...SESSION_NAVIGATION_CHECK_QUERY_KEY, firstSequence])
+                ?.status
             ).toBe('error')
           );
         } else {
@@ -94,7 +96,8 @@ describe('authenticated route session guard', () => {
           >);
           await vi.waitFor(() =>
             expect(
-              queryClient.getQueryState(['session-navigation-check', firstSequence])?.status
+              queryClient.getQueryState([...SESSION_NAVIGATION_CHECK_QUERY_KEY, firstSequence])
+                ?.status
             ).toBe('success')
           );
         }
@@ -142,7 +145,7 @@ describe('authenticated route session guard', () => {
 
     expect(
       queryClient.getQueryCache().find({
-        queryKey: ['session-navigation-check', decisionSequence],
+        queryKey: [...SESSION_NAVIGATION_CHECK_QUERY_KEY, decisionSequence],
         exact: true,
       })?.options.gcTime
     ).toBe(1_000);
@@ -321,9 +324,9 @@ describe('authenticated route session guard', () => {
     }
     expect(userApi.getCurrentUser).toHaveBeenCalledTimes(2);
     expect(queryClient.getQueryState(['me'])?.status).toBe('success');
-    expect(queryClient.getQueryState(['session-navigation-check', requestSequence])?.status).toBe(
-      'error'
-    );
+    expect(
+      queryClient.getQueryState([...SESSION_NAVIGATION_CHECK_QUERY_KEY, requestSequence])?.status
+    ).toBe('error');
   });
 
   // @covers BUG-163.8

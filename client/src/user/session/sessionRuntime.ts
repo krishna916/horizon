@@ -1,6 +1,8 @@
 export type SessionUnauthorizedHandler = (requestEpoch: number) => void;
 export type SessionNavigationCheckFailureHandler = (requestSequence: number) => void;
 
+export const SESSION_NAVIGATION_CHECK_QUERY_KEY = ['session-navigation-check'] as const;
+
 let currentSessionEpoch = 0;
 let currentOwnerRevision = 0;
 let currentSessionDecisionSequence = 0;
@@ -19,9 +21,8 @@ export function getCurrentSessionDecisionSequence(): number {
   return currentSessionDecisionSequence;
 }
 
-export function recordSessionCheckDecision(): number {
+export function recordSessionCheckDecision(): void {
   currentSessionDecisionSequence += 1;
-  return currentSessionDecisionSequence;
 }
 
 export function getCurrentOwnerRevision(): number {

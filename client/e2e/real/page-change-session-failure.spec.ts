@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Locator, Page, Request, Route } from '@playwright/test';
+import type { BrowserContext, Locator, Page, Request, Route } from '@playwright/test';
 import { expect, test } from '../support/fixtures';
 import type { CreatedNote, CreatedTask } from '../support/api';
 import { pressAndExpectFocus } from '../support/keyboard';
@@ -874,6 +874,158 @@ test(
     });
     await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
     await expect(title).toBeFocused();
+  }
+);
+
+test(
+  'BUG-163.4 a Create held by a failed page check keeps its draft until submitted again',
+  { tag: ['@BUG-163.4'] },
+  async ({ api, page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const createOpener = page.getByRole('button', {
+      name: 'Add a task to Active…',
+      exact: true,
+    });
+    await expect(createOpener).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'Tasks before holding the Create page-change check',
+      allowBodyFocus: true,
+    });
+
+    const taskTitle = uniqueTitle('Held page-check Create');
+    const dueDate = '2027-01-15';
+    const createRequests: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/tasks') {
+        createRequests.push(request.url());
+      }
+    });
+    const sessionFailure = await holdFirstSessionFailure(page);
+    try {
+      await createOpener.click();
+      await expect(page).toHaveURL(/\/tasks\?create=true$/);
+      await sessionFailure.firstCheckStarted;
+      const form = page.getByRole('region', { name: 'Create task', exact: true });
+      await expect(form).toBeVisible();
+      const title = form.getByRole('textbox', { name: 'Title', exact: true });
+      const dueDateField = form.getByLabel('Due date (optional)', { exact: true });
+      await title.fill(taskTitle);
+      await dueDateField.fill(dueDate);
+      await expectUiInvariants(page, { step: 'after filling the held Create form' });
+      await pressAndExpectFocus(page, 'Enter', title, {
+        target: title,
+        step: 'submit the Create while its page check is held',
+      });
+      await expect(form.getByRole('button', { name: 'Creating…', exact: true })).toBeVisible();
+      expect(createRequests).toHaveLength(0);
+      await expectUiInvariants(page, { step: 'Create held by the page-change check' });
+
+      sessionFailure.failFirstCheck();
+      const retry = await waitForFailedScreen(page, 'held Create page-check failure');
+      expect(createRequests).toHaveLength(0);
+      await expect(retry).toBeFocused();
+      await expectUiInvariants(page, { step: 'failed page check with a held Create draft' });
+
+      await sessionFailure.release();
+      await pressAndExpectFocus(page, 'Enter', title, {
+        target: retry,
+        step: 'Retry the failed page check over Create',
+      });
+      await expect(form).toBeVisible();
+      await expect(title).toHaveValue(taskTitle);
+      await expect(dueDateField).toHaveValue(dueDate);
+      await expect(title).toBeFocused();
+      expect(createRequests).toHaveLength(0);
+      await expectUiInvariants(page, { step: 'Create draft restored after Retry' });
+
+      await form.getByRole('button', { name: 'Create', exact: true }).click();
+      await expect(page).toHaveURL(/\/tasks\?task=\d+$/);
+      expect(createRequests).toHaveLength(1);
+      const tasks = await api.listTasks();
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]).toMatchObject({ title: taskTitle, dueDate });
+      await expectUiInvariants(page, { step: 'after explicitly resubmitting the retained Create' });
+    } finally {
+      await sessionFailure.release();
+    }
+  }
+);
+
+test(
+  'BUG-163.4 a Create draft is discarded when Retry verifies another owner',
+  { tag: ['@BUG-163.4'] },
+  async ({ api, browser, page, baseURL }) => {
+    const firstTask = await api.createTask({ title: uniqueTitle('First owner before Create') });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/tasks');
+    const createOpener = page.getByRole('button', {
+      name: 'Add a task to Active…',
+      exact: true,
+    });
+    await expect(page.getByText(firstTask.title, { exact: true })).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'initial Tasks page before another-owner Create',
+      allowBodyFocus: true,
+    });
+    if (!baseURL) throw new Error('The real E2E base URL is required to seed a second owner.');
+
+    const draftTitle = uniqueTitle('First owner unsent Create draft');
+    const createRequests: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/tasks') {
+        createRequests.push(request.url());
+      }
+    });
+    const sessionFailure = await holdFirstSessionFailure(page);
+    let otherContext: BrowserContext | undefined;
+    try {
+      await createOpener.click();
+      await expect(page).toHaveURL(/\/tasks\?create=true$/);
+      await sessionFailure.firstCheckStarted;
+      const form = page.getByRole('region', { name: 'Create task', exact: true });
+      const title = form.getByRole('textbox', { name: 'Title', exact: true });
+      await expect(form).toBeVisible();
+      await expectUiInvariants(page, { step: 'after opening Create before changing owners' });
+      await title.fill(draftTitle);
+      await expectUiInvariants(page, { step: 'after entering the unsent Task draft' });
+      await pressAndExpectFocus(page, 'Enter', title, {
+        target: title,
+        step: 'submit the Create before changing owners',
+      });
+      await expect(form.getByRole('button', { name: 'Creating…', exact: true })).toBeVisible();
+      expect(createRequests).toHaveLength(0);
+      await expectUiInvariants(page, { step: 'Create held before changing owners' });
+
+      sessionFailure.failFirstCheck();
+      await waitForFailedScreen(page, 'failed check with another-owner Create draft');
+      expect(createRequests).toHaveLength(0);
+      await expectUiInvariants(page, { step: 'failed check with the other-owner draft pending' });
+
+      otherContext = await browser.newContext({ baseURL });
+      const otherOwner = await registerUser(otherContext.request);
+      const secondApi = createApi(otherContext.request);
+      const secondTask = await secondApi.createTask({ title: uniqueTitle('Second owner Task') });
+
+      await page.context().addCookies([otherOwner.sessionCookie]);
+      await expectUiInvariants(page, { step: 'after replacing the session cookie under Retry' });
+      await sessionFailure.release();
+      const retry = page.getByRole('button', {
+        name: 'Retry session verification',
+        exact: true,
+      });
+      await retry.click();
+      await expect(page.getByText(secondTask.title, { exact: true })).toBeVisible();
+      await expect(page.getByText(firstTask.title, { exact: true })).toHaveCount(0);
+      await expect(page.getByText(draftTitle, { exact: true })).toHaveCount(0);
+      await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('');
+      await expect(page.locator('body')).not.toContainText(draftTitle);
+      expect(createRequests).toHaveLength(0);
+      await expectUiInvariants(page, { step: 'after owner change discards the held Create draft' });
+    } finally {
+      await sessionFailure.release();
+      await otherContext?.close();
+    }
   }
 );
 

@@ -4,8 +4,9 @@ snapshotAt: 2026-12-29
 criteria:
   - id: BUG-163.1
     text: >-
-      A 500, 503, or no response during a page change shows the failed session check screen with
-      Retry focused and no private content visible, not even briefly.
+      When the server answers 500 or 503, or doesn't answer, during a move between sections, the
+      failed session check screen appears with Retry focused and no private content of the new
+      section visible, not even briefly.
     level: any
   - id: BUG-163.2
     text: >-
@@ -18,7 +19,8 @@ criteria:
   - id: BUG-163.4
     text: >-
       Opening a Task during a failure works after Retry; a dirty Task draft still gets its prompt
-      first, and Keep editing keeps the draft.
+      first, and Keep editing keeps the draft; a Task being created when the check fails keeps its
+      text and is saved only when submitted again.
     level: e2e
   - id: BUG-163.5
     text: >-

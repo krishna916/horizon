@@ -3,6 +3,13 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskDetail } from './types';
 import { tagApi } from '@/tag/api';
+import { userApi } from '@/user/api';
+import { AuthSessionProvider, useAuthSession } from '@/user/session/AuthSessionProvider';
+import {
+  getCurrentSessionDecisionSequence,
+  notifySessionNavigationCheckFailed,
+  SESSION_NAVIGATION_CHECK_QUERY_KEY,
+} from '@/user/session/sessionRuntime';
 import { TaskCreateForm } from './TaskCreateForm';
 
 const { createTask } = vi.hoisted(() => ({ createTask: vi.fn() }));
@@ -70,10 +77,50 @@ function renderForm(props: Partial<React.ComponentProps<typeof TaskCreateForm>> 
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, fail) => {
     resolve = res;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
+}
+
+function SessionVerificationControls() {
+  const session = useAuthSession();
+  return (
+    <>
+      <output data-testid="session-phase">{session.phase}</output>
+      <button type="button" onClick={() => void session.verifySession()}>
+        Retry session verification
+      </button>
+    </>
+  );
+}
+
+function renderSessionForm() {
+  const onCreated = vi.fn();
+  const onDirtyChange = vi.fn();
+  const onSubmittingChange = vi.fn();
+  const onCancel = vi.fn();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  queryClient.setQueryData(['me'], { id: 1, email: 'user-1@example.com' });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <AuthSessionProvider>
+        <TaskCreateForm
+          userId={1}
+          onCreated={onCreated}
+          onDirtyChange={onDirtyChange}
+          onSubmittingChange={onSubmittingChange}
+          onCancel={onCancel}
+        />
+        <SessionVerificationControls />
+      </AuthSessionProvider>
+    </QueryClientProvider>
+  );
+  return { queryClient, onCreated, onDirtyChange, onSubmittingChange, onCancel };
 }
 
 beforeEach(() => {
@@ -250,6 +297,205 @@ describe('TaskCreateForm', () => {
     await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1));
     expect(createTask.mock.calls[0]?.[0]).toEqual({ title: 'Wait for confirmation' });
     await act(async () => createRequest.resolve(createdTask));
+  });
+
+  it('retains a held Create draft after page-check failure and submits only after another Create', async () => {
+    const retryCheck = deferred<{ data: { id: number; email: string } }>();
+    vi.spyOn(userApi, 'getCurrentUser')
+      .mockResolvedValueOnce({
+        data: { id: 1, email: 'user-1@example.com' },
+      } as never)
+      .mockReturnValueOnce(retryCheck.promise as never);
+    const view = renderSessionForm();
+    await waitFor(() => expect(screen.getByTestId('session-phase')).toHaveTextContent('verified'));
+
+    const requestSequence = getCurrentSessionDecisionSequence();
+    const pageCheck = deferred<{ id: number; email: string }>();
+    const pageCheckPromise = view.queryClient
+      .fetchQuery({
+        queryKey: [...SESSION_NAVIGATION_CHECK_QUERY_KEY, requestSequence],
+        queryFn: () => pageCheck.promise,
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Held until page retry' } });
+    const dueDate = screen.getByLabelText('Due date (optional)');
+    fireEvent.change(dueDate, { target: { value: '2027-01-15' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add checklist draft item' }));
+    const checklistTitle = screen.getByRole('textbox', { name: 'Checklist item 1 title' });
+    fireEvent.change(checklistTitle, { target: { value: 'Add acceptance notes' } });
+    const tagName = 'Release prep';
+    const tagInput = screen.getByRole('combobox', { name: 'Add tags' });
+    fireEvent.change(tagInput, { target: { value: tagName } });
+    fireEvent.click(await screen.findByRole('option', { name: `Create tag “${tagName}”` }));
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+    await screen.findByRole('button', { name: 'Creating…' });
+    expect(createTask).not.toHaveBeenCalled();
+
+    try {
+      const unavailable = Object.assign(new Error('Unavailable'), {
+        isAxiosError: true,
+        response: { status: 503 },
+      });
+      await act(async () => {
+        pageCheck.reject(unavailable);
+        await pageCheckPromise;
+        notifySessionNavigationCheckFailed(requestSequence);
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId('session-phase')).toHaveTextContent('retryable-error')
+      );
+      await waitFor(() => expect(view.onSubmittingChange).toHaveBeenLastCalledWith(false));
+      expect(createTask).not.toHaveBeenCalled();
+      expect(title).toHaveValue('Held until page retry');
+      expect(title).not.toHaveAttribute('readonly');
+      expect(dueDate).toHaveValue('2027-01-15');
+      expect(dueDate).toBeEnabled();
+      expect(checklistTitle).toHaveValue('Add acceptance notes');
+      expect(checklistTitle).not.toHaveAttribute('readonly');
+      expect(screen.getByRole('button', { name: `Remove tag ${tagName}` })).toBeVisible();
+      expect(tagInput).toBeEnabled();
+      expect(view.onDirtyChange).toHaveBeenLastCalledWith(true);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry session verification' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('session-phase')).toHaveTextContent('verifying')
+      );
+      expect(createTask).not.toHaveBeenCalled();
+
+      await act(async () => retryCheck.resolve({ data: { id: 1, email: 'user-1@example.com' } }));
+      await waitFor(() =>
+        expect(screen.getByTestId('session-phase')).toHaveTextContent('verified')
+      );
+      expect(createTask).not.toHaveBeenCalled();
+      expect(title).toHaveValue('Held until page retry');
+      expect(dueDate).toHaveValue('2027-01-15');
+      expect(checklistTitle).toHaveValue('Add acceptance notes');
+      expect(screen.getByRole('button', { name: `Remove tag ${tagName}` })).toBeVisible();
+      expect(view.onDirtyChange).toHaveBeenLastCalledWith(true);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      await waitFor(() => expect(createTask).toHaveBeenCalledOnce());
+      expect(createTask.mock.calls[0]?.[0]).toEqual({
+        title: 'Held until page retry',
+        dueDate: '2027-01-15',
+        checklist: [{ title: 'Add acceptance notes' }],
+        tags: [{ name: tagName }],
+      });
+    } finally {
+      pageCheck.resolve({ id: 1, email: 'user-1@example.com' });
+      await act(async () => pageCheckPromise);
+    }
+  });
+
+  it('preserves Retry creation payload and request key across a failed page-change check', async () => {
+    const retryCheck = deferred<{ data: { id: number; email: string } }>();
+    vi.spyOn(userApi, 'getCurrentUser')
+      .mockResolvedValueOnce({
+        data: { id: 1, email: 'user-1@example.com' },
+      } as never)
+      .mockReturnValueOnce(retryCheck.promise as never);
+    createTask.mockRejectedValueOnce(new Error('response lost')).mockResolvedValueOnce(createdTask);
+    const view = renderSessionForm();
+    await waitFor(() => expect(screen.getByTestId('session-phase')).toHaveTextContent('verified'));
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Same recovery payload' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    const retryCreate = await screen.findByRole('button', { name: 'Retry creation' });
+    expect(createTask).toHaveBeenCalledOnce();
+
+    const requestSequence = getCurrentSessionDecisionSequence();
+    const pageCheck = deferred<{ id: number; email: string }>();
+    const pageCheckPromise = view.queryClient
+      .fetchQuery({
+        queryKey: [...SESSION_NAVIGATION_CHECK_QUERY_KEY, requestSequence],
+        queryFn: () => pageCheck.promise,
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    fireEvent.click(retryCreate);
+    await screen.findByRole('button', { name: 'Retrying…' });
+
+    try {
+      const unavailable = Object.assign(new Error('Unavailable'), {
+        isAxiosError: true,
+        response: { status: 503 },
+      });
+      await act(async () => {
+        pageCheck.reject(unavailable);
+        await pageCheckPromise;
+        notifySessionNavigationCheckFailed(requestSequence);
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId('session-phase')).toHaveTextContent('retryable-error')
+      );
+      expect(createTask).toHaveBeenCalledOnce();
+      expect(screen.getByRole('button', { name: 'Retry creation' })).toBeEnabled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry session verification' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('session-phase')).toHaveTextContent('verifying')
+      );
+      expect(createTask).toHaveBeenCalledOnce();
+      await act(async () => retryCheck.resolve({ data: { id: 1, email: 'user-1@example.com' } }));
+      await waitFor(() =>
+        expect(screen.getByTestId('session-phase')).toHaveTextContent('verified')
+      );
+      expect(createTask).toHaveBeenCalledOnce();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry creation' }));
+      await waitFor(() => expect(createTask).toHaveBeenCalledTimes(2));
+      expect(createTask.mock.calls[0]).toEqual(createTask.mock.calls[1]);
+      expect(createTask.mock.calls[0]?.[0]).toEqual({ title: 'Same recovery payload' });
+      expect(createTask.mock.calls[0]?.[1]).toEqual(createTask.mock.calls[1]?.[1]);
+    } finally {
+      pageCheck.resolve({ id: 1, email: '1@example.com' });
+      await act(async () => pageCheckPromise);
+    }
+  });
+
+  it('clears a held Create when session Retry ends unauthenticated', async () => {
+    const unauthorized = Object.assign(new Error('Unauthorized'), {
+      isAxiosError: true,
+      response: { status: 401 },
+    });
+    vi.spyOn(userApi, 'getCurrentUser')
+      .mockResolvedValueOnce({
+        data: { id: 1, email: 'user-1@example.com' },
+      } as never)
+      .mockRejectedValueOnce(unauthorized);
+    const view = renderSessionForm();
+    await waitFor(() => expect(screen.getByTestId('session-phase')).toHaveTextContent('verified'));
+    const pageCheck = deferred<{ id: number; email: string }>();
+    const pageCheckPromise = view.queryClient
+      .fetchQuery({
+        queryKey: [...SESSION_NAVIGATION_CHECK_QUERY_KEY, getCurrentSessionDecisionSequence()],
+        queryFn: () => pageCheck.promise,
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    const title = screen.getByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Clear after session ends' } });
+    const form = title.closest('form');
+    if (!form) throw new Error('Expected the create form');
+    fireEvent.submit(form);
+    await screen.findByRole('button', { name: 'Creating…' });
+
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry session verification' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('session-phase')).toHaveTextContent('unauthenticated')
+      );
+      await waitFor(() => expect(title).toHaveValue(''));
+      expect(view.onDirtyChange).toHaveBeenLastCalledWith(false);
+      expect(createTask).not.toHaveBeenCalled();
+    } finally {
+      pageCheck.resolve({ id: 1, email: 'user-1@example.com' });
+      await act(async () => pageCheckPromise);
+    }
   });
 
   // @covers BUG-144.26

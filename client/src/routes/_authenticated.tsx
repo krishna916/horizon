@@ -6,6 +6,7 @@ import { userApi } from '@/user/api';
 import {
   getCurrentSessionDecisionSequence,
   notifySessionNavigationCheckFailed,
+  SESSION_NAVIGATION_CHECK_QUERY_KEY,
 } from '@/user/session/sessionRuntime';
 
 type NavigationUser = Awaited<ReturnType<typeof userApi.getCurrentUser>>['data'];
@@ -24,7 +25,7 @@ function fetchNavigationUser(
   decisionSequence: number
 ): Promise<NavigationUser> {
   return queryClient.fetchQuery({
-    queryKey: ['session-navigation-check', decisionSequence],
+    queryKey: [...SESSION_NAVIGATION_CHECK_QUERY_KEY, decisionSequence],
     queryFn: async () => {
       const response = await userApi.getCurrentUser();
       return response.data;
