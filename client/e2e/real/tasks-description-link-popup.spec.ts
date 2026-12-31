@@ -129,8 +129,17 @@ test(
       step: 'preserve the dirty Task draft with its second Escape',
     });
     await expect(prompt).toBeVisible();
-    await expect(taskDialog).toBeVisible();
-    await expect(editor).toHaveText(DRAFT_TEXT);
+    // The modal draft guard hides the Task dialog from the accessibility tree; it stays mounted.
+    await expect(
+      page.getByRole('dialog', { name: 'Task details', exact: true, includeHidden: true })
+    ).toBeAttached();
+    await expect(
+      page.getByRole('textbox', {
+        name: 'Task description editor',
+        exact: true,
+        includeHidden: true,
+      })
+    ).toHaveText(DRAFT_TEXT);
     await expectUiInvariants(page, { step: 'after the second Escape opens the Task draft guard' });
   }
 );

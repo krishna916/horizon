@@ -598,6 +598,30 @@ describe('RichTextEditor', () => {
     }
   );
 
+  it('keeps the link popup open when Cancel link is activated while the editor is locked', async () => {
+    const onChange = vi.fn();
+    const view = render(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Task description" />
+    );
+    selectAllInEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    const linkInput = await screen.findByLabelText('Link URL');
+
+    view.rerender(
+      <RichTextEditor
+        value={initialDocument}
+        onChange={onChange}
+        ariaLabel="Task description"
+        locked
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel link' }));
+
+    expect(screen.getByRole('dialog', { name: 'Edit link' })).toBeInTheDocument();
+    expect(linkInput).toHaveFocus();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('ignores Escape during IME composition', async () => {
     render(
       <RichTextEditor value={initialDocument} onChange={vi.fn()} ariaLabel="Task description" />

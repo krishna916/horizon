@@ -122,6 +122,9 @@ export function RichTextEditor({
   } | null>(null);
   const [imageSelectionError, setImageSelectionError] = useState<string | null>(null);
   const [clipboardCutError, setClipboardCutError] = useState<string | null>(null);
+  const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const restoreEditorFocusAfterLinkCloseRef = useRef(false);
+  const editorScopeRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const unresolvedRemovalStatus = useRef<HTMLDivElement>(null);
   const retryUnknownRemovalButton = useRef<HTMLButtonElement>(null);
@@ -212,6 +215,19 @@ export function RichTextEditor({
       if (noteImagesBridge.isEnabled()) noteImagesBridge.get()?.onEditorDocumentChanged?.();
     },
   });
+  useLayoutEffect(() => {
+    if (!editor || linkDialogOpen || !restoreEditorFocusAfterLinkCloseRef.current) return;
+    restoreEditorFocusAfterLinkCloseRef.current = false;
+    editor.chain().focus().run();
+    editor.view.dom.focus({ preventScroll: true });
+  }, [editor, linkDialogOpen]);
+
+  function handleLinkDialogOpenChange(open: boolean, restoreFocus = false) {
+    if (open) restoreEditorFocusAfterLinkCloseRef.current = false;
+    else if (restoreFocus) restoreEditorFocusAfterLinkCloseRef.current = true;
+    setLinkDialogOpen(open);
+  }
+
   const restoreFocusAfterImageLock = useCallback(() => {
     if (!editor || !restoreEditorFocusRef.current || disabled || locked) return;
 
@@ -477,7 +493,12 @@ export function RichTextEditor({
   }
 
   return (
-    <div className="rich-text-editor" data-testid="rich-text-editor">
+    <div
+      ref={editorScopeRef}
+      className="rich-text-editor"
+      data-testid="rich-text-editor"
+      data-handles-escape={linkDialogOpen ? '' : undefined}
+    >
       <RichTextToolbar
         editor={editor}
         disabled={disabled}
@@ -485,6 +506,9 @@ export function RichTextEditor({
         ariaLabel={ariaLabel}
         toolbarEnd={toolbarEnd}
         onChooseImage={noteImagesEnabled ? chooseImageFiles : undefined}
+        linkDialogEscapeScopeRef={editorScopeRef}
+        linkDialogOpen={linkDialogOpen}
+        onLinkDialogOpenChange={handleLinkDialogOpenChange}
       />
       <EditorContent editor={editor} />
       {noteImagesEnabled && (
