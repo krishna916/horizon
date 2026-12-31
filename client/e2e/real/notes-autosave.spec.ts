@@ -45,16 +45,6 @@ async function expectDialogCenteredAndInside(
   ).toBeLessThanOrEqual(2);
 }
 
-function isOnlyModalPlacementFailure(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return (
-    /modal (?:outside viewport|off-centre):/.test(message) &&
-    !/document overflow:|no topmost modal:|focus on body:|focus outside topmost modal:|overlap:|unreachable:/.test(
-      message
-    )
-  );
-}
-
 test(
   'AC-71.10 keeps a trailing title space visible through a new Note save and promotion',
   { tag: ['@AC-71.10'] },
@@ -662,6 +652,19 @@ for (const [index, [width, height]] of NOTE_DIALOG_VIEWPORTS.entries()) {
       await expectUiInvariants(page, {
         step: `after reopening the ${choice} confirmation`,
       });
+      await cancel.click();
+      await expect(confirmation).toHaveCount(0);
+      await expect(choiceButton).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after canceling the reopened ${choice} confirmation`,
+      });
+
+      await choiceButton.click();
+      await expect(confirmation).toBeVisible();
+      await expect(cancel).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after reopening the ${choice} confirmation for Confirm`,
+      });
       const saveResponse =
         choice === 'Keep my version'
           ? page.waitForResponse(
@@ -714,13 +717,9 @@ for (const width of [390, 768, 1280] as const) {
       expect((await conflictResponse).status()).toBe(409);
       const keepMyVersion = page.getByRole('button', { name: 'Keep my version', exact: true });
       await expect(keepMyVersion).toBeVisible();
-      try {
-        await expectUiInvariants(page, {
-          step: `after the real Note conflict for #174 at ${width}×600`,
-        });
-      } catch (error) {
-        if (!isOnlyModalPlacementFailure(error)) throw error;
-      }
+      await expectUiInvariants(page, {
+        step: `after the real Note conflict for #174 at ${width}×600`,
+      });
 
       await page.setViewportSize({ width, height: 360 });
       await expectUiInvariants(page, {

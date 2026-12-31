@@ -186,16 +186,6 @@ function textDocument(text: string) {
   };
 }
 
-function isOnlyModalPlacementFailure(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return (
-    /modal (?:outside viewport|off-centre):/.test(message) &&
-    !/document overflow:|no topmost modal:|focus on body:|focus outside topmost modal:|overlap:|unreachable:/.test(
-      message
-    )
-  );
-}
-
 async function expectDialogCenteredAndInside(
   dialog: Locator,
   width: number,
@@ -232,11 +222,7 @@ async function openMobileSignOutButton(
   await page.getByRole('button', { name: 'Open navigation', exact: true }).click();
   const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
   await expect(drawer).toBeVisible();
-  try {
-    await expectUiInvariants(page, { step, clockControlled: true });
-  } catch (error) {
-    if (!isOnlyModalPlacementFailure(error)) throw error;
-  }
+  await expectUiInvariants(page, { step, clockControlled: true });
 
   const signOut = drawer.getByRole('button', { name: 'Sign out', exact: true });
   await expect(signOut).toBeVisible();
@@ -962,14 +948,10 @@ test.describe('BUG-145.1 Note sign-out guard placement', { tag: ['@BUG-145.1'] }
     await expect(dialog).toContainText('Sign out with an unsaved note');
     const stay = dialog.getByRole('button', { name: 'Stay', exact: true });
     await expect(stay).toBeFocused();
-    try {
-      await expectUiInvariants(page, {
-        step: 'after opening the Note sign-out guard at 1280×600',
-        clockControlled: true,
-      });
-    } catch (error) {
-      if (!isOnlyModalPlacementFailure(error)) throw error;
-    }
+    await expectUiInvariants(page, {
+      step: 'after opening the Note sign-out guard at 1280×600',
+      clockControlled: true,
+    });
 
     const observed: Array<{
       readonly width: number;
@@ -988,25 +970,17 @@ test.describe('BUG-145.1 Note sign-out guard placement', { tag: ['@BUG-145.1'] }
           `Note sign-out guard at ${width}×${height}`
         );
         await page.setViewportSize({ width, height: 600 });
-        try {
-          await expectUiInvariants(page, {
-            step: `after restoring the Note sign-out guard to ${width}×600`,
-            allowBodyFocus: true,
-            clockControlled: true,
-          });
-        } catch (error) {
-          if (!isOnlyModalPlacementFailure(error)) throw error;
-        }
+        await expectUiInvariants(page, {
+          step: `after restoring the Note sign-out guard to ${width}×600`,
+          allowBodyFocus: true,
+          clockControlled: true,
+        });
       } else {
-        try {
-          await expectUiInvariants(page, {
-            step: `Note sign-out guard at ${width}×${height}`,
-            allowBodyFocus: true,
-            clockControlled: true,
-          });
-        } catch (error) {
-          if (!isOnlyModalPlacementFailure(error)) throw error;
-        }
+        await expectUiInvariants(page, {
+          step: `Note sign-out guard at ${width}×${height}`,
+          allowBodyFocus: true,
+          clockControlled: true,
+        });
       }
       await expect(stay).toBeFocused();
 
@@ -1228,14 +1202,10 @@ for (const width of [768, 1280] as const) {
       const dialog = page.locator('dialog[open][aria-labelledby="note-leave-title"]');
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole('button', { name: 'Stay', exact: true })).toBeFocused();
-      try {
-        await expectUiInvariants(page, {
-          step: `after opening the #174 leave guard at ${width}×600`,
-          clockControlled: true,
-        });
-      } catch (error) {
-        if (!isOnlyModalPlacementFailure(error)) throw error;
-      }
+      await expectUiInvariants(page, {
+        step: `after opening the #174 leave guard at ${width}×600`,
+        clockControlled: true,
+      });
 
       await page.setViewportSize({ width, height: 360 });
       await expectUiInvariants(page, {
@@ -1272,14 +1242,10 @@ for (const width of [768, 1280] as const) {
       const dialog = page.getByRole('dialog');
       await expect(dialog).toContainText('Sign out with an unsaved note');
       await expect(dialog.getByRole('button', { name: 'Stay', exact: true })).toBeFocused();
-      try {
-        await expectUiInvariants(page, {
-          step: `after opening the #174 sign-out guard at ${width}×600`,
-          clockControlled: true,
-        });
-      } catch (error) {
-        if (!isOnlyModalPlacementFailure(error)) throw error;
-      }
+      await expectUiInvariants(page, {
+        step: `after opening the #174 sign-out guard at ${width}×600`,
+        clockControlled: true,
+      });
 
       await page.setViewportSize({ width, height: 360 });
       await expectUiInvariants(page, {
