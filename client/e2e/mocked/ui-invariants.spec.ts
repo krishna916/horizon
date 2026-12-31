@@ -248,7 +248,15 @@ test('measures a modal control against the viewport instead of its DOM scroll co
         height: 80px;
         overflow: hidden;
       }
-      dialog { position: absolute; left: 300px; top: 30px; width: 180px; height: 100px; margin: 0; }
+      dialog {
+        position: absolute;
+        left: calc((100vw - 180px) / 2);
+        top: calc((100vh - 100px) / 2);
+        box-sizing: border-box;
+        width: 180px;
+        height: 100px;
+        margin: 0;
+      }
     </style>
     <div id="scroll-container">
       <dialog aria-label="Modal">
@@ -265,7 +273,15 @@ test('measures a modal control against the viewport instead of its DOM scroll co
 test('reports a modal control outside the viewport', async ({ page }) => {
   await page.setContent(`<!DOCTYPE html>
     <style>
-      dialog { position: fixed; left: 20px; top: 20px; width: 180px; height: 100px; margin: 0; }
+      dialog {
+        position: fixed;
+        left: calc((100vw - 180px) / 2);
+        top: calc((100vh - 100px) / 2);
+        box-sizing: border-box;
+        width: 180px;
+        height: 100px;
+        margin: 0;
+      }
       #inside { position: fixed; left: 20px; top: 900px; }
     </style>
     <dialog aria-label="Offscreen modal"><button id="inside">Offscreen control</button></dialog>
@@ -283,8 +299,8 @@ test('allows body focus inside an open modal when explicitly permitted', async (
     <style>
       #guard {
         position: fixed;
-        left: 200px;
-        top: 100px;
+        left: calc((100vw - 300px) / 2);
+        top: calc((100vh - 200px) / 2);
         width: 300px;
         height: 200px;
         background: white;
@@ -308,8 +324,8 @@ test('still rejects outside focus in an open modal when body focus is permitted'
     <style>
       #guard {
         position: fixed;
-        left: 200px;
-        top: 100px;
+        left: calc((100vw - 300px) / 2);
+        top: calc((100vh - 200px) / 2);
         width: 300px;
         height: 200px;
         background: white;
@@ -462,8 +478,8 @@ test('treats an open Radix alertdialog as the focus-owning modal', async ({ page
     <style>
       #guard {
         position: fixed;
-        left: 200px;
-        top: 100px;
+        left: calc((100vw - 300px) / 2);
+        top: calc((100vh - 200px) / 2);
         display: flex;
         width: 300px;
         height: 200px;
@@ -489,8 +505,8 @@ test('passes when focus is inside an open Radix alertdialog', async ({ page }) =
     <style>
       #guard {
         position: fixed;
-        left: 200px;
-        top: 100px;
+        left: calc((100vw - 300px) / 2);
+        top: calc((100vh - 200px) / 2);
         display: flex;
         width: 300px;
         height: 200px;
@@ -508,6 +524,259 @@ test('passes when focus is inside an open Radix alertdialog', async ({ page }) =
 
   await expectUiInvariants(page, { step: 'focused Radix alertdialog fixture' });
 });
+
+test(
+  'passes an exposed modal that is centred and inside the viewport',
+  { tag: ['@AC-152.1'] },
+  async ({ page }) => {
+    await page.setContent(`<!DOCTYPE html>
+    <style>
+      html, body { margin: 0; }
+      dialog {
+        position: fixed;
+        left: calc((100vw - 300px) / 2);
+        top: calc((100vh - 200px) / 2);
+        box-sizing: border-box;
+        width: 300px;
+        height: 200px;
+        margin: 0;
+      }
+    </style>
+    <dialog aria-label="Centred modal"><button id="inside">Continue</button></dialog>
+  `);
+    await page.locator('dialog').evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    await page.locator('#inside').focus();
+
+    await expectUiInvariants(page, { step: 'centred modal placement fixture' });
+  }
+);
+
+test(
+  'reports a horizontally off-centre exposed modal',
+  { tag: ['@AC-152.1'] },
+  async ({ page }) => {
+    await page.setContent(`<!DOCTYPE html>
+    <style>
+      html, body { margin: 0; }
+      dialog {
+        position: fixed;
+        left: 80px;
+        top: calc((100vh - 200px) / 2);
+        box-sizing: border-box;
+        width: 300px;
+        height: 200px;
+        margin: 0;
+      }
+    </style>
+    <dialog aria-label="Horizontal modal"><button id="inside">Continue</button></dialog>
+  `);
+    await page.locator('dialog').evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    await page.locator('#inside').focus();
+
+    await expect(
+      expectUiInvariants(page, { step: 'horizontal modal offset fixture' })
+    ).rejects.toThrow(/modal off-centre: dialog\[aria-label=Horizontal modal\].*box=/);
+  }
+);
+
+test(
+  'reports a vertically off-centre exposed modal when its horizontal centre is correct',
+  { tag: ['@AC-152.1'] },
+  async ({ page }) => {
+    await page.setContent(`<!DOCTYPE html>
+    <style>
+      html, body { margin: 0; }
+      dialog {
+        position: fixed;
+        left: calc((100vw - 300px) / 2);
+        top: 40px;
+        box-sizing: border-box;
+        width: 300px;
+        height: 200px;
+        margin: 0;
+      }
+    </style>
+    <dialog aria-label="Vertical modal"><button id="inside">Continue</button></dialog>
+  `);
+    await page.locator('dialog').evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    await page.locator('#inside').focus();
+
+    await expect(
+      expectUiInvariants(page, { step: 'vertical modal offset fixture' })
+    ).rejects.toThrow(/modal off-centre: dialog\[aria-label=Vertical modal\].*box=/);
+  }
+);
+
+test(
+  'reports an exposed modal that overflows the viewport',
+  { tag: ['@AC-152.1'] },
+  async ({ page }) => {
+    await page.setContent(`<!DOCTYPE html>
+    <style>
+      html, body { margin: 0; }
+      dialog {
+        position: fixed;
+        left: -10px;
+        top: calc((100vh - 200px) / 2);
+        box-sizing: border-box;
+        width: calc(100vw + 20px);
+        height: 200px;
+        margin: 0;
+      }
+    </style>
+    <dialog aria-label="Overflowing modal"><button id="inside">Continue</button></dialog>
+  `);
+    await page.locator('dialog').evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    await page.locator('#inside').focus();
+
+    await expect(
+      expectUiInvariants(page, { step: 'overflowing modal placement fixture' })
+    ).rejects.toThrow(/modal outside viewport: dialog\[aria-label=Overflowing modal\].*box=/);
+  }
+);
+
+test(
+  'reports an exposed modal whose top is above the viewport',
+  { tag: ['@AC-152.1'] },
+  async ({ page }) => {
+    await page.setContent(`<!DOCTYPE html>
+    <style>
+      html, body { margin: 0; }
+      dialog {
+        position: fixed;
+        left: calc((100vw - 300px) / 2);
+        top: -1px;
+        box-sizing: border-box;
+        width: 300px;
+        height: 200px;
+        margin: 0;
+      }
+    </style>
+    <dialog aria-label="Negative top modal"><button id="inside">Continue</button></dialog>
+  `);
+    await page.locator('dialog').evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    await page.locator('#inside').focus();
+
+    await expect(expectUiInvariants(page, { step: 'negative top modal fixture' })).rejects.toThrow(
+      /modal outside viewport: dialog\[aria-label=Negative top modal\].*top=-1/
+    );
+  }
+);
+
+test(
+  'passes a modal capped to viewport height with internal scrolling',
+  { tag: ['@AC-152.1'] },
+  async ({ page }) => {
+    await page.setContent(`<!DOCTYPE html>
+    <style>
+      html, body { margin: 0; }
+      dialog {
+        position: fixed;
+        left: calc((100vw - 320px) / 2);
+        top: 0;
+        box-sizing: border-box;
+        width: 320px;
+        height: 100vh;
+        max-height: 100vh;
+        margin: 0;
+        overflow-y: auto;
+      }
+      #content { height: 1500px; }
+    </style>
+    <dialog aria-label="Scrollable modal">
+      <div id="content"><button id="inside">Continue</button></div>
+    </dialog>
+  `);
+    const dialog = page.locator('dialog');
+    await dialog.evaluate((element: HTMLDialogElement) => element.showModal());
+    await page.locator('#inside').focus();
+    const cappedAndScrollable = await dialog.evaluate(
+      (element) =>
+        element.getBoundingClientRect().top === 0 &&
+        element.getBoundingClientRect().height === window.innerHeight &&
+        element.scrollHeight > element.clientHeight &&
+        window.getComputedStyle(element).overflowY === 'auto'
+    );
+    expect(cappedAndScrollable).toBe(true);
+
+    await expectUiInvariants(page, { step: 'viewport-capped modal fixture' });
+  }
+);
+
+test(
+  'passes an anchored exposed modal that is inside the viewport',
+  { tag: ['@AC-152.1'] },
+  async ({ page }) => {
+    await page.setContent(`<!DOCTYPE html>
+    <style>
+      html, body { margin: 0; }
+      dialog {
+        position: fixed;
+        left: 12px;
+        top: 12px;
+        box-sizing: border-box;
+        width: 300px;
+        height: 200px;
+        margin: 0;
+      }
+    </style>
+    <dialog data-layer-placement="anchored" aria-label="Anchored modal">
+      <button id="inside">Continue</button>
+    </dialog>
+  `);
+    await page.locator('dialog').evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    await page.locator('#inside').focus();
+
+    await expectUiInvariants(page, { step: 'anchored modal placement fixture' });
+  }
+);
+
+test(
+  'reports an anchored exposed modal that overflows the viewport',
+  { tag: ['@AC-152.1'] },
+  async ({ page }) => {
+    await page.setContent(`<!DOCTYPE html>
+    <style>
+      html, body { margin: 0; }
+      [role="dialog"] {
+        position: fixed;
+        left: 12px;
+        top: 12px;
+        box-sizing: border-box;
+        width: calc(100vw + 200px);
+        height: 200px;
+      }
+    </style>
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-state="open"
+      data-layer-placement="anchored"
+      aria-label="Anchored overflowing modal"
+    >
+      <button id="inside">Continue</button>
+    </div>
+  `);
+    const dialog = page.getByRole('dialog', { name: 'Anchored overflowing modal' });
+    await page.locator('#inside').focus();
+    const matchesOpenModalSelectorAndOverflows = await dialog.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return (
+        element.matches('[role="dialog"][aria-modal="true"], [role="dialog"][data-state="open"]') &&
+        element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+        !element.closest('[inert], [aria-hidden="true"]') &&
+        rect.right > window.innerWidth
+      );
+    });
+    expect(matchesOpenModalSelectorAndOverflows).toBe(true);
+
+    await expect(
+      expectUiInvariants(page, { step: 'anchored overflowing modal fixture' })
+    ).rejects.toThrow(
+      /modal outside viewport: div\[role=dialog\]\[aria-label=Anchored overflowing modal\].*box=/
+    );
+  }
+);
 
 test('does not treat a dialog inside a Radix popper as a modal', async ({ page }) => {
   await page.setContent(`<!DOCTYPE html>

@@ -270,6 +270,37 @@ const STATES: readonly AxeState[] = [
     },
   },
   {
+    name: 'Note conflict confirm',
+    exclusions: SHELL_EXCLUSIONS,
+    setup: async ({ api, page }) => {
+      const title = uniqueTitle('axe Note conflict confirm');
+      const note = await api.createNote({ title });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`/notes/${note.id}`);
+      const noteTitle = page.getByRole('textbox', { name: 'Note title', exact: true });
+      await expect(noteTitle).toHaveValue(title);
+
+      const remoteUpdate = await api.updateNote(note.id, {
+        title: `${title} remote`,
+        expectedVersion: note.version,
+      });
+      expect(remoteUpdate.status).toBe(200);
+      const conflictResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `/api/v1/notes/${note.id}` &&
+          response.request().method() === 'PATCH'
+      );
+      await noteTitle.fill(`${title} local`);
+      expect((await conflictResponse).status()).toBe(409);
+      const keepMyVersion = page.getByRole('button', { name: 'Keep my version', exact: true });
+      await expect(keepMyVersion).toBeVisible();
+      await keepMyVersion.click();
+      const confirmation = page.getByRole('dialog');
+      await expect(confirmation).toContainText('Keep your version?');
+      await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+    },
+  },
+  {
     name: 'attachment preview dialog',
     exclusions: SHELL_EXCLUSIONS,
     setup: async ({ api, page }) => {

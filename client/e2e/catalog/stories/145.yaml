@@ -1,0 +1,34 @@
+issue: 145
+title: '[Bug] Note guard dialog renders in the top-left corner instead of centred'
+snapshotAt: 2026-12-31
+criteria:
+  - id: BUG-145.1
+    text: >-
+      The Note sign-out guard stays fully inside the viewport and is centred both ways within 2px
+      at every combination of widths 390, 768 and 1280 and heights 360, 600 and 900.
+    level: e2e
+  - id: BUG-145.2
+    text: >-
+      The Note leave guard opened by sidebar navigation with an unsaved title stays fully inside
+      the viewport and is centred both ways within 2px at every combination of widths 390, 768 and
+      1280 and heights 360, 600 and 900.
+    level: e2e
+  - id: BUG-145.3
+    text: >-
+      After a real 409 from an API edit, choosing Keep my version or Load latest version opens a
+      confirmation dialog that stays fully inside the viewport and is centred both ways within 2px
+      at every combination of widths 390, 768 and 1280 and heights 360, 600 and 900.
+    level: e2e
+  - id: BUG-145.4
+    text: >-
+      The Note sign-out guard's default, failed-save and uncertain-write buttons stay inside the
+      dialog and each label renders on one line at widths 390, 768 and 1280; the uncertain-write
+      confirmation label is Sign out anyway.
+    level: e2e
+  - id: BUG-145.5
+    text: >-
+      Note leave, sign-out and conflict guards open with focus on their first safe action; closing
+      with Stay, Cancel or Escape restores focus to the chosen opener or underlying layer, Confirm
+      returns focus to Note title, Tab and Shift+Tab wrap in DOM order, and Escape closes only the
+      top guard.
+    level: e2e

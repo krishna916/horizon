@@ -95,6 +95,39 @@ export async function expectUiInvariants(page: Page, options: UiInvariantOptions
       ).filter(
         (modal) => !modal.closest('[data-radix-popper-content-wrapper]') && isExposed(modal)
       );
+
+      function describeBox(rect: DOMRect): string {
+        return `{left=${rect.left.toFixed(1)}px, top=${rect.top.toFixed(1)}px, right=${rect.right.toFixed(1)}px, bottom=${rect.bottom.toFixed(1)}px, width=${rect.width.toFixed(1)}px, height=${rect.height.toFixed(1)}px}`;
+      }
+
+      for (const modal of exposedModals) {
+        const rect = modal.getBoundingClientRect();
+        const layer = describe(modal);
+        const box = describeBox(rect);
+        const outsideViewport =
+          rect.left < 0 ||
+          rect.top < 0 ||
+          rect.right > window.innerWidth ||
+          rect.bottom > window.innerHeight;
+
+        if (outsideViewport) {
+          found.push(
+            `modal outside viewport: ${layer} box=${box} viewport={width=${window.innerWidth}px, height=${window.innerHeight}px}`
+          );
+        }
+
+        const anchored = modal.closest('[data-layer-placement="anchored"]') !== null;
+        if (!anchored) {
+          const deltaX = Math.abs(rect.left + rect.width / 2 - window.innerWidth / 2);
+          const deltaY = Math.abs(rect.top + rect.height / 2 - window.innerHeight / 2);
+          if (deltaX > 2 || deltaY > 2) {
+            found.push(
+              `modal off-centre: ${layer} box=${box} viewport-centre={x=${(window.innerWidth / 2).toFixed(1)}px, y=${(window.innerHeight / 2).toFixed(1)}px} delta={x=${deltaX.toFixed(1)}px, y=${deltaY.toFixed(1)}px}`
+            );
+          }
+        }
+      }
+
       let topmostModal: HTMLElement | null = null;
       for (const modal of exposedModals) {
         const rect = modal.getBoundingClientRect();

@@ -6,6 +6,21 @@ import type { PageFocusContextValue } from '@/lib/PageFocusContext';
 import { TaskOverlay } from './TaskOverlay';
 
 describe('TaskOverlay', () => {
+  // @covers AC-152.3
+  it('marks the Task details layer as anchored', async () => {
+    const workspace = document.createElement('div');
+    document.body.append(workspace);
+    render(
+      <TaskOverlay open onClose={vi.fn()} workspaceHost={workspace}>
+        <p>Details content</p>
+      </TaskOverlay>
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: 'Task details' });
+    expect(dialog).toHaveAttribute('data-layer-placement', 'anchored');
+    workspace.remove();
+  });
+
   it('portals the backdrop and dialog into the provided workspace root', async () => {
     const workspace = document.createElement('div');
     workspace.dataset.testid = 'task-workspace';

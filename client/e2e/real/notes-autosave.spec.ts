@@ -4,6 +4,57 @@ import { holdRequest, settleRequests } from '../support/network';
 import { observePrivateContentVisibility } from '../support/session';
 import { expectUiInvariants } from '../support/ui-invariants';
 
+const NOTE_DIALOG_VIEWPORTS = [
+  [390, 360],
+  [768, 360],
+  [1280, 360],
+  [390, 600],
+  [768, 600],
+  [1280, 600],
+  [390, 900],
+  [768, 900],
+  [1280, 900],
+] as const;
+
+async function expectDialogCenteredAndInside(
+  dialog: import('@playwright/test').Locator,
+  width: number,
+  height: number,
+  step: string
+): Promise<void> {
+  const box = await dialog.boundingBox();
+  if (!box) throw new Error(`${step}: the dialog has no bounding box`);
+
+  expect(box.x, `${step}: dialog left edge must be inside the viewport`).toBeGreaterThanOrEqual(0);
+  expect(box.y, `${step}: dialog top edge must be inside the viewport`).toBeGreaterThanOrEqual(0);
+  expect(
+    box.x + box.width,
+    `${step}: dialog right edge must be inside the viewport`
+  ).toBeLessThanOrEqual(width);
+  expect(
+    box.y + box.height,
+    `${step}: dialog bottom edge must be inside the viewport`
+  ).toBeLessThanOrEqual(height);
+  expect(
+    Math.abs(box.x + box.width / 2 - width / 2),
+    `${step}: dialog horizontal centre must be within 2px`
+  ).toBeLessThanOrEqual(2);
+  expect(
+    Math.abs(box.y + box.height / 2 - height / 2),
+    `${step}: dialog vertical centre must be within 2px`
+  ).toBeLessThanOrEqual(2);
+}
+
+function isOnlyModalPlacementFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    /modal (?:outside viewport|off-centre):/.test(message) &&
+    !/document overflow:|no topmost modal:|focus on body:|focus outside topmost modal:|overlap:|unreachable:/.test(
+      message
+    )
+  );
+}
+
 test(
   'AC-71.10 keeps a trailing title space visible through a new Note save and promotion',
   { tag: ['@AC-71.10'] },
@@ -383,11 +434,15 @@ test(
     await expect(dialog).toContainText(/unsaved changes/i);
     await expectUiInvariants(page, {
       step: 'after requesting Notes navigation with an unsaved title',
+      clockControlled: true,
     });
     await dialog.getByRole('button', { name: 'Stay', exact: true }).click();
     await expect(page).toHaveURL(/\/notes\/new$/);
     await expect(title).toHaveValue('Unsaved note title');
-    await expectUiInvariants(page, { step: 'after staying on the new Note' });
+    await expectUiInvariants(page, {
+      step: 'after staying on the new Note',
+      clockControlled: true,
+    });
   }
 );
 
@@ -439,7 +494,10 @@ test(
     await page.clock.fastForward(2_000);
     await settleRequests(page);
     expect(patchCount).toBe(1);
-    await expectUiInvariants(page, { step: 'after settling the second local draft edit' });
+    await expectUiInvariants(page, {
+      step: 'after settling the second local draft edit',
+      clockControlled: true,
+    });
 
     const keepLocalResponse = page.waitForResponse((response) => {
       return (
@@ -453,7 +511,10 @@ test(
     const saved = await api.getNote(seeded.id);
     expect(saved.note?.title).toBe('Local draft after conflict');
     await expect(page.getByRole('textbox', { name: 'Note title' })).toBeFocused();
-    await expectUiInvariants(page, { step: 'after confirming the local Note version' });
+    await expectUiInvariants(page, {
+      step: 'after confirming the local Note version',
+      clockControlled: true,
+    });
 
     await page.reload();
     await expect(page.getByRole('textbox', { name: 'Note title' })).toHaveValue(
@@ -462,6 +523,7 @@ test(
     await expectUiInvariants(page, {
       step: 'after reloading the confirmed local Note version',
       allowBodyFocus: true,
+      clockControlled: true,
     });
   }
 );
@@ -507,6 +569,167 @@ test(
     expect(saved.note?.title).toBe('Remote');
   }
 );
+
+for (const [index, [width, height]] of NOTE_DIALOG_VIEWPORTS.entries()) {
+  const choice = index % 2 === 0 ? 'Keep my version' : 'Load latest version';
+  test(
+    `centres the real Note conflict confirmation at ${width}×${height} after ${choice}`,
+    { tag: ['@BUG-145.3', '@BUG-145.5', '@AC-152.2'] },
+    async ({ page, api }) => {
+      const setupHeight = height === 360 ? 600 : height;
+      await page.setViewportSize({ width, height: setupHeight });
+      const seeded = await api.createNote({ title: 'Conflict dialog placement base' });
+      await page.goto(`/notes/${seeded.id}`);
+      const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+      await expect(title).toHaveValue('Conflict dialog placement base');
+      await expectUiInvariants(page, {
+        step: `after opening the Note for ${choice} at ${width}×${setupHeight}`,
+        allowBodyFocus: true,
+      });
+
+      const remoteUpdate = await api.updateNote(seeded.id, {
+        title: `Remote conflict version ${index}`,
+        expectedVersion: seeded.version,
+      });
+      expect(remoteUpdate.status).toBe(200);
+      const conflictResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `/api/v1/notes/${seeded.id}` &&
+          response.request().method() === 'PATCH'
+      );
+      await title.fill(`Local conflict draft ${index}`);
+      expect((await conflictResponse).status()).toBe(409);
+      const choiceButton = page.getByRole('button', { name: choice, exact: true });
+      await expect(choiceButton).toBeVisible();
+      await expectUiInvariants(page, {
+        step: `after the real Note conflict at ${width}×${setupHeight}`,
+      });
+
+      await choiceButton.click();
+      const confirmation = page.getByRole('dialog');
+      await expect(confirmation).toContainText(
+        choice === 'Keep my version' ? 'Keep your version?' : 'Load the latest version?'
+      );
+      const cancel = confirmation.getByRole('button', { name: 'Cancel', exact: true });
+      const confirm = confirmation.getByRole('button', { name: 'Confirm', exact: true });
+      await expect(cancel).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after opening the ${choice} confirmation at ${width}×${setupHeight}`,
+      });
+
+      if (height === 360) {
+        await page.setViewportSize({ width, height });
+        await expectDialogCenteredAndInside(
+          confirmation,
+          width,
+          height,
+          `${choice} confirmation at ${width}×${height}`
+        );
+        await page.setViewportSize({ width, height: setupHeight });
+        await expectUiInvariants(page, {
+          step: `after restoring the ${choice} confirmation to ${width}×${setupHeight}`,
+          allowBodyFocus: true,
+        });
+      }
+
+      await pressAndExpectFocus(page, 'Shift+Tab', confirm, {
+        target: cancel,
+        step: `shift-tab from Cancel to Confirm for ${choice}`,
+      });
+      await expectUiInvariants(page, {
+        step: `after shift-tabbing to Confirm for ${choice}`,
+      });
+      await pressAndExpectFocus(page, 'Tab', cancel, {
+        target: confirm,
+        step: `tab from Confirm to Cancel for ${choice}`,
+      });
+      await expectUiInvariants(page, {
+        step: `after tabbing to Cancel for ${choice}`,
+      });
+
+      await pressAndExpectFocus(page, 'Escape', choiceButton, {
+        step: `close the ${choice} confirmation with Escape`,
+      });
+      await expect(confirmation).toHaveCount(0);
+      await expect(choiceButton).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after closing the ${choice} confirmation with Escape`,
+      });
+
+      await choiceButton.click();
+      await expect(confirmation).toBeVisible();
+      await expect(cancel).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after reopening the ${choice} confirmation`,
+      });
+      const saveResponse =
+        choice === 'Keep my version'
+          ? page.waitForResponse(
+              (response) =>
+                new URL(response.url()).pathname === `/api/v1/notes/${seeded.id}` &&
+                response.request().method() === 'PATCH'
+            )
+          : null;
+      await confirm.click();
+      if (saveResponse) expect((await saveResponse).status()).toBe(200);
+      await expect(title).toHaveValue(
+        choice === 'Keep my version'
+          ? `Local conflict draft ${index}`
+          : `Remote conflict version ${index}`
+      );
+      await expect(title).toBeFocused();
+      await expectUiInvariants(page, {
+        step: `after confirming ${choice} at ${width}×${setupHeight}`,
+      });
+    }
+  );
+}
+
+// Known defect #174: the Note page overflows the document at 360px tall when the conflict message appears.
+for (const width of [390, 768, 1280] as const) {
+  test.fail(
+    `Known defect #174: conflict message page overflow at ${width}×360`,
+    async ({ page, api }) => {
+      await page.setViewportSize({ width, height: 600 });
+      const seeded = await api.createNote({ title: `Conflict overflow at ${width}px` });
+      await page.goto(`/notes/${seeded.id}`);
+      const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+      await expect(title).toHaveValue(`Conflict overflow at ${width}px`);
+      await expectUiInvariants(page, {
+        step: `after opening the Note for the #174 conflict check at ${width}×600`,
+        allowBodyFocus: true,
+      });
+
+      const remoteUpdate = await api.updateNote(seeded.id, {
+        title: `Remote #174 conflict at ${width}px`,
+        expectedVersion: seeded.version,
+      });
+      expect(remoteUpdate.status).toBe(200);
+      const conflictResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `/api/v1/notes/${seeded.id}` &&
+          response.request().method() === 'PATCH'
+      );
+      await title.fill(`Local #174 conflict at ${width}px`);
+      expect((await conflictResponse).status()).toBe(409);
+      const keepMyVersion = page.getByRole('button', { name: 'Keep my version', exact: true });
+      await expect(keepMyVersion).toBeVisible();
+      try {
+        await expectUiInvariants(page, {
+          step: `after the real Note conflict for #174 at ${width}×600`,
+        });
+      } catch (error) {
+        if (!isOnlyModalPlacementFailure(error)) throw error;
+      }
+
+      await page.setViewportSize({ width, height: 360 });
+      await expectUiInvariants(page, {
+        step: `final #174 document overflow check with the conflict message at ${width}×360`,
+        allowBodyFocus: true,
+      });
+    }
+  );
+}
 
 test(
   'BUG-144.69 refreshes a stale Note after return and keeps local text in the resulting conflict',

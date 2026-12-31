@@ -1,0 +1,22 @@
+issue: 152
+title: '[Feature] Layout guard: open dialogs must be centred and inside the viewport'
+snapshotAt: 2026-12-31
+criteria:
+  - id: AC-152.1
+    text: >-
+      The layout invariant checks every exposed open native modal or Radix dialog/alertdialog for
+      full viewport containment and centring both ways within 2px, except that a layer marked
+      data-layer-placement="anchored" skips centring and remains fully inside the viewport. A
+      centred layer with taller content is capped to the viewport and scrolls internally.
+    level: any
+  - id: AC-152.2
+    text: >-
+      The real-backend Playwright suite applies the modal placement rule throughout and passes with
+      all existing modal, drawer and overlay states; any unrelated product findings receive G7
+      test.fail() regressions.
+    level: e2e
+  - id: AC-152.3
+    text: >-
+      TaskOverlay content and AppNavigationDrawer content identify themselves with
+      data-layer-placement="anchored".
+    level: any
