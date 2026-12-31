@@ -215,6 +215,16 @@ test(
       'href',
       EXISTING_HREF
     );
+    await expect
+      .poll(() => selectionSnapshot(editor))
+      .toEqual({
+        anchorText: LINK_TEXT,
+        anchorOffset: 4,
+        focusText: LINK_TEXT,
+        focusOffset: 4,
+        collapsed: true,
+        insideEditor: true,
+      });
     await expectUiInvariants(page, { step: 'after keeping the original Note link href' });
   }
 );

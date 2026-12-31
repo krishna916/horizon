@@ -195,6 +195,8 @@ test(
     });
     await expect(popup).toHaveCount(0);
     await expect(taskDialog).toHaveCount(0);
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: /Link popup Task 1280/ })).toBeVisible();
     await expect(editor).toHaveText(DRAFT_TEXT);
     await expectUiInvariants(page, { step: 'after the second inline Task Escape' });
   }
