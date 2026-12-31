@@ -689,7 +689,7 @@ describe('NoteEditorNavigationGuard', () => {
     expect(screen.queryByRole('button', { name: /Discard/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Sign out without waiting' }));
     expect(blockerState.proceed).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: /changes may already have saved/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out anyway' }));
     expect(blockerState.proceed).toHaveBeenCalledOnce();
   });
 
@@ -840,9 +840,7 @@ describe('NoteEditorNavigationGuard', () => {
 
     expect(isCurrentLogoutNavigation(logoutNavigation)).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Sign out without waiting' }));
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Sign out anyway — changes may already have saved' })
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out anyway' }));
 
     expect(isCurrentLogoutNavigation(logoutNavigation)).toBe(true);
     expect(blockerState.proceed).toHaveBeenCalledOnce();
@@ -1003,7 +1001,7 @@ describe('NoteEditorNavigationGuard', () => {
     ).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Sign out without waiting' }));
     expect(blockerState.proceed).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: /changes may already have saved/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out anyway' }));
     expect(discardDraft).toHaveBeenCalledOnce();
     expect(blockerState.proceed).toHaveBeenCalledOnce();
   });

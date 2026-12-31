@@ -819,23 +819,27 @@ test(
 );
 
 test(
-  'Escape closes only the Note sign-out guard opened from the 390px navigation drawer',
+  'Escape closes the Note sign-out guard from the 390px drawer and restores Open navigation focus',
   { tag: ['@BUG-145.5', '@AC-152.2'] },
   async ({ api, page }) => {
     const ctx: LayerContext = { api, page };
     await setupNoteDrawerSignOutGuard(ctx);
     const noteGuard = requireValue(ctx.noteGuard, 'Note sign-out guard');
     const drawer = requireValue(ctx.drawer, 'Navigation drawer');
-    const signOutButton = requireValue(ctx.signOutButton, 'Drawer Sign out button');
+    const navigationTrigger = requireValue(ctx.navigationTrigger, 'Navigation trigger');
 
     await expectUiInvariants(page, { step: 'after opening Sign out from the 390px drawer' });
-    await pressAndExpectFocus(page, 'Escape', signOutButton, {
+    await expect(drawer).toHaveCount(0);
+    await pressAndExpectFocus(page, 'Escape', navigationTrigger, {
       step: 'close the Note sign-out guard from the navigation drawer',
     });
     await expect(noteGuard).toHaveCount(0);
-    await expect(drawer).toBeVisible();
-    await expect(signOutButton).toBeFocused();
-    await expectUiInvariants(page, { step: 'after closing only the Note guard from the drawer' });
+    await expect(drawer).toHaveCount(0);
+    await expect(navigationTrigger).toBeFocused();
+    await expect(page).toHaveURL(/\/notes\/\d+\/?$/);
+    await expectUiInvariants(page, {
+      step: 'after closing the Note guard from the phone drawer',
+    });
   }
 );
 

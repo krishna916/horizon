@@ -938,105 +938,152 @@ test(
   }
 );
 
-// Known defect #145 (GitHub issue #145): the native Note sign-out guard is not viewport centered.
+// BUG-145.1 covers Note sign-out guard placement at every approved viewport size.
 test.describe('BUG-145.1 Note sign-out guard placement', { tag: ['@BUG-145.1'] }, () => {
-  test.fail(
-    'centres and contains the Note sign-out guard at every approved size',
-    async ({ api, page }) => {
-      await page.setViewportSize({ width: 1280, height: 600 });
-      const seeded = await api.createNote({ title: 'Note guard centring' });
-      await page.goto(`/notes/${seeded.id}`);
-      const title = page.getByRole('textbox', { name: 'Note title', exact: true });
-      await expect(title).toHaveValue('Note guard centring');
+  test('centres and contains the Note sign-out guard at every approved size', async ({
+    api,
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    const seeded = await api.createNote({ title: 'Note guard centring' });
+    await page.goto(`/notes/${seeded.id}`);
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await expect(title).toHaveValue('Note guard centring');
 
-      await installAndPauseClock(page);
-      await title.fill('Unsaved title for centred guard');
+    await installAndPauseClock(page);
+    await title.fill('Unsaved title for centred guard');
+    await expectUiInvariants(page, {
+      step: 'after editing the Note before opening the sign-out guard',
+      clockControlled: true,
+    });
+    const signOut = page.getByRole('button', { name: 'Sign out', exact: true });
+    await signOut.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Sign out with an unsaved note');
+    const stay = dialog.getByRole('button', { name: 'Stay', exact: true });
+    await expect(stay).toBeFocused();
+    try {
       await expectUiInvariants(page, {
-        step: 'after editing the Note before opening the sign-out guard',
+        step: 'after opening the Note sign-out guard at 1280×600',
         clockControlled: true,
       });
-      const signOut = page.getByRole('button', { name: 'Sign out', exact: true });
-      await signOut.click();
-      const dialog = page.getByRole('dialog');
-      await expect(dialog).toContainText('Sign out with an unsaved note');
-      const stay = dialog.getByRole('button', { name: 'Stay', exact: true });
-      await expect(stay).toBeFocused();
-      try {
-        await expectUiInvariants(page, {
-          step: 'after opening the Note sign-out guard at 1280×600',
-          clockControlled: true,
-        });
-      } catch (error) {
-        if (!isOnlyModalPlacementFailure(error)) throw error;
-      }
-
-      const observed: Array<{
-        readonly width: number;
-        readonly height: number;
-        readonly box: Awaited<ReturnType<Locator['boundingBox']>>;
-        readonly passes: boolean;
-      }> = [];
-      for (const [width, height] of NOTE_DIALOG_VIEWPORTS) {
-        await page.setViewportSize({ width, height });
-        const box = await dialog.boundingBox();
-        if (height === 360) {
-          await expectDialogCenteredAndInside(
-            dialog,
-            width,
-            height,
-            `Note sign-out guard at ${width}×${height}`
-          );
-          await page.setViewportSize({ width, height: 600 });
-          try {
-            await expectUiInvariants(page, {
-              step: `after restoring the Note sign-out guard to ${width}×600`,
-              allowBodyFocus: true,
-              clockControlled: true,
-            });
-          } catch (error) {
-            if (!isOnlyModalPlacementFailure(error)) throw error;
-          }
-        } else {
-          try {
-            await expectUiInvariants(page, {
-              step: `Note sign-out guard at ${width}×${height}`,
-              allowBodyFocus: true,
-              clockControlled: true,
-            });
-          } catch (error) {
-            if (!isOnlyModalPlacementFailure(error)) throw error;
-          }
-        }
-        await expect(stay).toBeFocused();
-
-        const passes =
-          box !== null &&
-          box.x >= 0 &&
-          box.y >= 0 &&
-          box.x + box.width <= width &&
-          box.y + box.height <= height &&
-          Math.abs(box.x + box.width / 2 - width / 2) <= 2 &&
-          Math.abs(box.y + box.height / 2 - height / 2) <= 2;
-        observed.push({ width, height, box, passes });
-      }
-
-      expect(
-        observed.every((result) => result.passes),
-        JSON.stringify(observed)
-      ).toBe(true);
-      await stay.click();
-      await expect(dialog).toHaveCount(0);
-      await expect(signOut).toBeFocused();
-      await expectUiInvariants(page, {
-        step: 'after staying in the Note editor from the sign-out guard',
-        clockControlled: true,
-      });
+    } catch (error) {
+      if (!isOnlyModalPlacementFailure(error)) throw error;
     }
-  );
+
+    const observed: Array<{
+      readonly width: number;
+      readonly height: number;
+      readonly box: Awaited<ReturnType<Locator['boundingBox']>>;
+      readonly passes: boolean;
+    }> = [];
+    for (const [width, height] of NOTE_DIALOG_VIEWPORTS) {
+      await page.setViewportSize({ width, height });
+      const box = await dialog.boundingBox();
+      if (height === 360) {
+        await expectDialogCenteredAndInside(
+          dialog,
+          width,
+          height,
+          `Note sign-out guard at ${width}×${height}`
+        );
+        await page.setViewportSize({ width, height: 600 });
+        try {
+          await expectUiInvariants(page, {
+            step: `after restoring the Note sign-out guard to ${width}×600`,
+            allowBodyFocus: true,
+            clockControlled: true,
+          });
+        } catch (error) {
+          if (!isOnlyModalPlacementFailure(error)) throw error;
+        }
+      } else {
+        try {
+          await expectUiInvariants(page, {
+            step: `Note sign-out guard at ${width}×${height}`,
+            allowBodyFocus: true,
+            clockControlled: true,
+          });
+        } catch (error) {
+          if (!isOnlyModalPlacementFailure(error)) throw error;
+        }
+      }
+      await expect(stay).toBeFocused();
+
+      const passes =
+        box !== null &&
+        box.x >= 0 &&
+        box.y >= 0 &&
+        box.x + box.width <= width &&
+        box.y + box.height <= height &&
+        Math.abs(box.x + box.width / 2 - width / 2) <= 2 &&
+        Math.abs(box.y + box.height / 2 - height / 2) <= 2;
+      observed.push({ width, height, box, passes });
+    }
+
+    expect(
+      observed.every((result) => result.passes),
+      JSON.stringify(observed)
+    ).toBe(true);
+  });
 });
 
 test(
-  'centres the Note leave guard at every approved size and restores sidebar focus',
+  'restores desktop Sign out focus after Stay and Escape without resizing across the sidebar breakpoint',
+  { tag: ['@BUG-145.5'] },
+  async ({ api, page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    const seeded = await api.createNote({ title: 'Desktop sign-out focus baseline' });
+    await page.goto(`/notes/${seeded.id}`);
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await expect(title).toHaveValue('Desktop sign-out focus baseline');
+    await installAndPauseClock(page);
+    await title.fill('Unsaved title for desktop sign-out focus');
+    await expectUiInvariants(page, {
+      step: 'after editing the Note for desktop sign-out focus',
+      clockControlled: true,
+    });
+
+    const signOut = page.getByRole('button', { name: 'Sign out', exact: true });
+    const dialog = page.getByRole('dialog');
+    const stay = dialog.getByRole('button', { name: 'Stay', exact: true });
+    await signOut.click();
+    await expect(dialog).toContainText('Sign out with an unsaved note');
+    await expect(stay).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after opening the desktop Note sign-out guard',
+      clockControlled: true,
+    });
+
+    await stay.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(signOut).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after Stay restores desktop Sign out focus',
+      clockControlled: true,
+    });
+
+    await signOut.click();
+    await expect(dialog).toBeVisible();
+    await expect(stay).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after reopening the desktop Note sign-out guard for Escape',
+      clockControlled: true,
+    });
+    await pressAndExpectFocus(page, 'Escape', signOut, {
+      step: 'close the desktop Note sign-out guard with Escape',
+    });
+    await expect(dialog).toHaveCount(0);
+    await expect(signOut).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after Escape restores desktop Sign out focus',
+      clockControlled: true,
+    });
+  }
+);
+
+test(
+  'centres the Note leave guard at every approved size',
   { tag: ['@BUG-145.2', '@BUG-145.5'] },
   async ({ api, page }) => {
     await page.setViewportSize({ width: 1280, height: 600 });
@@ -1098,21 +1145,58 @@ test(
       }
       await expect(dialog.getByRole('button', { name: 'Stay', exact: true })).toBeFocused();
     }
+  }
+);
 
+test(
+  'restores sidebar link focus after Stay and Escape without resizing across the sidebar breakpoint',
+  { tag: ['@BUG-145.5'] },
+  async ({ api, page }) => {
     await page.setViewportSize({ width: 1280, height: 600 });
+    const seeded = await api.createNote({ title: 'Desktop leave focus baseline' });
+    await page.goto(`/notes/${seeded.id}`);
+    const title = page.getByRole('textbox', { name: 'Note title', exact: true });
+    await expect(title).toHaveValue('Desktop leave focus baseline');
+    await installAndPauseClock(page);
+    await title.fill('Unsaved title for desktop leave focus');
     await expectUiInvariants(page, {
-      step: 'after returning the Note leave guard to the sidebar viewport',
-      allowBodyFocus: true,
+      step: 'after editing the Note for desktop leave focus',
+      clockControlled: true,
+    });
+
+    const tasksLink = page.getByRole('link', { name: 'Tasks', exact: true });
+    const dialog = page.locator('dialog[open][aria-labelledby="note-leave-title"]');
+    await tasksLink.click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Stay', exact: true })).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after opening the desktop Note leave guard for Stay',
+      clockControlled: true,
+    });
+
+    await dialog.getByRole('button', { name: 'Stay', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(tasksLink).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after Stay restores the desktop sidebar link focus',
+      clockControlled: true,
+    });
+
+    await tasksLink.click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Stay', exact: true })).toBeFocused();
+    await expectUiInvariants(page, {
+      step: 'after reopening the desktop Note leave guard for Escape',
       clockControlled: true,
     });
     await pressAndExpectFocus(page, 'Escape', tasksLink, {
-      step: 'close the sidebar Note leave guard with Escape',
+      step: 'close the desktop Note leave guard with Escape',
     });
     await expect(dialog).toHaveCount(0);
     await expect(page).toHaveURL(new RegExp(`/notes/${seeded.id}/?$`));
     await expect(tasksLink).toBeFocused();
     await expectUiInvariants(page, {
-      step: 'after closing the Note leave guard with Escape',
+      step: 'after Escape restores the desktop sidebar link focus',
       clockControlled: true,
     });
   }
@@ -1362,7 +1446,7 @@ test(
 );
 
 test(
-  'opens the Note sign-out guard on Stay and restores focus to Sign out after Stay and Escape',
+  'closes the Note sign-out guard from the phone drawer and restores Open navigation focus',
   { tag: ['@BUG-145.5'] },
   async ({ api, page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
@@ -1376,11 +1460,17 @@ test(
       page,
       'after opening the Navigation drawer for sign-out focus checks'
     );
+    const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true });
+    const navigationTrigger = page.getByRole('button', {
+      name: 'Open navigation',
+      exact: true,
+    });
     await signOut.click();
 
     const dialog = page.getByRole('dialog');
     const stay = dialog.getByRole('button', { name: 'Stay', exact: true });
     const lastButton = dialog.getByRole('button').last();
+    await expect(drawer).toHaveCount(0);
     await expect(lastButton).toHaveAccessibleName('Discard unsent changes and sign out');
     await expect(stay).toBeFocused();
     await expectUiInvariants(page, {
@@ -1405,26 +1495,34 @@ test(
     });
     await stay.click();
     await expect(dialog).toHaveCount(0);
-    await expect(signOut).toBeFocused();
+    await expect(drawer).toHaveCount(0);
+    await expect(navigationTrigger).toBeFocused();
     await expectUiInvariants(page, {
-      step: 'after Stay restores the Note sign-out trigger focus',
+      step: 'after Stay restores Open navigation focus from the Note sign-out guard',
       clockControlled: true,
     });
 
-    await signOut.click();
+    const signOutAgain = await openMobileSignOutButton(
+      page,
+      'after reopening the Navigation drawer for Escape focus checks'
+    );
+    await signOutAgain.click();
     await expect(dialog).toBeVisible();
+    await expect(drawer).toHaveCount(0);
     await expect(stay).toBeFocused();
     await expectUiInvariants(page, {
       step: 'after reopening the Note sign-out guard for Escape',
       clockControlled: true,
     });
-    await pressAndExpectFocus(page, 'Escape', signOut, {
+    await pressAndExpectFocus(page, 'Escape', navigationTrigger, {
       step: 'close the Note sign-out guard with Escape',
     });
     await expect(dialog).toHaveCount(0);
+    await expect(drawer).toHaveCount(0);
     await expect(page).toHaveURL(new RegExp(`/notes/${seeded.id}/?$`));
+    await expect(navigationTrigger).toBeFocused();
     await expectUiInvariants(page, {
-      step: 'after Escape restores the Note sign-out trigger focus',
+      step: 'after Escape restores Open navigation focus from the Note sign-out guard',
       clockControlled: true,
     });
   }

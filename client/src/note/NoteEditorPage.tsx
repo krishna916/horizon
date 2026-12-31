@@ -811,51 +811,47 @@ function ActiveNoteEditor({
         />
 
         {conflictChoice && conflictDialogVisible && (
-          <div className="fixed inset-0 z-30 grid place-items-center bg-black/30 p-4">
-            <dialog
-              ref={conflictDialogRef}
-              aria-modal="true"
-              aria-labelledby="conflict-confirm-title"
-              className="relative m-0 w-full max-w-md rounded-xl border border-border bg-background p-6 shadow-xl"
-            >
-              <h2 id="conflict-confirm-title" className="text-lg font-medium">
-                {conflictChoice === 'keep-local'
-                  ? 'Keep your version?'
-                  : 'Load the latest version?'}
-              </h2>
-              <p className="mt-2 text-sm text-muted-foreground">
-                {conflictChoice === 'keep-local'
-                  ? 'Your current draft will be saved over the latest version.'
-                  : 'This replaces your current draft with the latest saved version.'}
-              </p>
-              <div className="mt-5 flex justify-end gap-2">
-                <button
-                  type="button"
-                  aria-disabled={conflictConfirmPending || snapshot.resolvingConflict || undefined}
-                  onClick={closeConflictDialog}
-                  className="rounded-md px-3 py-2 text-sm hover:bg-muted"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void confirmConflictChoice()}
-                  disabled={
-                    conflictChoice === 'keep-local' && snapshot.imageMutationConflictNeedsServer
-                  }
-                  aria-disabled={
-                    sessionPhase !== 'verified' ||
-                    conflictConfirmPending ||
-                    snapshot.resolvingConflict ||
-                    undefined
-                  }
-                  className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
-                >
-                  Confirm
-                </button>
-              </div>
-            </dialog>
-          </div>
+          <dialog
+            ref={conflictDialogRef}
+            aria-modal="true"
+            aria-labelledby="conflict-confirm-title"
+            className="m-auto w-[min(100%-2rem,28rem)] rounded-xl border border-border bg-background p-6 shadow-xl backdrop:bg-black/50"
+          >
+            <h2 id="conflict-confirm-title" className="text-lg font-medium">
+              {conflictChoice === 'keep-local' ? 'Keep your version?' : 'Load the latest version?'}
+            </h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {conflictChoice === 'keep-local'
+                ? 'Your current draft will be saved over the latest version.'
+                : 'This replaces your current draft with the latest saved version.'}
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                aria-disabled={conflictConfirmPending || snapshot.resolvingConflict || undefined}
+                onClick={closeConflictDialog}
+                className="rounded-md px-3 py-2 text-sm hover:bg-muted"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmConflictChoice()}
+                disabled={
+                  conflictChoice === 'keep-local' && snapshot.imageMutationConflictNeedsServer
+                }
+                aria-disabled={
+                  sessionPhase !== 'verified' ||
+                  conflictConfirmPending ||
+                  snapshot.resolvingConflict ||
+                  undefined
+                }
+                className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
+              >
+                Confirm
+              </button>
+            </div>
+          </dialog>
         )}
       </article>
     </NoteEditorNavigationGuard>
