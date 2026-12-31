@@ -44,7 +44,6 @@ interface LayerCase {
   readonly layer: Layer;
   readonly action: Action;
   readonly key?: 'Enter' | 'Space';
-  readonly knownDefect?: { readonly issue: number };
   readonly setup: (ctx: LayerContext) => Promise<void>;
   readonly act: (ctx: LayerContext) => Promise<void>;
   readonly expectAfter: (ctx: LayerContext) => Promise<void>;
@@ -639,22 +638,17 @@ const CASES: readonly LayerCase[] = [
     },
   },
   {
-    // Known defect #142: Escape does not return focus from the link popup to the Note editor.
     layer: 'link popup',
     action: 'Escape',
-    knownDefect: { issue: 142 },
     setup: setupLinkPopup,
-    act: async ({ page }) => {
-      // The final assertion owns the exact focus check.
-      // g4-exempt: known defect #142
-      await page.keyboard.press('Escape');
+    act: async ({ editor, linkInput, page }) => {
+      await pressAndExpectFocus(page, 'Escape', requireValue(editor, 'Note editor'), {
+        target: requireValue(linkInput, 'Link URL input'),
+      });
     },
     expectAfter: async ({ editor, linkPopup }) => {
-      const popupClosed = (await requireValue(linkPopup, 'Link popup').count()) === 0;
-      const editorFocused = await requireValue(editor, 'Note editor').evaluate(
-        (element) => document.activeElement === element
-      );
-      expect({ popupClosed, editorFocused }).toEqual({ popupClosed: true, editorFocused: true });
+      await expect(requireValue(linkPopup, 'Link popup')).toHaveCount(0);
+      await expect(requireValue(editor, 'Note editor')).toBeFocused();
     },
   },
   {
@@ -736,29 +730,6 @@ const CASES: readonly LayerCase[] = [
 // Not applicable: Note guard has no Task 845px split, so its resize cell is exercised only while
 // the guard is open over the shell drawer.
 
-function isOnlyFocusInvariantFailure(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return (
-    /focus on body:|focus outside topmost modal:/.test(message) &&
-    !/document overflow:|no topmost modal:|overlap:|unreachable:/.test(message)
-  );
-}
-
-async function expectAfterActInvariants(
-  page: Page,
-  step: string,
-  knownDefect: LayerCase['knownDefect']
-): Promise<void> {
-  try {
-    await expectUiInvariants(page, { step });
-  } catch (error) {
-    // The known defects are focus-only. Keep G1 in the path, but report their contract failure at
-    // expectAfter's final focus assertion so each test.fail fails only at that assertion.
-    if (knownDefect && isOnlyFocusInvariantFailure(error)) return;
-    throw error;
-  }
-}
-
 function cellName(layerCase: LayerCase): string {
   const keySuffix = layerCase.key ? ` (${layerCase.key})` : '';
   return `${layerCase.layer} × ${layerCase.action}${keySuffix}`;
@@ -774,7 +745,7 @@ function runLayerCase(layerCase: LayerCase) {
       ...(layerCase.allowBodyAfterSetup ? { allowBodyFocus: true } : {}),
     });
     await layerCase.act(ctx);
-    await expectAfterActInvariants(page, `${cell} after act`, layerCase.knownDefect);
+    await expectUiInvariants(page, { step: `${cell} after act` });
     await layerCase.expectAfter(ctx);
   };
 }
@@ -850,8 +821,8 @@ test.describe('Additional shell layer matrix cells', () => {
       !(candidate.layer === 'Task guard' && candidate.action === 'backdrop click')
   )) {
     const cell = cellName(layerCase);
-    if (layerCase.knownDefect) {
-      test.fail(cell, async ({ api, page }) => {
+    if (layerCase.layer === 'link popup' && layerCase.action === 'Escape') {
+      test(cell, { tag: ['@BUG-142.1'] }, async ({ api, page }) => {
         await runLayerCase(layerCase)({ api, page });
       });
     } else {
