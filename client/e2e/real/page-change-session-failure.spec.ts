@@ -705,6 +705,7 @@ test(
 
       await page.clock.fastForward(900);
       await noteUpdate.updateStarted;
+      expect(sessionFailure.checkCount()).toBe(1);
       sessionFailure.failFirstCheck();
       await expect
         .poll(
@@ -712,7 +713,10 @@ test(
             await page.clock.runFor(100);
             return sessionFailure.checkCount();
           },
-          { message: 'The current-user retry should start after the first check fails.' }
+          {
+            message: 'The current-user retry should start after the first check fails.',
+            intervals: [100],
+          }
         )
         .toBeGreaterThan(1);
 
