@@ -138,6 +138,14 @@ function TaskOverlayDrawerHarness({ withDraft }: { readonly withDraft: boolean }
 }
 
 describe('AppNavigationDrawer', () => {
+  // @covers AC-152.3
+  it('marks the Navigation dialog as anchored', async () => {
+    render(<DrawerHarness />);
+    const dialog = await screen.findByRole('dialog', { name: 'Navigation' });
+
+    expect(dialog).toHaveAttribute('data-layer-placement', 'anchored');
+  });
+
   it('keeps the in-flow sidebar as a flex column so navigation can shrink above its footer', () => {
     render(
       <AppSidebar

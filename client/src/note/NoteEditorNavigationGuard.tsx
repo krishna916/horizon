@@ -288,137 +288,135 @@ export function NoteEditorNavigationGuard({
     <>
       {children}
       {blocker.status === 'blocked' && (
-        <div className="fixed inset-0 z-40 grid place-items-center bg-black/30 p-4">
-          <dialog
-            ref={leaveDialogRef}
-            aria-modal="true"
-            aria-labelledby="note-leave-title"
-            className="relative m-0 w-full max-w-md rounded-xl border border-border bg-background p-6 shadow-xl"
-          >
-            <h2 id="note-leave-title" className="text-lg font-medium">
-              {title}
-            </h2>
-            <p className="mt-2 text-sm text-muted-foreground">{description}</p>
-            {discardBlockedBySentWrite && (
-              <p role="alert" className="mt-3 text-sm text-destructive">
-                A save, file, or image request is in progress or uncertain. Resolve it before
-                discarding.
-              </p>
-            )}
-            <div className="mt-5 flex justify-end gap-2">
+        <dialog
+          ref={leaveDialogRef}
+          aria-modal="true"
+          aria-labelledby="note-leave-title"
+          className="m-auto w-[min(100%-2rem,28rem)] rounded-xl border border-border bg-background p-6 shadow-xl backdrop:bg-black/50"
+        >
+          <h2 id="note-leave-title" className="text-lg font-medium">
+            {title}
+          </h2>
+          <p className="mt-2 text-sm text-muted-foreground">{description}</p>
+          {discardBlockedBySentWrite && (
+            <p role="alert" className="mt-3 text-sm text-destructive">
+              A save, file, or image request is in progress or uncertain. Resolve it before
+              discarding.
+            </p>
+          )}
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={stay}
+              className="rounded-md px-3 py-2 text-sm whitespace-nowrap hover:bg-muted"
+            >
+              Stay
+            </button>
+            {!isTagOnlyDraft && phase === 'failed' && (
               <button
                 type="button"
-                onClick={stay}
-                className="rounded-md px-3 py-2 text-sm hover:bg-muted"
+                onClick={() => void retryAndLeave()}
+                className="rounded-md bg-foreground px-3 py-2 text-sm font-medium whitespace-nowrap text-background"
               >
-                Stay
+                {isExplicitLogout ? 'Retry save and sign out' : 'Retry and leave'}
               </button>
-              {!isTagOnlyDraft && phase === 'failed' && (
+            )}
+            {!isTagOnlyDraft && canRetryAttachments && phase !== 'conflict' && (
+              <button
+                type="button"
+                onClick={retryAndLeave}
+                className="rounded-md bg-foreground px-3 py-2 text-sm font-medium whitespace-nowrap text-background"
+              >
+                Retry uploads and leave
+              </button>
+            )}
+            {!isTagOnlyDraft &&
+              phase !== 'failed' &&
+              phase !== 'conflict' &&
+              phase !== 'paused' &&
+              hasSaveWorkToWaitFor && (
                 <button
                   type="button"
-                  onClick={() => void retryAndLeave()}
-                  className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
+                  onClick={() => void waitAndLeave()}
+                  className="rounded-md bg-foreground px-3 py-2 text-sm font-medium whitespace-nowrap text-background"
                 >
-                  {isExplicitLogout ? 'Retry save and sign out' : 'Retry and leave'}
+                  {isExplicitLogout ? 'Wait for save and sign out' : 'Wait for save'}
                 </button>
               )}
-              {!isTagOnlyDraft && canRetryAttachments && phase !== 'conflict' && (
-                <button
-                  type="button"
-                  onClick={retryAndLeave}
-                  className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
-                >
-                  Retry uploads and leave
-                </button>
-              )}
-              {!isTagOnlyDraft &&
-                phase !== 'failed' &&
-                phase !== 'conflict' &&
-                phase !== 'paused' &&
-                hasSaveWorkToWaitFor && (
-                  <button
-                    type="button"
-                    onClick={() => void waitAndLeave()}
-                    className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
-                  >
-                    {isExplicitLogout ? 'Wait for save and sign out' : 'Wait for save'}
-                  </button>
-                )}
-              {isExplicitLogout && hasSentWriteDuringDecision && !confirmUncertainLogout && (
+            {isExplicitLogout && hasSentWriteDuringDecision && !confirmUncertainLogout && (
+              <Button
+                type="button"
+                onClick={() => {
+                  recordCurrentWriteState();
+                  setConfirmUncertainLogout(true);
+                }}
+                variant="destructive"
+                size="lg"
+                className="rounded-md px-3 whitespace-nowrap"
+              >
+                Sign out without waiting
+              </Button>
+            )}
+            {isExplicitLogout && hasSentWriteDuringDecision && confirmUncertainLogout && (
+              <Button
+                type="button"
+                onClick={signOutAnyway}
+                variant="destructive"
+                size="lg"
+                className="rounded-md px-3 whitespace-nowrap"
+              >
+                Sign out anyway
+              </Button>
+            )}
+            {isTagOnlyDraft && !isExplicitLogout && (
+              <button
+                type="button"
+                onClick={discardUnsentAndLeave}
+                className="rounded-md bg-foreground px-3 py-2 text-sm font-medium whitespace-nowrap text-background"
+              >
+                Discard Tags and Leave
+              </button>
+            )}
+            {isExplicitLogout && isTagOnlyDraft && (
+              <Button
+                type="button"
+                onClick={discardUnsentAndLeave}
+                variant="destructive"
+                size="lg"
+                className="rounded-md px-3 whitespace-nowrap"
+              >
+                Discard Tags and sign out
+              </Button>
+            )}
+            {isExplicitLogout && !isTagOnlyDraft && !hasSentWriteDuringDecision && (
+              <Button
+                type="button"
+                onClick={discardUnsentAndLeave}
+                variant="destructive"
+                size="lg"
+                className="rounded-md px-3 whitespace-nowrap"
+              >
+                Discard unsent changes and sign out
+              </Button>
+            )}
+            {blocker.status === 'blocked' &&
+              !isExplicitLogout &&
+              !isTagOnlyDraft &&
+              canDiscardFailedAttachments && (
                 <Button
                   type="button"
-                  onClick={() => {
-                    recordCurrentWriteState();
-                    setConfirmUncertainLogout(true);
-                  }}
+                  onClick={discardFailedUploadsAndLeave}
                   variant="destructive"
                   size="lg"
-                  className="rounded-md px-3"
+                  className="rounded-md px-3 whitespace-nowrap"
                 >
-                  Sign out without waiting
+                  {confirmDiscardAttachments
+                    ? 'Confirm discard uploads and changes'
+                    : 'Discard failed uploads and changes'}
                 </Button>
               )}
-              {isExplicitLogout && hasSentWriteDuringDecision && confirmUncertainLogout && (
-                <Button
-                  type="button"
-                  onClick={signOutAnyway}
-                  variant="destructive"
-                  size="lg"
-                  className="rounded-md px-3"
-                >
-                  Sign out anyway — changes may already have saved
-                </Button>
-              )}
-              {isTagOnlyDraft && !isExplicitLogout && (
-                <button
-                  type="button"
-                  onClick={discardUnsentAndLeave}
-                  className="rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background"
-                >
-                  Discard Tags and Leave
-                </button>
-              )}
-              {isExplicitLogout && isTagOnlyDraft && (
-                <Button
-                  type="button"
-                  onClick={discardUnsentAndLeave}
-                  variant="destructive"
-                  size="lg"
-                  className="rounded-md px-3"
-                >
-                  Discard Tags and sign out
-                </Button>
-              )}
-              {isExplicitLogout && !isTagOnlyDraft && !hasSentWriteDuringDecision && (
-                <Button
-                  type="button"
-                  onClick={discardUnsentAndLeave}
-                  variant="destructive"
-                  size="lg"
-                  className="rounded-md px-3"
-                >
-                  Discard unsent changes and sign out
-                </Button>
-              )}
-              {blocker.status === 'blocked' &&
-                !isExplicitLogout &&
-                !isTagOnlyDraft &&
-                canDiscardFailedAttachments && (
-                  <Button
-                    type="button"
-                    onClick={discardFailedUploadsAndLeave}
-                    variant="destructive"
-                    size="lg"
-                    className="rounded-md px-3"
-                  >
-                    {confirmDiscardAttachments
-                      ? 'Confirm discard uploads and changes'
-                      : 'Discard failed uploads and changes'}
-                  </Button>
-                )}
-            </div>
-          </dialog>
-        </div>
+          </div>
+        </dialog>
       )}
     </>
   );

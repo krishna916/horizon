@@ -54,6 +54,7 @@ export function AppNavigationDrawer({
           />
           <Dialog.Content
             aria-describedby={undefined}
+            data-layer-placement="anchored"
             data-navigation-drawer
             onEscapeKeyDown={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
             onInteractOutside={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}

@@ -30,6 +30,7 @@ interface LayerContext {
   readonly drawer?: Locator;
   readonly navigationTrigger?: Locator;
   readonly navigationLink?: Locator;
+  readonly signOutButton?: Locator;
   readonly noteGuard?: Locator;
   readonly noteTitleInput?: Locator;
   readonly noteDraftTitle?: string;
@@ -179,6 +180,28 @@ async function setupNoteGuard(ctx: LayerContext): Promise<void> {
   const stayButton = noteGuard.getByRole('button', { name: 'Stay', exact: true });
   await expect(stayButton).toBeVisible();
   Object.assign(ctx, { noteGuard, stayButton, navigationLink });
+}
+
+async function setupNoteDrawerSignOutGuard(ctx: LayerContext): Promise<void> {
+  const { page } = ctx;
+  const title = uniqueTitle('Shell matrix drawer sign-out Note');
+  const note = await ctx.api.createNote({ title });
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto(`/notes/${note.id}`);
+  const noteTitleInput = page.getByRole('textbox', { name: 'Note title', exact: true });
+  await expect(noteTitleInput).toHaveValue(title);
+  await noteTitleInput.fill(`${title} kept in draft`);
+  await expect(noteTitleInput).toHaveValue(`${title} kept in draft`);
+
+  await openNavigationDrawer(ctx);
+  const drawer = requireValue(ctx.drawer, 'Navigation drawer');
+  const signOutButton = drawer.getByRole('button', { name: 'Sign out', exact: true });
+  await signOutButton.click();
+  const noteGuard = page.locator('dialog[open][aria-labelledby="note-leave-title"]');
+  await expect(noteGuard).toBeVisible();
+  const stayButton = noteGuard.getByRole('button', { name: 'Stay', exact: true });
+  await expect(stayButton).toBeFocused();
+  Object.assign(ctx, { noteGuard, signOutButton, stayButton, noteTitleInput });
 }
 
 async function setupLinkPopup(ctx: LayerContext): Promise<void> {
@@ -560,9 +583,8 @@ const CASES: readonly LayerCase[] = [
     action: 'backdrop click',
     reProvesAc1006: true,
     setup: setupNoteGuard,
-    act: async ({ noteGuard }) => {
-      const guard = requireValue(noteGuard, 'Note guard');
-      await guard.locator('xpath=..').click({ position: { x: 8, y: 8 } });
+    act: async ({ page }) => {
+      await page.mouse.click(8, 8);
     },
     expectAfter: async ({ page, noteGuard, noteTitleInput, noteDraftTitle }) => {
       const guard = requireValue(noteGuard, 'Note guard');
@@ -780,6 +802,46 @@ test.describe('Task prompt backdrop focus', { tag: ['@BUG-143.1'] }, () => {
     await runLayerCase(backdrop)({ api, page });
   });
 });
+
+test(
+  'keeps the Task overlay inside a 360px-high viewport',
+  { tag: ['@AC-152.2'] },
+  async ({ api, page }) => {
+    const ctx: LayerContext = { api, page };
+    await setupTaskOverlayFromUrl(ctx);
+    await page.setViewportSize({ width: 800, height: 360 });
+    await expect(getTaskDialog(page)).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after resizing the Task overlay to 800×360',
+      allowBodyFocus: true,
+    });
+  }
+);
+
+test(
+  'Escape closes the Note sign-out guard from the 390px drawer and restores Open navigation focus',
+  { tag: ['@BUG-145.5', '@AC-152.2'] },
+  async ({ api, page }) => {
+    const ctx: LayerContext = { api, page };
+    await setupNoteDrawerSignOutGuard(ctx);
+    const noteGuard = requireValue(ctx.noteGuard, 'Note sign-out guard');
+    const drawer = requireValue(ctx.drawer, 'Navigation drawer');
+    const navigationTrigger = requireValue(ctx.navigationTrigger, 'Navigation trigger');
+
+    await expectUiInvariants(page, { step: 'after opening Sign out from the 390px drawer' });
+    await expect(drawer).toHaveCount(0);
+    await pressAndExpectFocus(page, 'Escape', navigationTrigger, {
+      step: 'close the Note sign-out guard from the navigation drawer',
+    });
+    await expect(noteGuard).toHaveCount(0);
+    await expect(drawer).toHaveCount(0);
+    await expect(navigationTrigger).toBeFocused();
+    await expect(page).toHaveURL(/\/notes\/\d+\/?$/);
+    await expectUiInvariants(page, {
+      step: 'after closing the Note guard from the phone drawer',
+    });
+  }
+);
 
 test.describe('Additional shell layer matrix cells', () => {
   for (const layerCase of CASES.filter(

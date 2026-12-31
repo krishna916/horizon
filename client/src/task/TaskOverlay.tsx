@@ -80,6 +80,7 @@ export function TaskOverlay({
         />
         <Dialog.Content
           ref={setContentRef}
+          data-layer-placement="anchored"
           aria-label={ariaLabel}
           aria-describedby={undefined}
           onInteractOutside={(event) => {
