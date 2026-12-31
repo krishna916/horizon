@@ -135,11 +135,13 @@ async function keepSessionChecksFailing(page: Page): Promise<() => Promise<void>
 async function holdFirstSessionFailure(page: Page): Promise<{
   readonly firstCheckStarted: Promise<void>;
   readonly failFirstCheck: () => void;
+  readonly checkCount: () => number;
   readonly release: () => Promise<void>;
 }> {
   let markFirstCheckStarted!: () => void;
   let releaseFirstCheck!: () => void;
   let isFirstCheck = true;
+  let checkCount = 0;
   const firstCheckStarted = new Promise<void>((resolve) => {
     markFirstCheckStarted = resolve;
   });
@@ -151,6 +153,7 @@ async function holdFirstSessionFailure(page: Page): Promise<{
       await route.fallback();
       return;
     }
+    checkCount += 1;
     if (isFirstCheck) {
       isFirstCheck = false;
       markFirstCheckStarted();
@@ -167,6 +170,7 @@ async function holdFirstSessionFailure(page: Page): Promise<{
   return {
     firstCheckStarted,
     failFirstCheck: releaseFirstCheck,
+    checkCount: () => checkCount,
     release: async () => {
       releaseFirstCheck();
       await page.unroute('**/api/v1/users/me', handler).catch(() => undefined);
@@ -701,8 +705,20 @@ test(
 
       await page.clock.fastForward(900);
       await noteUpdate.updateStarted;
+      expect(sessionFailure.checkCount()).toBe(1);
       sessionFailure.failFirstCheck();
-      await page.clock.fastForward(1_000);
+      await expect
+        .poll(
+          async () => {
+            await page.clock.runFor(100);
+            return sessionFailure.checkCount();
+          },
+          {
+            message: 'The current-user retry should start after the first check fails.',
+            intervals: [100],
+          }
+        )
+        .toBeGreaterThan(1);
 
       const retry = await waitForFailedScreen(
         page,
