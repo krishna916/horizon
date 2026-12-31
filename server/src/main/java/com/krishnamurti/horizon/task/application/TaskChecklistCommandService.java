@@ -8,8 +8,10 @@ import com.krishnamurti.horizon.task.infrastructure.ChecklistItemRepository;
 import com.krishnamurti.horizon.task.infrastructure.TaskRepository;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.stereotype.Service;
@@ -76,6 +78,21 @@ public class TaskChecklistCommandService {
     public List<ChecklistItem> reorder(Long taskId, List<Long> itemIds) {
         Task task = lockOwnedTask(taskId);
         List<ChecklistItem> active = findActiveItems(task.getId());
+        validateSubmittedIds(itemIds);
+        if (itemIds.isEmpty()) {
+            return active;
+        }
+
+        Map<Long, ChecklistItem> activeById = new HashMap<>();
+        active.forEach(item -> activeById.put(item.getId(), item));
+        requireKnownIds(itemIds, activeById, task.getId());
+
+        List<ChecklistItem> ordered = mergedOrder(itemIds, activeById, active);
+        normalize(ordered);
+        return checklistItemRepository.saveAllAndFlush(ordered);
+    }
+
+    private void validateSubmittedIds(List<Long> itemIds) {
         if (itemIds == null) {
             throw new ChecklistOrderConflictException();
         }
@@ -83,34 +100,40 @@ public class TaskChecklistCommandService {
             if (itemId == null) {
                 throw new TaskNotFoundException();
             }
-            if (checklistItemRepository
-                    .findByIdAndTaskIdAndDeletedAtIsNull(itemId, task.getId())
-                    .isEmpty()) {
-                if (checklistItemRepository.findByIdAndTaskId(itemId, task.getId()).isPresent()) {
-                    throw new ChecklistOrderConflictException();
-                }
+        }
+        Set<Long> submittedIds = new HashSet<>(itemIds);
+        if (submittedIds.size() != itemIds.size()) {
+            throw new ChecklistOrderConflictException();
+        }
+    }
+
+    private void requireKnownIds(
+            List<Long> itemIds, Map<Long, ChecklistItem> activeById, Long taskId) {
+        for (Long itemId : itemIds) {
+            if (!activeById.containsKey(itemId)
+                    && checklistItemRepository.findByIdAndTaskId(itemId, taskId).isEmpty()) {
                 throw new TaskNotFoundException();
             }
         }
-        Set<Long> submitted = new HashSet<>(itemIds);
-        if (submitted.size() != itemIds.size()
-                || submitted.size() != active.size()
-                || !active.stream()
-                        .map(ChecklistItem::getId)
-                        .collect(java.util.stream.Collectors.toSet())
-                        .equals(submitted)) {
-            throw new ChecklistOrderConflictException();
-        }
+    }
 
-        var activeById = new java.util.HashMap<Long, ChecklistItem>();
-        active.forEach(item -> activeById.put(item.getId(), item));
-        List<ChecklistItem> ordered = new ArrayList<>(itemIds.size());
-        for (int position = 0; position < itemIds.size(); position++) {
-            ChecklistItem item = activeById.get(itemIds.get(position));
-            item.moveTo(position);
-            ordered.add(item);
+    private List<ChecklistItem> mergedOrder(
+            List<Long> itemIds, Map<Long, ChecklistItem> activeById, List<ChecklistItem> active) {
+        List<ChecklistItem> ordered = new ArrayList<>(active.size());
+        Set<Long> orderedIds = new HashSet<>();
+        for (Long itemId : itemIds) {
+            ChecklistItem item = activeById.get(itemId);
+            if (item != null) {
+                ordered.add(item);
+                orderedIds.add(itemId);
+            }
         }
-        return checklistItemRepository.saveAllAndFlush(ordered);
+        for (ChecklistItem item : active) {
+            if (orderedIds.add(item.getId())) {
+                ordered.add(item);
+            }
+        }
+        return ordered;
     }
 
     @Transactional

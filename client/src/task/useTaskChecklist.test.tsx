@@ -97,6 +97,27 @@ describe('useTaskChecklist', () => {
     expect(queryClient.getQueryState(otherTaskKey)?.isInvalidated).toBe(false);
   });
 
+  // @covers BUG-159.7
+  it('shifts cached item positions before inserting a restored item into a tied slot', async () => {
+    const first: ChecklistItem = { ...item, id: 40, title: 'First', position: 0 };
+    const restored: ChecklistItem = { ...item, id: 41, title: 'Restored', position: 1 };
+    const third: ChecklistItem = { ...item, id: 42, title: 'Third', position: 1 };
+    const fourth: ChecklistItem = { ...item, id: 43, title: 'Fourth', position: 2 };
+    vi.spyOn(taskChecklistApi, 'restore').mockResolvedValue({ data: restored } as never);
+    const { Wrapper, queryClient } = createWrapper();
+    const ownedKey = ['tasks', 1, 'detail', 12] as const;
+    queryClient.setQueryData(ownedKey, { ...detail(12), checklist: [first, third, fourth] });
+    const { result } = renderHook(() => useTaskChecklist(1, 12), { wrapper: Wrapper });
+
+    await act(async () => {
+      await result.current.restoreItem(restored.id);
+    });
+
+    const savedItems = queryClient.getQueryData<TaskDetail>(ownedKey)?.checklist ?? [];
+    expect(savedItems.map(({ id }) => id)).toEqual([40, 41, 42, 43]);
+    expect(savedItems.map(({ position }) => position)).toEqual([0, 1, 2, 3]);
+  });
+
   it('does not let a stale mutation response affect a different selected task', async () => {
     let finishAdd!: (response: AxiosResponse<ChecklistItem>) => void;
     vi.spyOn(taskChecklistApi, 'add').mockImplementation(

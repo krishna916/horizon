@@ -369,6 +369,27 @@ export function createApi(request: APIRequestContext) {
       return (await response.json()) as ChecklistItemResponse;
     },
 
+    async removeChecklistItem(taskId: number, itemId: number): Promise<void> {
+      const response = await request.delete(`/api/v1/tasks/${taskId}/checklist-items/${itemId}`);
+      if (response.status() !== 204) {
+        throw new Error(
+          `Removing checklist item failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+    },
+
+    async reorderChecklist(taskId: number, itemIds: number[]): Promise<ChecklistItemResponse[]> {
+      const response = await request.put(`/api/v1/tasks/${taskId}/checklist-items/order`, {
+        data: { itemIds },
+      });
+      if (!response.ok()) {
+        throw new Error(
+          `Reordering checklist failed: HTTP ${response.status()} ${await response.text()}`
+        );
+      }
+      return (await response.json()) as ChecklistItemResponse[];
+    },
+
     async completeChecklistItem(taskId: number, itemId: number): Promise<ChecklistItemResponse> {
       const response = await request.post(
         `/api/v1/tasks/${taskId}/checklist-items/${itemId}/complete`

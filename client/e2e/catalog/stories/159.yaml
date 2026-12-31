@@ -1,0 +1,50 @@
+issue: 159
+title: "[Bug] Checklist reorder can't be saved after items change elsewhere"
+snapshotAt: 2026-12-30
+criteria:
+  - id: BUG-159.1
+    text: >-
+      An item added elsewhere while reordering: the first Save succeeds, keeps the user's order
+      with the new item at the end, shows no error, and survives reload.
+    level: e2e
+  - id: BUG-159.2
+    text: >-
+      An item removed elsewhere: Save succeeds, the removed item stays removed, the user's order
+      is kept, and it survives reload.
+    level: e2e
+  - id: BUG-159.3
+    text: >-
+      Added and removed together (B, A, X), saved from the unsaved-changes prompt on navigation
+      (side panel) and on sign-out: the save succeeds and the navigation or sign-out continues;
+      after side-panel navigation, focus stays on the sidebar link.
+    level: e2e
+  - id: BUG-159.4
+    text: >-
+      Same items reordered elsewhere (to an order different from the user's): the user's save wins
+      and survives reload.
+    level: e2e
+  - id: BUG-159.7
+    text: >-
+      Undo while the reorder list is open: the restored item appears at the spot Undo gave it, and
+      focus goes to its Move down button, else Move up, else the Checklist heading; Save keeps it
+      there and it survives reload.
+    level: e2e
+  - id: BUG-159.8
+    text: >-
+      A save that leaves one item or none (the others removed elsewhere): it succeeds and focus
+      goes to the Checklist heading.
+    level: e2e
+  - id: BUG-159.9
+    text: >-
+      An untouched reorder draft adopts another client's server order after Undo refetches it,
+      keeps Save unavailable, and allows side-panel navigation without an unsaved-changes prompt.
+    level: e2e
+  - id: BUG-159.5
+    text: >-
+      API rules: rules 1–4 and R1–R3, no partial writes on rejection, completed items included.
+    level: any
+  - id: BUG-159.6
+    text: >-
+      Client: R4, R4a and R4b (draft follows refreshed items, nothing-to-save state, every focus
+      row) and R5 (alert and Retry for other failures; Retry after a change sends the merged ids).
+    level: any

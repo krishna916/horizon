@@ -423,7 +423,7 @@ test(
 
 test(
   'restores a removed checklist item while a reorder draft is dirty',
-  { tag: ['@BUG-144.2', '@BUG-144.3'] },
+  { tag: ['@BUG-144.2', '@BUG-144.3', '@BUG-159.7'] },
   async ({ api, page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     const firstTitle = uniqueTitle('First dirty reorder item');
@@ -463,8 +463,11 @@ test(
       exact: true,
     });
     await tabUntilFocused(page, undo, 'while reaching Undo with a dirty reorder draft');
-    const checklistHeading = page.getByRole('heading', { name: 'Checklist', exact: true });
-    await press(page, 'Enter', checklistHeading, undo, 'after restoring during dirty reorder');
+    const restoredItemUp = page.getByRole('button', {
+      name: `Move ${removedTitle} up`,
+      exact: true,
+    });
+    await press(page, 'Enter', restoredItemUp, undo, 'after restoring during dirty reorder');
 
     expect((await requireTask(api, task.id)).checklist.map(({ title }) => title)).toContain(
       removedTitle

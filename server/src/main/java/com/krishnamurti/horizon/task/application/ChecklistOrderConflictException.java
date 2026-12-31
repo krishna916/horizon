@@ -1,6 +1,6 @@
 package com.krishnamurti.horizon.task.application;
 
-/** Signals that a checklist reorder was submitted against a stale sibling set. */
+/** Signals that a checklist reorder request is missing item IDs or contains duplicates. */
 public class ChecklistOrderConflictException extends RuntimeException {
 
     public ChecklistOrderConflictException() {

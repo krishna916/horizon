@@ -10,11 +10,17 @@ export interface ChecklistReorderDraftState {
   readonly discard: () => void;
 }
 
+interface ReorderFocusReconciliation {
+  readonly previousIds: number[];
+  readonly reconciledIds: number[];
+}
+
 interface ChecklistReorderProps {
   readonly items: ChecklistItem[];
   readonly onSave: (orderedIds: number[]) => Promise<boolean>;
   readonly onCancel: () => void;
   readonly onRequestReturnFocus: () => void;
+  readonly takeRestoredItemFocus?: () => number | null;
   readonly onSessionChange: (active: boolean) => void;
   readonly onDraftStateChange: (state: ChecklistReorderDraftState | null) => void;
 }
@@ -28,11 +34,152 @@ function moveItem(ids: number[], from: number, to: number): number[] {
   return next;
 }
 
+type ReorderFocus =
+  | { readonly itemId: number; readonly kind: 'grip' }
+  | { readonly itemId: number; readonly kind: 'move'; readonly direction: 'up' | 'down' };
+
+type ReconcileFocusTarget =
+  | { readonly kind: 'move'; readonly itemId: number; readonly direction: 'up' | 'down' }
+  | { readonly kind: 'grip'; readonly itemId: number }
+  | { readonly kind: 'save' }
+  | { readonly kind: 'return' };
+
+function reconcileOrder(currentIds: number[], items: ChecklistItem[]): number[] {
+  const activeIds = new Set(items.map((item) => item.id));
+  const nextIds = currentIds.filter((id) => activeIds.has(id));
+  const includedIds = new Set(nextIds);
+
+  items.forEach((item, index) => {
+    if (includedIds.has(item.id)) return;
+    nextIds.splice(Math.min(index, nextIds.length), 0, item.id);
+    includedIds.add(item.id);
+  });
+
+  return nextIds;
+}
+
+function sameOrder(left: number[], right: number[]): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
+function availableMoveDirection(
+  ids: number[],
+  itemId: number,
+  preferred: 'up' | 'down'
+): 'up' | 'down' | null {
+  const index = ids.indexOf(itemId);
+  if (index < 0 || ids.length < 2) return null;
+  if (preferred === 'up') return index === 0 ? 'down' : 'up';
+  return index === ids.length - 1 ? 'up' : 'down';
+}
+
+function adjacentSurvivingItem(previousIds: number[], currentIds: number[], itemId: number) {
+  const index = previousIds.indexOf(itemId);
+  if (index < 0) return undefined;
+  const activeIds = new Set(currentIds);
+  return (
+    previousIds.slice(index + 1).find((id) => activeIds.has(id)) ??
+    previousIds
+      .slice(0, index)
+      .reverse()
+      .find((id) => activeIds.has(id))
+  );
+}
+
+function restoredItemFocusTarget(
+  reconciledIds: number[],
+  restoredItemId: number
+): ReconcileFocusTarget {
+  const direction = availableMoveDirection(reconciledIds, restoredItemId, 'down');
+  if (reconciledIds.includes(restoredItemId) && direction !== null) {
+    return { kind: 'move', itemId: restoredItemId, direction };
+  }
+  return { kind: 'return' };
+}
+
+function disappearingGripFocusTarget(
+  previousIds: number[],
+  reconciledIds: number[],
+  itemId: number
+): ReconcileFocusTarget | null {
+  if (reconciledIds.includes(itemId)) return null;
+  const neighborId = adjacentSurvivingItem(previousIds, reconciledIds, itemId);
+  if (neighborId === undefined) return { kind: 'save' };
+  return { kind: 'grip', itemId: neighborId };
+}
+
+function survivingMoveFocusTarget(
+  reconciledIds: number[],
+  itemId: number,
+  preferredDirection: 'up' | 'down',
+  focusIsBody: boolean
+): ReconcileFocusTarget | null {
+  const direction = availableMoveDirection(reconciledIds, itemId, preferredDirection);
+  if (direction === null) return { kind: 'save' };
+  if (direction !== preferredDirection || focusIsBody) {
+    return { kind: 'move', itemId, direction };
+  }
+  return null;
+}
+
+function disappearingMoveFocusTarget(
+  previousIds: number[],
+  reconciledIds: number[],
+  itemId: number,
+  preferredDirection: 'up' | 'down'
+): ReconcileFocusTarget {
+  const neighborId = adjacentSurvivingItem(previousIds, reconciledIds, itemId);
+  if (neighborId === undefined) return { kind: 'save' };
+  const direction = availableMoveDirection(reconciledIds, neighborId, preferredDirection);
+  if (direction === null) return { kind: 'save' };
+  return { kind: 'move', itemId: neighborId, direction };
+}
+
+function moveFocusTarget(
+  previousIds: number[],
+  reconciledIds: number[],
+  focusedControl: Extract<ReorderFocus, { kind: 'move' }>,
+  focusIsBody: boolean
+): ReconcileFocusTarget | null {
+  if (!reconciledIds.includes(focusedControl.itemId)) {
+    return disappearingMoveFocusTarget(
+      previousIds,
+      reconciledIds,
+      focusedControl.itemId,
+      focusedControl.direction
+    );
+  }
+  return survivingMoveFocusTarget(
+    reconciledIds,
+    focusedControl.itemId,
+    focusedControl.direction,
+    focusIsBody
+  );
+}
+
+function focusTargetForReconciliation(
+  previousIds: number[],
+  reconciledIds: number[],
+  restoredItemId: number | null,
+  focusedControl: ReorderFocus | null,
+  focusIsOwned: boolean,
+  focusIsBody: boolean
+): ReconcileFocusTarget | null {
+  if (!focusIsOwned) return null;
+  if (restoredItemId !== null) return restoredItemFocusTarget(reconciledIds, restoredItemId);
+  if (focusedControl === null) return null;
+  if (focusedControl.kind === 'grip') {
+    return disappearingGripFocusTarget(previousIds, reconciledIds, focusedControl.itemId);
+  }
+  return moveFocusTarget(previousIds, reconciledIds, focusedControl, focusIsBody);
+}
+
 export function ChecklistReorder({
   items,
   onSave,
   onCancel,
   onRequestReturnFocus,
+  takeRestoredItemFocus,
   onSessionChange,
   onDraftStateChange,
 }: ChecklistReorderProps) {
@@ -42,16 +189,40 @@ export function ChecklistReorder({
   const [pending, setPending] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const [itemsAtDraft, setItemsAtDraft] = useState(items);
+  const [focusReconciliation, setFocusReconciliation] = useState<ReorderFocusReconciliation | null>(
+    null
+  );
   const rootRef = useRef<HTMLDivElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
   const draggedId = useRef<number | null>(null);
   const pendingRef = useRef(false);
+  const lastFocusedElementRef = useRef<HTMLElement | null>(null);
+  const lastFocusedControlRef = useRef<ReorderFocus | null>(null);
+  const handledFocusReconciliationRef = useRef<ReorderFocusReconciliation | null>(null);
+  const previousSaveFailedRef = useRef(saveFailed);
   const focusHandoff = useFocusHandoff();
   const requestFocus = focusHandoff.request;
   const itemById = new Map(items.map((item) => [item.id, item]));
   const dirty =
     orderedIds.length !== baselineIds.length ||
     orderedIds.some((id, index) => id !== baselineIds[index]);
+
+  if (!pending && itemsAtDraft !== items) {
+    const draftWasClean = sameOrder(
+      orderedIds,
+      itemsAtDraft.map((item) => item.id)
+    );
+    const reconciledIds = draftWasClean
+      ? items.map((item) => item.id)
+      : reconcileOrder(orderedIds, items);
+    setItemsAtDraft(items);
+    if (!sameOrder(orderedIds, reconciledIds)) {
+      setOrderedIds(reconciledIds);
+      setFocusReconciliation({ previousIds: orderedIds, reconciledIds });
+    }
+    if (sameOrder(reconciledIds, baselineIds) && saveFailed) setSaveFailed(false);
+  }
 
   const resolveMoveButton = useCallback((itemId: number, direction: 'up' | 'down') => {
     return (
@@ -60,6 +231,71 @@ export function ChecklistReorder({
       ) ?? null
     );
   }, []);
+
+  const resolveGripButton = useCallback((itemId: number) => {
+    return (
+      rootRef.current?.querySelector<HTMLElement>(
+        `[data-checklist-reorder-item="${itemId}"] button[aria-label^="Reorder checklist item "]`
+      ) ?? null
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!focusReconciliation || handledFocusReconciliationRef.current === focusReconciliation) {
+      return;
+    }
+    handledFocusReconciliationRef.current = focusReconciliation;
+    const { previousIds, reconciledIds } = focusReconciliation;
+
+    const activeElement = document.activeElement;
+    const focusIsOwned =
+      activeElement === document.body || Boolean(rootRef.current?.contains(activeElement));
+    const restoredItemId = takeRestoredItemFocus?.() ?? null;
+    const focusTarget = focusTargetForReconciliation(
+      previousIds,
+      reconciledIds,
+      restoredItemId,
+      lastFocusedControlRef.current,
+      focusIsOwned,
+      activeElement === document.body
+    );
+
+    switch (focusTarget?.kind) {
+      case 'move':
+        requestFocus(() => resolveMoveButton(focusTarget.itemId, focusTarget.direction));
+        break;
+      case 'grip':
+        requestFocus(() => resolveGripButton(focusTarget.itemId));
+        break;
+      case 'save':
+        requestFocus(() => saveButtonRef.current);
+        break;
+      case 'return':
+        onRequestReturnFocus();
+        break;
+    }
+  }, [
+    focusReconciliation,
+    onRequestReturnFocus,
+    requestFocus,
+    resolveGripButton,
+    resolveMoveButton,
+    takeRestoredItemFocus,
+  ]);
+
+  useLayoutEffect(() => {
+    const saveFailureWasCleared = previousSaveFailedRef.current && !saveFailed;
+    previousSaveFailedRef.current = saveFailed;
+    const lastFocusedElement = lastFocusedElementRef.current;
+    if (
+      saveFailureWasCleared &&
+      document.activeElement === document.body &&
+      lastFocusedElement?.matches('[data-checklist-order-retry]') &&
+      !lastFocusedElement.isConnected
+    ) {
+      requestFocus(() => saveButtonRef.current);
+    }
+  }, [requestFocus, saveFailed]);
 
   useLayoutEffect(() => {
     const firstId = initialFirstIdRef.current;
@@ -131,6 +367,7 @@ export function ChecklistReorder({
     const position = nextIds.indexOf(itemId);
     if (!item || position < 0) return;
     setOrderedIds(nextIds);
+    if (sameOrder(nextIds, baselineIds)) setSaveFailed(false);
     setAnnouncement(`Moved ${item.title} to position ${position + 1} of ${nextIds.length}`);
   }
 
@@ -173,7 +410,51 @@ export function ChecklistReorder({
   }
 
   return (
-    <div ref={rootRef} className="space-y-3" aria-label="Reorder checklist">
+    <div
+      ref={rootRef}
+      className="space-y-3"
+      aria-label="Reorder checklist"
+      onFocusCapture={(event) => {
+        if (!(event.target instanceof HTMLElement)) {
+          lastFocusedElementRef.current = null;
+          lastFocusedControlRef.current = null;
+          return;
+        }
+        lastFocusedElementRef.current = event.target;
+        const row = event.target.closest<HTMLElement>('[data-checklist-reorder-item]');
+        const itemId = Number(row?.dataset.checklistReorderItem);
+        if (!row || !Number.isInteger(itemId)) {
+          lastFocusedControlRef.current = null;
+          return;
+        }
+        const direction =
+          event.target.closest<HTMLElement>('[data-checklist-move]')?.dataset.checklistMove;
+        if (direction === 'up' || direction === 'down') {
+          lastFocusedControlRef.current = { itemId, kind: 'move', direction };
+        } else if (event.target.closest('button[aria-label^="Reorder checklist item "]')) {
+          lastFocusedControlRef.current = { itemId, kind: 'grip' };
+        } else {
+          lastFocusedControlRef.current = null;
+        }
+      }}
+      onBlurCapture={(event) => {
+        const nextTarget = event.relatedTarget;
+        const nextRow =
+          nextTarget instanceof Element
+            ? nextTarget.closest<HTMLElement>('[data-checklist-reorder-item]')
+            : null;
+        if (!nextRow || !rootRef.current?.contains(nextRow)) {
+          lastFocusedControlRef.current = null;
+        }
+        if (nextTarget !== null) {
+          if (!(nextTarget instanceof Node) || !rootRef.current?.contains(nextTarget)) {
+            lastFocusedElementRef.current = null;
+          }
+        } else if (event.target === lastFocusedElementRef.current && event.target.isConnected) {
+          lastFocusedElementRef.current = null;
+        }
+      }}
+    >
       <ul className="divide-y divide-border" aria-label="Checklist reorder draft">
         {orderedIds.map((id, index) => {
           const item = itemById.get(id);
@@ -249,6 +530,7 @@ export function ChecklistReorder({
           <p>Could not save checklist order.</p>
           <button
             type="button"
+            data-checklist-order-retry
             aria-disabled={pending || undefined}
             onClick={retryOrder}
             className="rounded-md border border-border px-3 py-1.5 font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
@@ -261,9 +543,8 @@ export function ChecklistReorder({
         <button
           ref={saveButtonRef}
           type="button"
-          aria-disabled={pending || undefined}
+          aria-disabled={!dirty || pending || undefined}
           onClick={() => void saveFromButton()}
-          disabled={!dirty}
           className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         >
           {pending ? 'Saving…' : 'Save checklist order'}
