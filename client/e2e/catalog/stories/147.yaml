@@ -1,0 +1,7 @@
+issue: 147
+title: '[Bug] Authentication text contrast'
+snapshotAt: 2027-01-01
+criteria:
+  - id: BUG-147.1
+    text: Login and Register text meets at least 4.5:1 contrast in light and dark themes.
+    level: e2e

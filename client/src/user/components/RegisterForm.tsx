@@ -190,7 +190,7 @@ export function RegisterForm() {
       <div className="w-full">
         <div className="relative flex items-center justify-center my-6">
           <span className="absolute inset-x-0 h-px bg-border"></span>
-          <span className="relative bg-background px-3 text-xs text-muted-foreground/60 uppercase tracking-widest font-mono">
+          <span className="relative bg-background px-3 text-xs text-muted-foreground uppercase tracking-widest font-mono">
             or
           </span>
         </div>
@@ -206,7 +206,7 @@ export function RegisterForm() {
       </div>
 
       {/* Footer Links */}
-      <div className="flex items-center justify-center gap-8 mt-12 mb-2 font-mono text-[10px] text-muted-foreground/50 tracking-widest uppercase">
+      <div className="flex items-center justify-center gap-8 mt-12 mb-2 font-mono text-[10px] text-muted-foreground tracking-widest uppercase">
         <a href="/privacy" className="hover:text-foreground transition-colors">
           Privacy
         </a>

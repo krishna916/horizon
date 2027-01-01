@@ -1,0 +1,9 @@
+issue: 134
+title: '[Bug] Focus ring contrast'
+snapshotAt: 2027-01-01
+criteria:
+  - id: BUG-134.1
+    text: >-
+      Keyboard focus indicators on sidebar navigation links, the Notifications button, Task rows,
+      and Note card links meet at least 3:1 contrast in light and dark themes.
+    level: e2e

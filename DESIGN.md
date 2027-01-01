@@ -7,9 +7,11 @@ colors:
   background: "oklch(1 0 0)"
   foreground: "oklch(0.145 0 0)"
   muted: "oklch(0.97 0 0)"
-  muted-foreground: "oklch(0.556 0 0)"
+  muted-foreground: "oklch(0.52 0 0)"
   border: "oklch(0.922 0 0)"
-  destructive: "oklch(0.577 0.245 27.325)"
+  ring: "oklch(0.62 0 0)"
+  sidebar-ring: "oklch(0.62 0 0)"
+  destructive: "oklch(0.51 0.2 27.325)"
 typography:
   display:
     fontFamily: "Geist Variable, sans-serif"
@@ -76,7 +78,9 @@ Zinc & Paper: A high-contrast grayscale palette with stark white and near-black.
 - **Page Background** (`oklch(1 0 0)`): The stark white canvas.
 - **Primary Ink** (`oklch(0.145 0 0)`): Near-black text for maximum readability and crisp contrast.
 - **Muted Surface** (`oklch(0.97 0 0)`): Secondary backgrounds for secondary panels or inactive elements.
+- **Muted Foreground** (`oklch(0.52 0 0)`): Secondary text that keeps strong contrast on paper and muted surfaces.
 - **Subtle Border** (`oklch(0.922 0 0)`): Structural dividers that define regions without calling attention to themselves.
+- **Destructive** (`oklch(0.51 0.2 27.325)`): Semantic red for destructive actions and errors.
 
 ### Named Rules
 **The Content First Rule.** The interface itself is grayscale so that user content can be the only source of true color. Do not use color for decoration, only for semantic meaning (like destructive actions).
@@ -127,7 +131,7 @@ Quiet and purposeful. Components recede into the background, allowing content to
 
 ### Inputs / Fields
 - **Style:** Flat, transparent or subtle background with a 1px border.
-- **Focus:** Crisp outline ring (`oklch(0.708 0 0)`) without glow or blur.
+- **Focus:** Crisp outline ring without glow or blur. `--ring` and `--sidebar-ring` use `oklch(0.62 0 0)` in light theme and `oklch(0.6 0 0)` in dark theme.
 
 ### Iconography Philosophy
 Icons support recognition rather than decoration. Prefer simple outlined icons with consistent stroke weight. Pair icons with labels whenever practical, and avoid icon-only actions unless they are universally understood.
