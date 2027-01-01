@@ -32,6 +32,7 @@ function textDocument(text: string): Record<string, unknown> {
 }
 
 const DESTRUCTIVE_BUTTON_SELECTOR = '[data-slot="button"][data-variant="destructive"]';
+const NOTES_CHUNK = '**/assets/notes.index-*.js';
 
 function nameStartingWith(value: string): RegExp {
   const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -166,6 +167,20 @@ const STATES: readonly AxeState[] = [
       });
       await expect(retry).toBeVisible();
       await expect(retry).toBeFocused();
+    },
+  },
+  {
+    name: 'route error screen',
+    setup: async ({ page }) => {
+      await page.route(NOTES_CHUNK, (route) => route.abort());
+      await page.goto('/notes');
+      await expect(
+        page.getByRole('main').getByRole('heading', {
+          name: "This page couldn't load",
+          level: 1,
+          exact: true,
+        })
+      ).toBeFocused();
     },
   },
   {
@@ -368,7 +383,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     test.use({ colorScheme });
 
     for (const state of STATES) {
-      // @covers BUG-147.1, BUG-148.1, BUG-149.1
+      // @covers BUG-147.1, BUG-148.1, BUG-149.1, BUG-171.1
       test(`has no untracked axe violations on ${state.name}`, async ({ api, page }) => {
         await state.setup({ api, page });
         await expectUiInvariants(page, {

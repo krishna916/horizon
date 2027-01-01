@@ -5,6 +5,7 @@ import { ThemeProvider } from '@/components/theme-provider';
 import { AuthSessionProvider } from '@/user/session/AuthSessionProvider';
 import { SessionOwnedTree } from '@/app/SessionOwnedTree';
 import { NoteDraftRecoveryProvider } from '@/note/NoteDraftRecoveryProvider';
+import { RouteErrorScreen } from '@/app/RouteErrorScreen';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -20,6 +21,7 @@ const router = createRouter({
   context: {
     queryClient,
   },
+  defaultErrorComponent: RouteErrorScreen,
 });
 
 declare module '@tanstack/react-router' {
