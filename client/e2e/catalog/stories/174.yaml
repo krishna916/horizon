@@ -12,3 +12,7 @@ criteria:
       The Note page does not scroll the document at 360px tall while a save-conflict message is
       showing.
     level: e2e
+  - id: BUG-174.3
+    text: >-
+      The Notes list page, in Cards and List views, does not scroll the document at 360px tall.
+    level: e2e

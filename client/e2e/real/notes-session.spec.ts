@@ -1293,6 +1293,50 @@ for (const pageKind of ['existing', 'new'] as const) {
 }
 
 test(
+  'keeps the Notes list inside the window in Cards and List views at all viewport sizes',
+  { tag: ['@BUG-174.3'] },
+  async ({ api, page }) => {
+    await api.createNote({ title: 'T6 first Note' });
+    await api.createNote({ title: 'T6 second Note' });
+    await api.createNote({ title: 'T6 third Note' });
+    await page.goto('/notes');
+    await expect(
+      page.getByRole('main').getByRole('heading', { name: 'Notes', exact: true })
+    ).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after opening the Notes list with three seeded Notes',
+      allowBodyFocus: true,
+    });
+
+    const cardsButton = page.getByRole('button', { name: 'Cards', exact: true });
+    const listButton = page.getByRole('button', { name: 'List', exact: true });
+    for (const [width, height] of NOTE_DIALOG_VIEWPORTS) {
+      await page.setViewportSize({ width, height });
+      await expectUiInvariants(page, {
+        step: `Notes list after setting the viewport to ${width}×${height}`,
+        allowBodyFocus: true,
+      });
+
+      await cardsButton.click();
+      await expect(cardsButton).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('list', { name: 'Notes cards' }).getByRole('link')).toHaveCount(
+        3
+      );
+      await expectUiInvariants(page, {
+        step: `Notes Cards view at ${width}×${height}`,
+      });
+
+      await listButton.click();
+      await expect(listButton).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('list', { name: 'Notes list' }).getByRole('link')).toHaveCount(3);
+      await expectUiInvariants(page, {
+        step: `Notes List view at ${width}×${height}`,
+      });
+    }
+  }
+);
+
+test(
   'keeps default Note sign-out buttons inside the guard on one line at each width',
   { tag: ['@BUG-145.4'] },
   async ({ api, page }) => {

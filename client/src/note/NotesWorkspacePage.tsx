@@ -235,7 +235,7 @@ function ViewControls({
   readonly setView: (view: NoteViewMode) => void;
 }) {
   return (
-    <fieldset className="inline-flex w-fit rounded-md border border-border p-1">
+    <fieldset className="relative inline-flex w-fit rounded-md border border-border p-1">
       <legend className="sr-only">Note view</legend>
       <button
         type="button"
