@@ -1,0 +1,14 @@
+issue: 174
+title: '[Bug] Note page scrolls the whole document at 360px tall'
+snapshotAt: 2027-01-01
+criteria:
+  - id: BUG-174.1
+    text: >-
+      The Note page does not scroll the document at 360px tall with no prompt, the leave prompt,
+      or the sign-out prompt open.
+    level: e2e
+  - id: BUG-174.2
+    text: >-
+      The Note page does not scroll the document at 360px tall while a save-conflict message is
+      showing.
+    level: e2e

@@ -58,14 +58,8 @@ export async function expectVisibleInViewport(
     .toBe(true);
 }
 
-/**
- * Layout invariants for a settled step. Below 400px of height the Notes pages already overflow
- * the document by 30 to 60px when idle (a layout issue outside #144), so only the focus
- * assertions run there; the focus guard still runs at every other height.
- */
+/** Layout invariants for a settled step. */
 export async function expectNotesUiInvariants(page: Page, step: string): Promise<void> {
-  const height = page.viewportSize()?.height ?? 900;
-  if (height < 400) return;
   await expectUiInvariants(page, { step });
 }
 
