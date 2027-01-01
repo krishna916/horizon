@@ -1,0 +1,22 @@
+issue: 183
+title: '[Bug] Remaining focus indicators below 3:1 (menus, Tag options, red and shared Buttons)'
+snapshotAt: 2027-01-01
+criteria:
+  - id: BUG-183.1
+    text: >-
+      Keyboard focus on Note and Task action menu items shows an indicator of at
+      least 3:1 in light and dark.
+    level: e2e
+  - id: BUG-183.2
+    text: >-
+      The Tag suggestion highlighted with the arrow keys is visibly marked with
+      an indicator of at least 3:1 in light and dark.
+    level: e2e
+  - id: BUG-183.3
+    text: >-
+      Keyboard focus on the shared outline Button and the red Button shows an
+      indicator of at least 3:1 in light and dark.
+    level: e2e
+  - id: BUG-183.4
+    text: Red Button text on hover reaches 4.5:1 in light and dark.
+    level: e2e
