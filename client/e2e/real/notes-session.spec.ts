@@ -969,6 +969,11 @@ test.describe('BUG-145.1 Note sign-out guard placement', { tag: ['@BUG-145.1'] }
           height,
           `Note sign-out guard at ${width}×${height}`
         );
+        await expectUiInvariants(page, {
+          step: `Note sign-out guard at ${width}×${height}`,
+          allowBodyFocus: true,
+          clockControlled: true,
+        });
         await page.setViewportSize({ width, height: 600 });
         await expectUiInvariants(page, {
           step: `after restoring the Note sign-out guard to ${width}×600`,
@@ -1104,6 +1109,11 @@ test(
           height,
           `Note leave guard at ${width}×${height}`
         );
+        await expectUiInvariants(page, {
+          step: `Note leave guard at ${width}×${height}`,
+          allowBodyFocus: true,
+          clockControlled: true,
+        });
         await page.setViewportSize({ width, height: 600 });
         await expectUiInvariants(page, {
           step: `after restoring the Note leave guard to ${width}×600`,
@@ -1176,10 +1186,11 @@ test(
   }
 );
 
-// Known defect #174: Note pages at desktop widths overflow the document at 360px tall.
+// BUG-174.1: an open prompt must not make the Note page overflow the document at 360px tall.
 for (const width of [768, 1280] as const) {
-  test.fail(
-    `Known defect #174: Note leave page overflow at ${width}×360`,
+  test(
+    `keeps the Note page inside the window at ${width}×360 with the leave prompt open`,
+    { tag: ['@BUG-174.1'] },
     async ({ api, page }) => {
       await page.setViewportSize({ width, height: 600 });
       const seeded = await api.createNote({ title: `Note leave overflow at ${width}px` });
@@ -1217,10 +1228,11 @@ for (const width of [768, 1280] as const) {
   );
 }
 
-// Known defect #174: Note pages at desktop widths overflow the document at 360px tall.
+// BUG-174.1: an open prompt must not make the Note page overflow the document at 360px tall.
 for (const width of [768, 1280] as const) {
-  test.fail(
-    `Known defect #174: Note sign-out page overflow at ${width}×360`,
+  test(
+    `keeps the Note page inside the window at ${width}×360 with the sign-out prompt open`,
+    { tag: ['@BUG-174.1'] },
     async ({ api, page }) => {
       await page.setViewportSize({ width, height: 600 });
       const seeded = await api.createNote({ title: `Note sign-out overflow at ${width}px` });
@@ -1256,6 +1268,73 @@ for (const width of [768, 1280] as const) {
     }
   );
 }
+
+for (const pageKind of ['existing', 'new'] as const) {
+  for (const [width, height] of NOTE_DIALOG_VIEWPORTS) {
+    test(
+      `keeps the ${pageKind} Note page inside the window at ${width}×${height} with no prompt`,
+      { tag: ['@BUG-174.1'] },
+      async ({ api, page }) => {
+        if (pageKind === 'existing') {
+          const seeded = await api.createNote({ title: `Note geometry at ${width}×${height}` });
+          await page.goto(`/notes/${seeded.id}`);
+        } else {
+          await page.goto('/notes/new');
+        }
+        await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toBeVisible();
+        await page.setViewportSize({ width, height });
+        await expectUiInvariants(page, {
+          step: `after opening the ${pageKind} Note page at ${width}×${height} with no prompt`,
+          allowBodyFocus: true,
+        });
+      }
+    );
+  }
+}
+
+test(
+  'keeps the Notes list inside the window in Cards and List views at all viewport sizes',
+  { tag: ['@BUG-174.3'] },
+  async ({ api, page }) => {
+    await api.createNote({ title: 'T6 first Note' });
+    await api.createNote({ title: 'T6 second Note' });
+    await api.createNote({ title: 'T6 third Note' });
+    await page.goto('/notes');
+    await expect(
+      page.getByRole('main').getByRole('heading', { name: 'Notes', exact: true })
+    ).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'after opening the Notes list with three seeded Notes',
+      allowBodyFocus: true,
+    });
+
+    const cardsButton = page.getByRole('button', { name: 'Cards', exact: true });
+    const listButton = page.getByRole('button', { name: 'List', exact: true });
+    for (const [width, height] of NOTE_DIALOG_VIEWPORTS) {
+      await page.setViewportSize({ width, height });
+      await expectUiInvariants(page, {
+        step: `Notes list after setting the viewport to ${width}×${height}`,
+        allowBodyFocus: true,
+      });
+
+      await cardsButton.click();
+      await expect(cardsButton).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('list', { name: 'Notes cards' }).getByRole('link')).toHaveCount(
+        3
+      );
+      await expectUiInvariants(page, {
+        step: `Notes Cards view at ${width}×${height}`,
+      });
+
+      await listButton.click();
+      await expect(listButton).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('list', { name: 'Notes list' }).getByRole('link')).toHaveCount(3);
+      await expectUiInvariants(page, {
+        step: `Notes List view at ${width}×${height}`,
+      });
+    }
+  }
+);
 
 test(
   'keeps default Note sign-out buttons inside the guard on one line at each width',

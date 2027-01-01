@@ -615,6 +615,10 @@ for (const [index, [width, height]] of NOTE_DIALOG_VIEWPORTS.entries()) {
           height,
           `${choice} confirmation at ${width}×${height}`
         );
+        await expectUiInvariants(page, {
+          step: `while the ${choice} confirmation is open at ${width}×${height}`,
+          allowBodyFocus: true,
+        });
         await page.setViewportSize({ width, height: setupHeight });
         await expectUiInvariants(page, {
           step: `after restoring the ${choice} confirmation to ${width}×${setupHeight}`,
@@ -688,10 +692,11 @@ for (const [index, [width, height]] of NOTE_DIALOG_VIEWPORTS.entries()) {
   );
 }
 
-// Known defect #174: the Note page overflows the document at 360px tall when the conflict message appears.
+// BUG-174.2: the conflict message must not make the Note page overflow the document at 360px tall.
 for (const width of [390, 768, 1280] as const) {
-  test.fail(
-    `Known defect #174: conflict message page overflow at ${width}×360`,
+  test(
+    `keeps the Note page inside the window at ${width}×360 with the conflict message`,
+    { tag: ['@BUG-174.2'] },
     async ({ page, api }) => {
       await page.setViewportSize({ width, height: 600 });
       const seeded = await api.createNote({ title: `Conflict overflow at ${width}px` });
