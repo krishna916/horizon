@@ -1,0 +1,28 @@
+issue: 171
+title: "[Bug] A page crash shows the router's default 'Something went wrong!' screen"
+snapshotAt: 2027-01-01
+criteria:
+  - id: BUG-171.1
+    text: >-
+      A page whose code fails to load shows "This page couldn't load" inside the app shell with
+      focus on its heading, and never the router's default screen or raw error text.
+    level: e2e
+  - id: BUG-171.2
+    text: >-
+      "Reload page" reloads and, once the file loads, shows the page; "Go to Home" shows Home with
+      focus on its heading; the sidebar and Back/Forward still work from the error screen.
+    level: e2e
+  - id: BUG-171.3
+    text: >-
+      A crash while a page renders shows the same screen, with the error logged to the console and
+      not shown.
+    level: any
+  - id: BUG-171.4
+    text: >-
+      If the app frame itself fails, the screen fills the window with the same copy and actions.
+    level: e2e
+  - id: BUG-171.5
+    text: >-
+      When a page's code file fails once, the router's existing automatic reload retries it and
+      shows the page after the file loads.
+    level: e2e
