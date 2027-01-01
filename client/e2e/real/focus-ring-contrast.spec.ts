@@ -307,7 +307,11 @@ async function expectFocusIndicatorContrast(
     .toMatchObject({ passes: true });
 }
 
-async function expectNoInsetRing(target: Locator, step: string): Promise<void> {
+async function expectInsetRingState(
+  target: Locator,
+  step: string,
+  expected: boolean
+): Promise<void> {
   await expect
     .poll(
       async () =>
@@ -315,16 +319,21 @@ async function expectNoInsetRing(target: Locator, step: string): Promise<void> {
           const shadowLayers = getComputedStyle(element).boxShadow.split(/,(?![^()]*\))/);
           return shadowLayers.some((layer) => {
             if (!layer.trim().split(/\s+/).includes('inset')) return false;
-            const lengths = layer.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:px)?/g) ?? [];
+            const geometry = layer.replace(/[a-z-]+\([^()]*\)/gi, '');
+            const lengths = geometry.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:px)?/g) ?? [];
             return Number.parseFloat(lengths[3] ?? '0') >= 2;
           });
         }),
       { message: step }
     )
-    .toBe(false);
+    .toBe(expected);
 }
 
-async function expectRedButtonHoverTextContrast(target: Locator, step: string): Promise<void> {
+async function expectRedButtonHoverTextContrast(
+  target: Locator,
+  step: string,
+  restingBackground: string
+): Promise<void> {
   const hoverTint = await target.evaluate(async (element) => {
     await Promise.all(
       element.getAnimations().map((animation) => animation.finished.catch(() => undefined))
@@ -342,6 +351,48 @@ async function expectRedButtonHoverTextContrast(target: Locator, step: string): 
       { message: step + ': wait for the computed hover tint' }
     )
     .toEqual({ hovered: true, background: hoverTint });
+
+  expect(hoverTint, step + ': the hover background should differ from rest').not.toBe(
+    restingBackground
+  );
+  const isDestructiveTint = await target.evaluate((element) => {
+    interface Pixel {
+      readonly red: number;
+      readonly green: number;
+      readonly blue: number;
+      readonly alpha: number;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Could not create a canvas for CSS color conversion.');
+    const paintContext: CanvasRenderingContext2D = context;
+
+    function paintColor(cssColor: string): Pixel {
+      if (!CSS.supports('color', cssColor)) {
+        throw new Error('The browser could not parse computed color ' + cssColor + '.');
+      }
+      paintContext.clearRect(0, 0, 1, 1);
+      paintContext.fillStyle = cssColor;
+      paintContext.fillRect(0, 0, 1, 1);
+      const [red, green, blue, alpha] = paintContext.getImageData(0, 0, 1, 1).data;
+      return {
+        red: (red ?? 0) / 255,
+        green: (green ?? 0) / 255,
+        blue: (blue ?? 0) / 255,
+        alpha: (alpha ?? 0) / 255,
+      };
+    }
+
+    // A 10-15% tint loses precision when painted, so check its shape, not exact channels.
+    const tint = paintColor(getComputedStyle(element).backgroundColor);
+    return (
+      tint.alpha > 0 && tint.alpha < 1 && tint.red > tint.green + 0.2 && tint.red > tint.blue + 0.2
+    );
+  });
+  expect(isDestructiveTint, step + ': the hover background should remain a red tint').toBe(true);
 
   const contrast = await target.evaluate((element) => {
     interface Pixel {
@@ -846,9 +897,15 @@ for (const colorScheme of ['light', 'dark'] as const) {
         await expect(firstOption).toHaveAttribute('aria-selected', 'false');
         await expect(secondOption).toHaveAttribute('aria-selected', 'true');
         await expect(tagInput).toBeFocused();
-        await expectNoInsetRing(
+        await expectInsetRingState(
+          secondOption,
+          colorScheme + ': the highlighted second Tag suggestion has its ring',
+          true
+        );
+        await expectInsetRingState(
           firstOption,
-          colorScheme + ': the first Tag suggestion loses its ring'
+          colorScheme + ': the first Tag suggestion loses its ring',
+          false
         );
         await expectFocusIndicatorContrast(
           secondOption,
@@ -979,13 +1036,17 @@ for (const colorScheme of ['light', 'dark'] as const) {
           noteTitle,
           colorScheme + ': red Button hover on bg-background'
         );
+        const restingBackground = await confirmation.confirm.evaluate(
+          (element) => getComputedStyle(element).backgroundColor
+        );
         await confirmation.confirm.hover();
         await expectUiInvariants(page, {
           step: colorScheme + ': after hovering the bg-background red Button',
         });
         await expectRedButtonHoverTextContrast(
           confirmation.confirm,
-          colorScheme + ': red Button hover on bg-background'
+          colorScheme + ': red Button hover on bg-background',
+          restingBackground
         );
         await expectUiInvariants(page, {
           step: colorScheme + ': after the bg-background hover tint settled',
@@ -1020,11 +1081,18 @@ for (const colorScheme of ['light', 'dark'] as const) {
             name: 'Remove file',
             exact: true,
           });
+          const restingBackground = await removeFile.evaluate(
+            (element) => getComputedStyle(element).backgroundColor
+          );
           await removeFile.hover();
           await expectUiInvariants(page, {
             step: 'after hovering the dark bg-card red Button',
           });
-          await expectRedButtonHoverTextContrast(removeFile, 'dark: red Button hover on bg-card');
+          await expectRedButtonHoverTextContrast(
+            removeFile,
+            'dark: red Button hover on bg-card',
+            restingBackground
+          );
           await expectUiInvariants(page, {
             step: 'after the dark bg-card hover tint settled',
           });
