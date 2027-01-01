@@ -67,7 +67,7 @@ test('renders the fixed recovery copy and actions without exposing the error', a
   expect(consoleError).toHaveBeenCalledWith(error);
 });
 
-// @covers BUG-171.3
+// @covers BUG-171.2
 test('Reload page calls window.location.reload', async () => {
   renderRouteError();
   const reloadButton = await screen.findByRole('button', { name: 'Reload page' });
@@ -81,7 +81,7 @@ test('Reload page calls window.location.reload', async () => {
   expect(reload).toHaveBeenCalledTimes(1);
 });
 
-// @covers BUG-171.3
+// @covers BUG-171.2
 test('Go to Home navigates to the root route', async () => {
   const { router } = renderRouteError();
 

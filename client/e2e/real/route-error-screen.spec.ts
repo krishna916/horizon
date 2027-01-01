@@ -1,10 +1,12 @@
 import type { Locator, Page, Route } from '@playwright/test';
 import { expect, test } from '../support/fixtures';
 import { pressAndExpectFocus } from '../support/keyboard';
+import { taskOpenerName, uniqueTitle } from '../support/task-visibility';
 import { expectUiInvariants } from '../support/ui-invariants';
 
 const NOTES_CHUNK = '**/assets/notes.index-*.js';
 const LOGIN_CHUNK = '**/assets/login-*.js';
+const TASK_DETAIL_CHUNK = '**/assets/tasks._id-*.js';
 const APP_SHELL_CHUNKS = '**/assets/_authenticated-*.js';
 const ERROR_DESCRIPTION =
   "Something went wrong. Changes on this page that weren't saved yet may be lost.";
@@ -45,20 +47,18 @@ async function keepAssetFailing(page: Page, pattern: string): Promise<() => Prom
   return async () => page.unroute(pattern, handler);
 }
 
-async function expectRouteErrorScreen(
-  page: Page,
-  step: string
-): Promise<{
+interface RouteErrorControls {
   readonly heading: Locator;
   readonly reload: Locator;
   readonly goHome: Locator;
-}> {
+}
+
+async function expectRouteErrorContent(page: Page): Promise<RouteErrorControls> {
   const heading = routeErrorHeading(page);
   const reload = page.getByRole('button', { name: 'Reload page', exact: true });
   const goHome = page.getByRole('button', { name: 'Go to Home', exact: true });
 
   await expect(heading).toBeVisible();
-  await expect(heading).toBeFocused();
   // text-3xl is 1.875rem; the unlayered global h1 rule (56px / 36px) must not win.
   await expect
     .poll(() =>
@@ -78,9 +78,33 @@ async function expectRouteErrorScreen(
   await expect(page.getByText(/failed to fetch dynamically imported module/i)).toHaveCount(0);
   await expect(page.locator('main h1')).toHaveCount(1);
   await expect(page.locator('pre')).toHaveCount(0);
-  await expectUiInvariants(page, { step });
 
   return { heading, reload, goHome };
+}
+
+async function expectRouteErrorScreen(page: Page, step: string): Promise<RouteErrorControls> {
+  const controls = await expectRouteErrorContent(page);
+  await expect(controls.heading).toBeFocused();
+  await expectUiInvariants(page, { step });
+  return controls;
+}
+
+async function expectRecoveryControlsInViewport(
+  page: Page,
+  controls: RouteErrorControls,
+  step: string
+): Promise<void> {
+  const elements: readonly (readonly [string, Locator])[] = [
+    ['error heading', controls.heading],
+    ['Reload page', controls.reload],
+    ['Go to Home', controls.goHome],
+  ];
+
+  for (const [name, element] of elements) {
+    await element.scrollIntoViewIfNeeded();
+    await expect(element).toBeInViewport({ ratio: 1 });
+    await expectUiInvariants(page, { step: `${step}: ${name} scrolled into view` });
+  }
 }
 
 async function enterNotesErrorFromTasks(page: Page, step: string): Promise<() => Promise<void>> {
@@ -241,6 +265,37 @@ test(
   }
 );
 
+test(
+  'BUG-171.2 preserves sidebar focus when the Notes error screen returns after its automatic reload',
+  { tag: ['@BUG-171.2'] },
+  async ({ owner, page }) => {
+    void owner;
+    const releaseFailure = await enterNotesErrorFromTasks(
+      page,
+      'initial Notes failure before checking preserved focus'
+    );
+    try {
+      const tasksLink = page.getByRole('link', { name: 'Tasks', exact: true }).first();
+      await tasksLink.click();
+      await expect(tasksHeading(page)).toBeVisible();
+      await expect(tasksLink).toBeFocused();
+      await expectUiInvariants(page, {
+        step: 'Tasks focused after leaving the first Notes failure',
+      });
+
+      const notesLink = page.getByRole('link', { name: 'Notes', exact: true }).first();
+      await notesLink.click();
+      await expectRouteErrorContent(page);
+      await expect(notesLink).toBeFocused();
+      await expectUiInvariants(page, {
+        step: 'Notes route error returned without stealing sidebar focus',
+      });
+    } finally {
+      await releaseFailure();
+    }
+  }
+);
+
 for (const viewport of VIEWPORTS) {
   test(
     `BUG-171.1 and BUG-171.2 keep the error screen usable at ${viewport.width}x${viewport.height}`,
@@ -254,7 +309,15 @@ for (const viewport of VIEWPORTS) {
         allowBodyFocus: true,
       });
       await page.goto('/notes');
-      await expectRouteErrorScreen(page, `route error at ${viewport.width}x${viewport.height}`);
+      const errorScreen = await expectRouteErrorScreen(
+        page,
+        `route error at ${viewport.width}x${viewport.height}`
+      );
+      await expectRecoveryControlsInViewport(
+        page,
+        errorScreen,
+        `shell viewport ${viewport.width}x${viewport.height}`
+      );
       const main = page.getByRole('main');
       if (viewport.height === 600 || viewport.height === 900) {
         const { scrollHeight, clientHeight } = await main.evaluate((element) => ({
@@ -376,9 +439,14 @@ for (const viewport of VIEWPORTS) {
         allowBodyFocus: true,
       });
       await page.goto('/login');
-      await expectRouteErrorScreen(
+      const errorScreen = await expectRouteErrorScreen(
         page,
         `Login chunk error at ${viewport.width}x${viewport.height}`
+      );
+      await expectRecoveryControlsInViewport(
+        page,
+        errorScreen,
+        `full-window Login viewport ${viewport.width}x${viewport.height}`
       );
       await expect(page.getByRole('complementary', { name: 'Navigation sidebar' })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Open navigation', exact: true })).toHaveCount(
@@ -391,6 +459,46 @@ for (const viewport of VIEWPORTS) {
     }
   );
 }
+
+test(
+  'BUG-171.1 shows a failed Task detail page inside the Tasks layout',
+  { tag: ['@BUG-171.1'] },
+  async ({ api, page }) => {
+    const task = await api.createTask({ title: uniqueTitle('Task detail route error') });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expectUiInvariants(page, {
+      step: 'after setting the Task detail route error viewport',
+      allowBodyFocus: true,
+    });
+    await page.route(TASK_DETAIL_CHUNK, (route) => route.abort());
+    await page.goto('/tasks');
+
+    const taskOpener = page.getByRole('button', { name: taskOpenerName(task) });
+    await expect(taskOpener).toBeVisible();
+    await expectUiInvariants(page, {
+      step: 'Task row loaded before opening the full detail page',
+      allowBodyFocus: true,
+    });
+    await taskOpener.click();
+
+    const openFullPage = page.getByRole('button', { name: 'Open full page', exact: true });
+    await expect(openFullPage).toBeVisible();
+    await expectUiInvariants(page, { step: 'Task detail pane opened from the Tasks list' });
+    await openFullPage.click();
+
+    const { heading } = await expectRouteErrorScreen(page, 'Task detail route chunk failure');
+    await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
+    await expect(heading).toBeInViewport({ ratio: 1 });
+
+    const main = page.getByRole('main');
+    const { scrollHeight, clientHeight } = await main.evaluate((element) => ({
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+    }));
+    expect(scrollHeight).toBeLessThanOrEqual(clientHeight + 1);
+    await expectUiInvariants(page, { step: 'Task route error inside the Tasks layout' });
+  }
+);
 
 test(
   'BUG-171.4 fills the window when the AppShell chunk fails',
