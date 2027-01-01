@@ -55,7 +55,7 @@ export function BrandPanel({ variant = 'light' }: BrandPanelProps) {
         <div className={`w-12 h-px mb-4 ${isDark ? 'bg-zinc-800' : 'bg-border'}`}></div>
         <span
           className={`font-mono text-xs uppercase tracking-widest ${
-            isDark ? 'text-zinc-500' : 'text-muted-foreground/60'
+            isDark ? 'text-zinc-400' : 'text-muted-foreground'
           }`}
         >
           {isDark ? 'VER. 2.4.0 © 2024' : 'Designed for deep work.'}

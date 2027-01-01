@@ -3,7 +3,6 @@ import type { Page } from '@playwright/test';
 import type { createApi } from '../support/api';
 import { TEXT_FILE } from '../support/files';
 import { expect, test } from '../support/fixtures';
-import type { AxeExclusion } from '../support/axe';
 import { expectNoAxeViolations } from '../support/axe';
 import { expectUiInvariants } from '../support/ui-invariants';
 import { taskOpenerName } from '../support/task-visibility';
@@ -19,7 +18,6 @@ interface AxeState {
   readonly name: string;
   readonly setup: (context: AxeContext) => Promise<void>;
   readonly allowBodyFocus?: true;
-  readonly exclusions?: readonly AxeExclusion[];
 }
 
 function uniqueTitle(label: string): string {
@@ -33,71 +31,7 @@ function textDocument(text: string): Record<string, unknown> {
   };
 }
 
-const COLOR_CONTRAST = ['color-contrast'] as const;
-
-const AUTH_PAGE_EXCLUSIONS: readonly AxeExclusion[] = [
-  {
-    selector: 'div:has(> a[href="/help"]) > a[href="/privacy"]',
-    rules: COLOR_CONTRAST,
-    issue: 147,
-  },
-  {
-    selector: 'div:has(> a[href="/help"]) > a[href="/terms"]',
-    rules: COLOR_CONTRAST,
-    issue: 147,
-  },
-  {
-    selector: 'div:has(> a[href="/help"]) > a[href="/help"]',
-    rules: COLOR_CONTRAST,
-    issue: 147,
-  },
-  {
-    selector: 'span[class~="text-zinc-500"]',
-    rules: COLOR_CONTRAST,
-    issue: 147,
-  },
-  {
-    selector: 'ul > li > span:last-child',
-    rules: COLOR_CONTRAST,
-    issue: 147,
-  },
-  {
-    selector: 'div[class~="mt-auto"] > span[class~="text-muted-foreground/60"]',
-    rules: COLOR_CONTRAST,
-    issue: 147,
-  },
-];
-
-const REGISTER_PAGE_EXCLUSIONS: readonly AxeExclusion[] = [
-  ...AUTH_PAGE_EXCLUSIONS,
-  {
-    selector: 'div[class~="relative"] > span[class~="text-muted-foreground/60"]',
-    rules: COLOR_CONTRAST,
-    issue: 147,
-  },
-];
-
-const PROFILE_LABEL_EXCLUSION: AxeExclusion = {
-  selector: 'span[class~="text-[10px]"][class~="text-muted-foreground"]:has(+ span[title])',
-  rules: COLOR_CONTRAST,
-  issue: 148,
-};
-
-const SELECTED_TASK_KEY_EXCLUSION: AxeExclusion = {
-  selector: 'button[aria-pressed="true"] > div > div > span:first-child',
-  rules: COLOR_CONTRAST,
-  issue: 148,
-};
-
 const DESTRUCTIVE_BUTTON_SELECTOR = '[data-slot="button"][data-variant="destructive"]';
-
-const DESTRUCTIVE_BUTTON_EXCLUSION: AxeExclusion = {
-  selector: DESTRUCTIVE_BUTTON_SELECTOR,
-  rules: COLOR_CONTRAST,
-  issue: 149,
-};
-
-const SHELL_EXCLUSIONS: readonly AxeExclusion[] = [PROFILE_LABEL_EXCLUSION];
 
 function nameStartingWith(value: string): RegExp {
   const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -108,7 +42,6 @@ const STATES: readonly AxeState[] = [
   {
     name: 'login',
     allowBodyFocus: true,
-    exclusions: AUTH_PAGE_EXCLUSIONS,
     setup: async ({ page }) => {
       await page.context().clearCookies();
       await page.goto('/login');
@@ -118,7 +51,6 @@ const STATES: readonly AxeState[] = [
   {
     name: 'register',
     allowBodyFocus: true,
-    exclusions: REGISTER_PAGE_EXCLUSIONS,
     setup: async ({ page }) => {
       await page.context().clearCookies();
       await page.goto('/register');
@@ -130,7 +62,6 @@ const STATES: readonly AxeState[] = [
   {
     name: 'Home',
     allowBodyFocus: true,
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ page }) => {
       await page.goto('/');
       await expect(
@@ -141,7 +72,6 @@ const STATES: readonly AxeState[] = [
   {
     name: 'Notes Cards',
     allowBodyFocus: true,
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe Notes Cards');
       await api.createNote({ title, content: textDocument('Cards view content.') });
@@ -153,7 +83,6 @@ const STATES: readonly AxeState[] = [
   },
   {
     name: 'Notes List',
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe Notes List');
       await api.createNote({ title, content: textDocument('List view content.') });
@@ -170,7 +99,6 @@ const STATES: readonly AxeState[] = [
   {
     name: 'Note editor empty',
     allowBodyFocus: true,
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ page }) => {
       await page.goto('/notes/new');
       await expect(page.getByRole('textbox', { name: 'Note title', exact: true })).toBeVisible();
@@ -180,7 +108,6 @@ const STATES: readonly AxeState[] = [
   {
     name: 'Note editor with content',
     allowBodyFocus: true,
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe Note editor');
       const note = await api.createNote({
@@ -196,7 +123,6 @@ const STATES: readonly AxeState[] = [
   },
   {
     name: 'Note guard',
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe Note guard');
       const note = await api.createNote({
@@ -218,7 +144,6 @@ const STATES: readonly AxeState[] = [
   },
   {
     name: 'failed page-change session check',
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 900 });
       await page.goto('/tasks');
@@ -245,7 +170,6 @@ const STATES: readonly AxeState[] = [
   },
   {
     name: 'Note sign-out guard',
-    exclusions: [...SHELL_EXCLUSIONS, DESTRUCTIVE_BUTTON_EXCLUSION],
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe Note sign-out guard');
       const note = await api.createNote({ title });
@@ -271,7 +195,6 @@ const STATES: readonly AxeState[] = [
   },
   {
     name: 'Note conflict confirm',
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe Note conflict confirm');
       const note = await api.createNote({ title });
@@ -302,7 +225,6 @@ const STATES: readonly AxeState[] = [
   },
   {
     name: 'attachment preview dialog',
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe attachment preview');
       const note = await api.createNote({ title, content: textDocument('Preview setup.') });
@@ -322,7 +244,6 @@ const STATES: readonly AxeState[] = [
   },
   {
     name: 'link popup',
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe link popup');
       const note = await api.createNote({
@@ -352,7 +273,6 @@ const STATES: readonly AxeState[] = [
   {
     name: 'Tasks list',
     allowBodyFocus: true,
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe Tasks list');
       const task = await api.createTask({ title });
@@ -364,7 +284,6 @@ const STATES: readonly AxeState[] = [
   {
     name: 'Task split at 1280px',
     allowBodyFocus: true,
-    exclusions: [...SHELL_EXCLUSIONS, SELECTED_TASK_KEY_EXCLUSION],
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe Task split');
       const task = await api.createTask({ title });
@@ -376,7 +295,6 @@ const STATES: readonly AxeState[] = [
   {
     name: 'Task overlay at 800px',
     allowBodyFocus: true,
-    exclusions: [...SHELL_EXCLUSIONS, SELECTED_TASK_KEY_EXCLUSION],
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe Task overlay');
       const task = await api.createTask({ title });
@@ -388,7 +306,6 @@ const STATES: readonly AxeState[] = [
   },
   {
     name: 'Task guard',
-    exclusions: [...SHELL_EXCLUSIONS, SELECTED_TASK_KEY_EXCLUSION, DESTRUCTIVE_BUTTON_EXCLUSION],
     setup: async ({ api, page }) => {
       const title = uniqueTitle('axe Task guard');
       const task = await api.createTask({ title });
@@ -424,7 +341,6 @@ const STATES: readonly AxeState[] = [
   },
   {
     name: 'mobile navigation drawer at 390px',
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto('/');
@@ -438,7 +354,6 @@ const STATES: readonly AxeState[] = [
   {
     name: 'Settings',
     allowBodyFocus: true,
-    exclusions: SHELL_EXCLUSIONS,
     setup: async ({ page }) => {
       await page.goto('/settings');
       await expect(
@@ -453,16 +368,14 @@ for (const colorScheme of ['light', 'dark'] as const) {
     test.use({ colorScheme });
 
     for (const state of STATES) {
+      // @covers BUG-147.1, BUG-148.1, BUG-149.1
       test(`has no untracked axe violations on ${state.name}`, async ({ api, page }) => {
         await state.setup({ api, page });
         await expectUiInvariants(page, {
           step: `after setting up ${state.name}`,
           ...(state.allowBodyFocus ? { allowBodyFocus: true } : {}),
         });
-        await expectNoAxeViolations(page, {
-          step: `${state.name} (${colorScheme})`,
-          exclusions: state.exclusions,
-        });
+        await expectNoAxeViolations(page, { step: `${state.name} (${colorScheme})` });
       });
     }
   });

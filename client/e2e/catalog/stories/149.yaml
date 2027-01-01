@@ -1,0 +1,7 @@
+issue: 149
+title: '[Bug] Destructive text contrast'
+snapshotAt: 2027-01-01
+criteria:
+  - id: BUG-149.1
+    text: The Note sign-out guard and Task guard have destructive text meeting at least 4.5:1 contrast in light and dark themes.
+    level: e2e

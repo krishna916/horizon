@@ -166,7 +166,7 @@ export function LoginForm() {
       </div>
 
       {/* Footer Links */}
-      <div className="flex items-center justify-center gap-8 mt-12 mb-2 font-mono text-[10px] text-muted-foreground/50 tracking-widest uppercase">
+      <div className="flex items-center justify-center gap-8 mt-12 mb-2 font-mono text-[10px] text-muted-foreground tracking-widest uppercase">
         <a href="/privacy" className="hover:text-foreground transition-colors">
           Privacy
         </a>

@@ -1,0 +1,7 @@
+issue: 148
+title: '[Bug] Home and selected Task text contrast'
+snapshotAt: 2027-01-01
+criteria:
+  - id: BUG-148.1
+    text: Home and selected Task split views have text meeting at least 4.5:1 contrast in light and dark themes.
+    level: e2e
