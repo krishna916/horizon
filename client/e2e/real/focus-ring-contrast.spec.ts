@@ -27,22 +27,20 @@ async function focusTargetByTabScan(
     return;
   }
 
+  // Start from a known control: a Tab from body can leave the page for the browser UI.
   const sidebar = page.getByRole('complementary', { name: 'Navigation sidebar', exact: true });
-  const brand = sidebar.locator('span').filter({ hasText: /^Horizon$/ });
-  await expect(brand).toBeVisible();
-  expect(
-    await brand.evaluate((element) => element.closest('a, button') === null),
-    'Horizon sidebar brand is a non-interactive scan starting point'
-  ).toBe(true);
-  await brand.click();
+  const start = sidebar.getByRole('button', { name: 'Capture', exact: true });
+  await start.focus();
+  await expect(start).toBeFocused();
+  await expectUiInvariants(page, {
+    step: `${step}: after focusing Capture to start the Tab scan`,
+    clockControlled: options?.clockControlled,
+  });
 
   for (let attempt = 0; attempt < 80; attempt += 1) {
     // g4-exempt: reachability scan
     await page.keyboard.press('Tab');
-    const { hasFocus, allowBodyFocus } = await page.evaluate(() => ({
-      hasFocus: document.hasFocus(),
-      allowBodyFocus: document.activeElement === document.body,
-    }));
+    const hasFocus = await page.evaluate(() => document.hasFocus());
     if (!hasFocus) {
       throw new Error(
         `Browser window lost focus while scanning for ${step} after Tab ${attempt + 1}.`
@@ -50,7 +48,6 @@ async function focusTargetByTabScan(
     }
     await expectUiInvariants(page, {
       step: `${step}: after Tab ${attempt + 1}`,
-      allowBodyFocus,
       clockControlled: options?.clockControlled,
     });
     if (await target.evaluate((element) => document.activeElement === element)) {
@@ -297,7 +294,11 @@ for (const colorScheme of ['light', 'dark'] as const) {
     test.use({ colorScheme });
 
     // @covers BUG-134.1
-    test('keeps keyboard focus indicators at 3:1 on app controls', async ({ api, page }) => {
+    test('keeps keyboard focus indicators at 3:1 on app controls', async ({
+      api,
+      browser,
+      page,
+    }) => {
       const task = await api.createTask({ title: uniqueTitle('Focus contrast task') });
       const noteTitle = uniqueTitle('Focus contrast note');
       const note = await api.createNote({ title: noteTitle });
@@ -356,6 +357,48 @@ for (const colorScheme of ['light', 'dark'] as const) {
       });
       await focusTargetByTabScan(page, noteLink, 'Note card link');
       await expectFocusIndicatorContrast(noteLink, `${colorScheme}: Note card link`);
+
+      const loginContext = await browser.newContext({
+        baseURL: new URL(page.url()).origin,
+        colorScheme,
+        viewport: VIEWPORT,
+      });
+      try {
+        const loginPage = await loginContext.newPage();
+        await loginPage.goto('/login');
+        await expect(
+          loginPage.getByRole('heading', { name: 'Welcome back', exact: true })
+        ).toBeVisible();
+        await expect(loginPage.locator('html')).toHaveClass(new RegExp(`\\b${colorScheme}\\b`));
+        await expectUiInvariants(loginPage, {
+          step: `after loading signed-out Login in ${colorScheme}`,
+          allowBodyFocus: true,
+        });
+
+        const passwordField = loginPage.getByRole('textbox', { name: 'Password', exact: true });
+        const showPasswordButton = loginPage.getByRole('button', {
+          name: 'Show password',
+          exact: true,
+        });
+        await passwordField.focus();
+        await expect(passwordField).toBeFocused();
+        await expectUiInvariants(loginPage, {
+          step: `after focusing the Login password field in ${colorScheme}`,
+        });
+        await pressAndExpectFocus(loginPage, 'Tab', showPasswordButton, {
+          target: passwordField,
+          step: `after tabbing from the Login password field in ${colorScheme}`,
+        });
+        await expectUiInvariants(loginPage, {
+          step: `after focusing the Show password button in ${colorScheme}`,
+        });
+        await expectFocusIndicatorContrast(
+          showPasswordButton,
+          `${colorScheme}: Show password toggle`
+        );
+      } finally {
+        await loginContext.close();
+      }
 
       if (colorScheme === 'dark') {
         await page.goto(`/notes/${note.id}`);
