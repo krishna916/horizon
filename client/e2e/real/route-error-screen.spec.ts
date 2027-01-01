@@ -59,6 +59,15 @@ async function expectRouteErrorScreen(
 
   await expect(heading).toBeVisible();
   await expect(heading).toBeFocused();
+  // text-3xl is 1.875rem; the unlayered global h1 rule (56px / 36px) must not win.
+  await expect
+    .poll(() =>
+      heading.evaluate((element) => {
+        const rootSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+        return Number.parseFloat(getComputedStyle(element).fontSize) / rootSize;
+      })
+    )
+    .toBeCloseTo(1.875, 3);
   await expect(page.getByText(ERROR_DESCRIPTION, { exact: true })).toBeVisible();
   await expect(reload).toBeVisible();
   await expect(reload).toHaveAttribute('data-variant', 'default');
@@ -247,6 +256,13 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/notes');
       await expectRouteErrorScreen(page, `route error at ${viewport.width}x${viewport.height}`);
       const main = page.getByRole('main');
+      if (viewport.height === 600 || viewport.height === 900) {
+        const { scrollHeight, clientHeight } = await main.evaluate((element) => ({
+          scrollHeight: element.scrollHeight,
+          clientHeight: element.clientHeight,
+        }));
+        expect(scrollHeight).toBeLessThanOrEqual(clientHeight + 1);
+      }
       const box = await main.boundingBox();
       expect(box).not.toBeNull();
       if (box) {

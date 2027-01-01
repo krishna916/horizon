@@ -40,7 +40,7 @@ export function RouteErrorScreen({ error }: ErrorComponentProps) {
             ref={headingRef}
             id="route-error-heading"
             tabIndex={-1}
-            className="m-0 text-2xl font-semibold tracking-tight text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            className="!m-0 !text-3xl !leading-tight !tracking-tight font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           >
             This page couldn't load
           </h1>
@@ -60,7 +60,7 @@ export function RouteErrorScreen({ error }: ErrorComponentProps) {
 
   const containerClassName = renderAsMain
     ? 'flex min-h-dvh w-full items-center justify-center bg-background px-6 py-10 text-foreground'
-    : 'flex min-h-full w-full items-center justify-center px-6 py-8 text-foreground';
+    : 'flex w-full justify-center px-6 py-12 sm:py-16 text-foreground';
 
   if (renderAsMain) {
     return (
