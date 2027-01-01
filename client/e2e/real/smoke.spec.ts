@@ -37,4 +37,6 @@ test(
 
 test('each test gets a distinct generated user', async ({ owner }) => {
   expect(owner.email).toMatch(/^e2e-[\w]+-\d+-\d+@horizon\.test$/);
+  // TEMPORARY (#176): deliberate failure to prove the playwright-real gate; reverted next commit.
+  expect(1).toBe(2);
 });
