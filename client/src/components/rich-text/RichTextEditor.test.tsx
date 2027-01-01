@@ -532,6 +532,147 @@ describe('RichTextEditor', () => {
     });
   });
 
+  it('closes the link popup with Escape without changing the selected text', async () => {
+    const onChange = vi.fn();
+    render(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Task description" />
+    );
+    const editor = await screen.findByLabelText('Task description editor');
+    selectAllInEditor();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    const linkInput = await screen.findByLabelText('Link URL');
+    fireEvent.change(linkInput, { target: { value: 'https://example.com/cancelled' } });
+    fireEvent.keyDown(linkInput, { key: 'Escape' });
+
+    expect(screen.queryByRole('dialog', { name: 'Edit link' })).not.toBeInTheDocument();
+    expect(editor).toHaveFocus();
+    expect(editor.querySelector('a')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('closes the link popup with Escape from a popup button and restores editor focus', async () => {
+    const onChange = vi.fn();
+    render(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Task description" />
+    );
+    const editor = await screen.findByLabelText('Task description editor');
+    selectAllInEditor();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    await screen.findByLabelText('Link URL');
+    const cancel = screen.getByRole('button', { name: 'Cancel link' });
+    cancel.focus();
+    fireEvent.keyDown(cancel, { key: 'Escape' });
+
+    expect(screen.queryByRole('dialog', { name: 'Edit link' })).not.toBeInTheDocument();
+    expect(editor).toHaveFocus();
+    expect(editor.querySelector('a')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each(['locked', 'disabled'] as const)(
+    'keeps the link popup open and focused during Escape while the editor is %s',
+    async (unavailable) => {
+      const onChange = vi.fn();
+      const view = render(
+        <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Task description" />
+      );
+      selectAllInEditor();
+      fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+      const linkInput = await screen.findByLabelText('Link URL');
+
+      view.rerender(
+        <RichTextEditor
+          value={initialDocument}
+          onChange={onChange}
+          ariaLabel="Task description"
+          {...(unavailable === 'locked' ? { locked: true } : { disabled: true })}
+        />
+      );
+      fireEvent.keyDown(linkInput, { key: 'Escape' });
+
+      expect(screen.getByRole('dialog', { name: 'Edit link' })).toBeInTheDocument();
+      expect(linkInput).toHaveFocus();
+      expect(onChange).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the link popup open when Cancel link is activated while the editor is locked', async () => {
+    const onChange = vi.fn();
+    const view = render(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Task description" />
+    );
+    selectAllInEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    const linkInput = await screen.findByLabelText('Link URL');
+
+    view.rerender(
+      <RichTextEditor
+        value={initialDocument}
+        onChange={onChange}
+        ariaLabel="Task description"
+        locked
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel link' }));
+
+    expect(screen.getByRole('dialog', { name: 'Edit link' })).toBeInTheDocument();
+    expect(linkInput).toHaveFocus();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('ignores Escape during IME composition', async () => {
+    render(
+      <RichTextEditor value={initialDocument} onChange={vi.fn()} ariaLabel="Task description" />
+    );
+    selectAllInEditor();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    const linkInput = await screen.findByLabelText('Link URL');
+    fireEvent.keyDown(linkInput, { key: 'Escape', isComposing: true });
+
+    expect(screen.getByRole('dialog', { name: 'Edit link' })).toBeInTheDocument();
+    expect(linkInput).toHaveFocus();
+  });
+
+  it('closes the link popup on Escape when focus is in the editor and keeps focus there', async () => {
+    const onChange = vi.fn();
+    render(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Task description" />
+    );
+    const editor = await screen.findByLabelText('Task description editor');
+    selectAllInEditor();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    await screen.findByLabelText('Link URL');
+    editor.focus();
+    fireEvent.keyDown(editor, { key: 'Escape' });
+
+    expect(screen.queryByRole('dialog', { name: 'Edit link' })).not.toBeInTheDocument();
+    expect(editor).toHaveFocus();
+    expect(editor.querySelector('a')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('returns focus to the editor when Cancel link is activated', async () => {
+    const onChange = vi.fn();
+    render(
+      <RichTextEditor value={initialDocument} onChange={onChange} ariaLabel="Task description" />
+    );
+    const editor = await screen.findByLabelText('Task description editor');
+    selectAllInEditor();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }));
+    await screen.findByLabelText('Link URL');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel link' }));
+
+    expect(screen.queryByRole('dialog', { name: 'Edit link' })).not.toBeInTheDocument();
+    expect(editor).toHaveFocus();
+    expect(editor.querySelector('a')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('inserts tables, adds a row, and deletes a column', async () => {
     const onChange = vi.fn();
     render(<RichTextEditor value={null} onChange={onChange} ariaLabel="Task description" />);

@@ -1,0 +1,16 @@
+issue: 142
+title: '[Bug] Escape closes the link popup in the rich-text editor'
+snapshotAt: 2027-01-01
+criteria:
+  - id: BUG-142.1
+    text: 'Escape in a Note link popup closes it and returns focus to the editor without changing the Note.'
+    level: e2e
+  - id: BUG-142.2
+    text: 'Escape in a Task description link popup closes only the popup and leaves the Task overlay open.'
+    level: e2e
+  - id: BUG-142.3
+    text: 'Keyboard activation of Cancel link closes the Note link popup and returns focus to the editor.'
+    level: e2e
+  - id: BUG-142.4
+    text: 'Escape leaves the popup open while its editor is unavailable and closes it without moving focus when focus is in the editor.'
+    level: e2e

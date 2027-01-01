@@ -17,7 +17,15 @@ import {
   Unlink,
 } from 'lucide-react';
 import { useEditorState } from '@tiptap/react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import type { Editor } from '@tiptap/core';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -30,6 +38,9 @@ interface RichTextToolbarProps {
   readonly ariaLabel: string;
   readonly toolbarEnd?: ReactNode;
   readonly onChooseImage?: () => void;
+  readonly linkDialogEscapeScopeRef?: RefObject<HTMLDivElement | null>;
+  readonly linkDialogOpen?: boolean;
+  readonly onLinkDialogOpenChange?: (open: boolean, restoreFocus?: boolean) => void;
 }
 
 export function RichTextToolbar({
@@ -39,11 +50,24 @@ export function RichTextToolbar({
   ariaLabel,
   toolbarEnd,
   onChooseImage,
+  linkDialogEscapeScopeRef,
+  linkDialogOpen: controlledLinkDialogOpen,
+  onLinkDialogOpenChange,
 }: RichTextToolbarProps) {
-  const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [uncontrolledLinkDialogOpen, setUncontrolledLinkDialogOpen] = useState(false);
+  const linkDialogOpen = controlledLinkDialogOpen ?? uncontrolledLinkDialogOpen;
   const [href, setHref] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
+
+  const updateLinkDialogOpen = useCallback(
+    (open: boolean, restoreFocus = false) => {
+      setUncontrolledLinkDialogOpen(open);
+      onLinkDialogOpenChange?.(open, restoreFocus);
+    },
+    [onLinkDialogOpenChange]
+  );
+
   const toolbarState = useEditorState({
     editor,
     selector: ({ editor: currentEditor }) => ({
@@ -66,12 +90,28 @@ export function RichTextToolbar({
     if (disabled || locked) return;
     setHref(String(editor.getAttributes('link').href ?? ''));
     setLinkError(null);
-    setLinkDialogOpen(true);
+    updateLinkDialogOpen(true);
   }
 
   useEffect(() => {
     if (linkDialogOpen) linkInputRef.current?.focus();
   }, [linkDialogOpen]);
+
+  useLayoutEffect(() => {
+    const scope = linkDialogEscapeScopeRef?.current;
+    if (!scope || !linkDialogOpen) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || disabled || locked) return;
+
+      const targetIsInLinkDialog =
+        event.target instanceof Element && event.target.closest('.rich-text-link-dialog') !== null;
+      updateLinkDialogOpen(false, targetIsInLinkDialog);
+    };
+
+    scope.addEventListener('keydown', handleKeyDown);
+    return () => scope.removeEventListener('keydown', handleKeyDown);
+  }, [disabled, linkDialogEscapeScopeRef, linkDialogOpen, locked, updateLinkDialogOpen]);
 
   function applyLink() {
     if (disabled || locked) return;
@@ -85,13 +125,18 @@ export function RichTextToolbar({
       .focus()
       .setLink({ href: normalizedHref, target: '_blank', rel: 'noopener noreferrer nofollow' })
       .run();
-    setLinkDialogOpen(false);
+    updateLinkDialogOpen(false, true);
   }
 
   function removeLink() {
     if (disabled || locked) return;
     editor.chain().focus().unsetLink().run();
-    setLinkDialogOpen(false);
+    updateLinkDialogOpen(false, true);
+  }
+
+  function cancelLink() {
+    if (disabled || locked) return;
+    updateLinkDialogOpen(false, true);
   }
 
   function toolbarButton(
@@ -288,7 +333,7 @@ export function RichTextToolbar({
               aria-disabled={locked || undefined}
               className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setLinkDialogOpen(false)}
+              onClick={cancelLink}
             >
               Cancel link
             </Button>
