@@ -5,7 +5,7 @@
 - Config: `client/playwright.real.config.ts`, run with `npm run test:e2e:real`.
 - Stack: browser → Vite (port 5175) → Spring (:8081) → PostgreSQL + SeaweedFS.
   - Locally it reuses the developer's running `./start.sh` stack and dev DB; it never touches the developer's own account.
-  - In CI the `playwright-real` job starts fresh compose containers and the Spring jar.
+  - In CI, `playwright-real-part` runs in 4 `--shard` parts, each with fresh compose containers and the Spring jar; the `playwright-real` gate passes only when all parts pass. To change the count, edit the matrix list; the total follows from it.
 - Fixtures (`client/e2e/support/fixtures.ts`):
   - `owner` — a freshly registered `e2e-<runId>-<worker>-<n>@horizon.test` user whose `SESSION` cookie is already on the page's context.
   - `api` — typed helpers bound to that user (`createTask`, and more as backfill adds them) that call the real REST API.

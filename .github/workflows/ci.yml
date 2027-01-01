@@ -157,10 +157,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  playwright-real:
-    name: playwright-real
+  playwright-real-part:
+    name: playwright-real part ${{ matrix.shard }}/${{ strategy.job-total }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     env:
       AWS_ACCESS_KEY_ID: horizon-local-access
       AWS_SECRET_ACCESS_KEY: horizon-local-secret-only
@@ -208,7 +212,7 @@ jobs:
         working-directory: client
 
       - name: Run real-backend Playwright tests
-        run: npm run test:e2e:real
+        run: npm run test:e2e:real -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         working-directory: client
 
       - name: Collect container logs on failure
@@ -219,13 +223,27 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-real-failure-diagnostics
+          name: playwright-real-failure-diagnostics-${{ matrix.shard }}
           path: |
             client/playwright-report/
             client/test-results/
             client/compose-logs.txt
           if-no-files-found: ignore
           retention-days: 7
+
+  playwright-real:
+    name: playwright-real
+    if: always()
+    needs: [playwright-real-part]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify real-backend Playwright parts
+        run: |
+          echo "playwright-real-part result: ${{ needs.playwright-real-part.result }}"
+          if [ "${{ needs.playwright-real-part.result }}" != "success" ]; then
+            exit 1
+          fi
 
   sonarcloud:
     name: sonarcloud
