@@ -58,7 +58,7 @@ export function ChecklistDueDatePicker({
             event.preventDefault();
             triggerRef.current?.focus();
           }}
-          className="z-20 space-y-2 rounded-md border border-border bg-background p-3 shadow-md"
+          className="z-(--z-popover) space-y-2 rounded-md border border-border bg-background p-3 shadow-md"
         >
           <label className="block space-y-1 text-sm" htmlFor={`checklist-date-${itemId}`}>
             <span className="text-foreground">Due date</span>

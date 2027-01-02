@@ -94,7 +94,7 @@ export function AppNavigationContent({
             <Tooltip.Content
               side="right"
               sideOffset={6}
-              className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+              className="z-(--z-tooltip) rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
             >
               {item.label}
             </Tooltip.Content>
@@ -170,7 +170,7 @@ export function AppNavigationContent({
                   <Tooltip.Content
                     side="right"
                     sideOffset={6}
-                    className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                    className="z-(--z-tooltip) rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
                   >
                     Capture
                   </Tooltip.Content>
@@ -259,7 +259,7 @@ export function AppNavigationContent({
                     <Tooltip.Content
                       side="right"
                       sideOffset={6}
-                      className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                      className="z-(--z-tooltip) rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
                     >
                       Sign out
                     </Tooltip.Content>

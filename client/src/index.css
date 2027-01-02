@@ -4,9 +4,34 @@
 @import '@fontsource-variable/geist';
 @import '@fontsource-variable/geist/wght-italic.css';
 
+@source not "../scripts";
+
 @custom-variant dark (&:is(.dark *));
 
 :root {
+  /* Raised in-component controls */
+  --z-raised: 10;
+  /* In-flow popover */
+  --z-popover: 20;
+  /* Overlay backdrop */
+  --z-overlay-backdrop: 40;
+  /* Overlay panel */
+  --z-overlay: 50;
+  /* Action menu */
+  --z-menu: 50;
+  /* Session screen */
+  --z-session-screen: 50;
+  /* Tooltip */
+  --z-tooltip: 70;
+  /* Dialog backdrop */
+  --z-dialog-backdrop: 100;
+  /* Dialog panel */
+  --z-dialog: 101;
+  /* Confirmation backdrop */
+  --z-confirm-backdrop: 110;
+  /* Confirmation panel */
+  --z-confirm: 111;
+
   --text: #6b6375;
   --text-h: #08060d;
   --bg: #fff;
@@ -286,7 +311,7 @@ code {
 
   .rich-text-link-dialog {
     position: absolute;
-    z-index: 10;
+    z-index: var(--z-raised);
     margin: 0;
     top: calc(100% + 0.5rem);
     left: 0;

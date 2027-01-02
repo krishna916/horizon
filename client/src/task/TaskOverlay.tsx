@@ -76,7 +76,7 @@ export function TaskOverlay({
       <Dialog.Portal container={workspaceHost}>
         <Dialog.Overlay
           data-testid="task-overlay-backdrop"
-          className="absolute inset-0 z-40 bg-black/45"
+          className="absolute inset-0 z-(--z-overlay-backdrop) bg-black/45"
         />
         <Dialog.Content
           ref={setContentRef}
@@ -172,7 +172,7 @@ export function TaskOverlay({
             const canRestoreToOpener = opener?.isConnected && opener !== document.body;
             (canRestoreToOpener ? opener : fallback)?.focus();
           }}
-          className="absolute inset-y-0 right-0 z-50 flex h-full max-h-full w-[min(640px,100%)] max-w-full flex-col overflow-y-auto scroll-py-3 border-l border-border bg-background shadow-2xl outline-none"
+          className="absolute inset-y-0 right-0 z-(--z-overlay) flex h-full max-h-full w-[min(640px,100%)] max-w-full flex-col overflow-y-auto scroll-py-3 border-l border-border bg-background shadow-2xl outline-none"
         >
           <Dialog.Title className="sr-only">{ariaLabel}</Dialog.Title>
           <div ref={onDetailSlotChange} className="min-h-0 flex-1 overflow-y-auto scroll-py-3">

@@ -50,7 +50,7 @@ export function AppNavigationDrawer({
         <Dialog.Portal container={portalContainer}>
           <Dialog.Overlay
             data-testid="navigation-drawer-backdrop"
-            className="fixed inset-0 z-40 bg-black/40"
+            className="fixed inset-0 z-(--z-overlay-backdrop) bg-black/40"
           />
           <Dialog.Content
             aria-describedby={undefined}
@@ -81,7 +81,7 @@ export function AppNavigationDrawer({
                 focusTargetSafely(modeSelection);
               }
             }}
-            className="fixed inset-y-0 left-0 z-50 flex max-h-[100dvh] max-w-full flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar text-sidebar-foreground outline-none"
+            className="fixed inset-y-0 left-0 z-(--z-overlay) flex max-h-[100dvh] max-w-full flex-col overflow-y-auto border-r border-sidebar-border bg-sidebar text-sidebar-foreground outline-none"
             style={{ width: 'min(280px, 100vw)' }}
           >
             <div className="flex min-h-14 items-center justify-between border-b border-sidebar-border px-4">

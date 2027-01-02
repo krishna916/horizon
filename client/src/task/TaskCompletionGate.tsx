@@ -261,7 +261,7 @@ export function TaskCompletionGateDialog({
     <Dialog.Root open={open} onOpenChange={(nextOpen) => !nextOpen && onCancel()}>
       {portalContainerReady && (
         <Dialog.Portal container={portalContainer ?? undefined}>
-          <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/45" />
+          <Dialog.Overlay className="fixed inset-0 z-(--z-dialog-backdrop) bg-black/45" />
           <Dialog.Content
             role="alertdialog"
             aria-describedby="task-completion-gate-description"
@@ -275,7 +275,7 @@ export function TaskCompletionGateDialog({
               event.preventDefault();
               onRestoreFocus();
             }}
-            className="fixed left-1/2 top-1/2 z-[101] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
+            className="fixed left-1/2 top-1/2 z-(--z-dialog) w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
           >
             <Dialog.Title className="text-base font-semibold text-foreground">
               Complete {taskKey} with unfinished items?

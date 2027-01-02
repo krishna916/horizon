@@ -375,7 +375,7 @@ export function TaskLifecycleActions({
                       menuOpeningDeleteRef.current = false;
                     }
                   }}
-                  className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
+                  className="z-(--z-menu) min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
                 >
                   <DropdownMenu.Item
                     onSelect={requestLifecycleAction}
@@ -444,7 +444,7 @@ export function TaskLifecycleActions({
       >
         {portalContainerReady && (
           <Dialog.Portal container={portalContainer ?? undefined}>
-            <Dialog.Overlay className="fixed inset-0 z-[110] bg-black/45" />
+            <Dialog.Overlay className="fixed inset-0 z-(--z-confirm-backdrop) bg-black/45" />
             <Dialog.Content
               ref={deleteDialogRef}
               role="alertdialog"
@@ -471,7 +471,7 @@ export function TaskLifecycleActions({
                   }
                 }
               }}
-              className="fixed left-1/2 top-1/2 z-[111] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
+              className="fixed left-1/2 top-1/2 z-(--z-confirm) w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
             >
               <Dialog.Title className="text-base font-semibold text-foreground">
                 Move {task.key} to Trash?

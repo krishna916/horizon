@@ -85,7 +85,7 @@ export function SidebarLayoutSelector({
                     <Tooltip.Content
                       side="right"
                       sideOffset={6}
-                      className="z-[70] rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                      className="z-(--z-tooltip) rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
                     >
                       {modeAccessibleLabels[choice]}
                     </Tooltip.Content>

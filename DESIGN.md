@@ -111,6 +111,20 @@ Surfaces are flat by default.
 ### Named Rules
 **The Flat-By-Default Rule.** Surfaces are flat at rest. Shadows appear only as a response to state (hover, elevation, modals).
 
+## Layers
+
+- `--z-raised: 10` — in-component lifts
+- `--z-popover: 20` — in-flow popovers
+- `--z-overlay-backdrop: 40` — overlay backdrops
+- `--z-overlay: 50` — overlay panels
+- `--z-menu: 50` — action menus
+- `--z-session-screen: 50` — session screens
+- `--z-tooltip: 70` — tooltips
+- `--z-dialog-backdrop: 100` and `--z-dialog: 101` — dialogs
+- `--z-confirm-backdrop: 110` and `--z-confirm: 111` — confirmations
+
+Native `<dialog>` elements opened with `showModal()` use the browser top layer and do not use this scale.
+
 ## 5. Components
 
 Quiet and purposeful. Components recede into the background, allowing content to take visual priority.

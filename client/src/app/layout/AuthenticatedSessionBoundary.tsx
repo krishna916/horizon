@@ -46,12 +46,12 @@ export function AuthenticatedSessionBoundary({ children }: { readonly children: 
         </SessionPrivatePortalContext.Provider>
       </div>
       {phase === 'verifying' && (
-        <output className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-background">
+        <output className="pointer-events-auto fixed inset-0 z-(--z-session-screen) flex items-center justify-center bg-background">
           Verifying session…
         </output>
       )}
       {phase === 'retryable-error' && (
-        <div className="pointer-events-auto fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-background px-6 text-center">
+        <div className="pointer-events-auto fixed inset-0 z-(--z-session-screen) flex flex-col items-center justify-center gap-3 bg-background px-6 text-center">
           <p role="alert">We couldn't verify your session. Your private content is hidden.</p>
           <Button
             ref={retryButtonRef}
@@ -64,7 +64,7 @@ export function AuthenticatedSessionBoundary({ children }: { readonly children: 
         </div>
       )}
       {phase === 'unauthenticated' && (
-        <output className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-background">
+        <output className="pointer-events-auto fixed inset-0 z-(--z-session-screen) flex items-center justify-center bg-background">
           Your session has ended. Redirecting to Login…
         </output>
       )}

@@ -933,7 +933,7 @@ export function TaskWorkspace({
               const checked = event.currentTarget.checked;
               updateViewState((current) => ({ ...current, showCompletedHistory: checked }));
             }}
-            className="peer absolute inset-0 z-10 m-0 h-5 w-9 cursor-pointer opacity-0"
+            className="peer absolute inset-0 z-(--z-raised) m-0 h-5 w-9 cursor-pointer opacity-0"
           />
           <span
             aria-hidden="true"
@@ -952,7 +952,7 @@ export function TaskWorkspace({
               const checked = event.currentTarget.checked;
               updateViewState((current) => ({ ...current, showArchivedTasks: checked }));
             }}
-            className="peer absolute inset-0 z-10 m-0 h-5 w-9 cursor-pointer opacity-0"
+            className="peer absolute inset-0 z-(--z-raised) m-0 h-5 w-9 cursor-pointer opacity-0"
           />
           <span
             aria-hidden="true"
