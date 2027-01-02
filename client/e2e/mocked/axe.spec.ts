@@ -33,7 +33,7 @@ test('T1 reports low contrast introduced by hover with the control id', async ({
 
   await expect(
     expectNoInteractionContrastViolations(page, { step: 'hover contrast fixture' })
-  ).rejects.toThrow(/hover[\s\S]*hover-low/);
+  ).rejects.toThrow(/at hover button#hover-low/);
 });
 
 test('T2 reports low contrast introduced by keyboard focus', async ({ page }) => {
@@ -42,10 +42,12 @@ test('T2 reports low contrast introduced by keyboard focus', async ({ page }) =>
     '<button id="focus-low">Focus target</button>',
     '#focus-low:focus-visible { color: #777; }'
   );
+  // A mouse click focuses the control without :focus-visible; the helper must switch to keyboard modality.
+  await page.locator('#focus-low').click();
 
   await expect(
     expectNoInteractionContrastViolations(page, { step: 'focus contrast fixture' })
-  ).rejects.toThrow(/focus[\s\S]*focus-low/);
+  ).rejects.toThrow(/at focus button#focus-low/);
 });
 
 test('T3 waits for a hover color transition before checking contrast', async ({ page }) => {
@@ -57,7 +59,7 @@ test('T3 waits for a hover color transition before checking contrast', async ({ 
 
   await expect(
     expectNoInteractionContrastViolations(page, { step: 'transition contrast fixture' })
-  ).rejects.toThrow(/hover[\s\S]*transition-low/);
+  ).rejects.toThrow(/at hover button#transition-low/);
 });
 
 test('T4 ignores an infinite CSS animation while scanning good interaction styles', async ({
@@ -92,8 +94,8 @@ test('T5 skips hover for a covered control and still checks its focus state', as
 
   expect(error).toBeInstanceOf(Error);
   if (!(error instanceof Error)) throw new Error('Expected the covered control focus violation.');
-  expect(error.message).toMatch(/focus[\s\S]*covered-low/);
-  expect(error.message).not.toContain('hover');
+  expect(error.message).toContain('at focus button#covered-low');
+  expect(error.message).not.toContain('at hover');
   await expect(coveredControl).not.toHaveAttribute('data-hover-entered', 'true');
 });
 
@@ -129,16 +131,69 @@ test('T7 removes scan tags and restores the previously focused control', async (
 
   await expect(page.locator('[data-contrast-scan]')).toHaveCount(0);
   await expect(page.locator('#before-scan')).toBeFocused();
+
+  await page.locator('#before-scan').evaluate((button) => button.blur());
+  await expectNoInteractionContrastViolations(page, { step: 'body focus cleanup fixture' });
+  await expect(page.locator('[data-contrast-scan]')).toHaveCount(0);
+  await expect(page.locator('body')).toBeFocused();
 });
 
 test('T8 ignores disabled, inert, and aria-hidden controls', async ({ page }) => {
+  // Disabled and inert controls are defense-in-depth cases; aria-hidden remains hoverable and can fail.
   await setInteractionFixture(
     page,
-    '<button id="disabled-low" disabled>Disabled</button><div inert><button id="inert-low">Inert</button></div><div aria-hidden="true"><button id="hidden-low">Hidden</button></div>',
-    'button:hover { color: #777; }'
+    '<button id="eligible-ok">Eligible</button><button id="disabled-low" disabled>Disabled</button><div inert><button id="inert-low">Inert</button></div><div aria-hidden="true"><button id="hidden-low">Hidden</button></div>',
+    'button:hover { color: #777; }\n      #eligible-ok:hover { color: #000; }'
   );
 
   await expectNoInteractionContrastViolations(page, { step: 'ineligible controls fixture' });
+});
+
+test('T9 reports equal-ratio incomplete contrast checks', async ({ page }) => {
+  await setInteractionFixture(
+    page,
+    '<button id="equal-ratio-low">Equal ratio target</button>',
+    '#equal-ratio-low:hover { color: #777; background: #777; }'
+  );
+
+  await expect(
+    expectNoInteractionContrastViolations(page, { step: 'equal-ratio contrast fixture' })
+  ).rejects.toThrow(/at hover button#equal-ratio-low/);
+});
+
+test('skips a control detached after the scan snapshot without waiting', async ({ page }) => {
+  await page.setContent(`<!DOCTYPE html>
+    <html lang="en">
+      <head><title>Detached interaction control fixture</title></head>
+      <body>
+        <button id="detached-control">Detached target</button>
+        <script>
+          const observer = new MutationObserver(() => {
+            const control = document.querySelector('[data-contrast-scan]');
+            if (!control) return;
+            control.remove();
+            observer.disconnect();
+          });
+          observer.observe(document.body, {
+            attributes: true,
+            subtree: true,
+            attributeFilter: ['data-contrast-scan'],
+          });
+        </script>
+      </body>
+    </html>
+  `);
+
+  await expectNoInteractionContrastViolations(page, { step: 'detached control fixture' });
+  await expect(page.locator('#detached-control')).toHaveCount(0);
+});
+
+test('throws with the step when no interactive controls are found', async ({ page }) => {
+  await setInteractionFixture(page, '<p>No interactive controls</p>');
+
+  await expect(
+    expectNoInteractionContrastViolations(page, { step: 'empty controls fixture' })
+  ).rejects.toThrow(/No interactive controls found after empty controls fixture/);
 });
 
 test('reports contrast violations with rule, impact, target, and node summary', async ({

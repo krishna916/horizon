@@ -30,6 +30,13 @@ interface InteractionAxeNode {
   readonly html: string;
   readonly impact?: string | null;
   readonly failureSummary?: string | null;
+  readonly any?: readonly InteractionAxeCheck[];
+  readonly all?: readonly InteractionAxeCheck[];
+  readonly none?: readonly InteractionAxeCheck[];
+}
+
+interface InteractionAxeCheck {
+  readonly data?: unknown;
 }
 
 interface InteractionAxeViolation {
@@ -49,7 +56,10 @@ interface AxeRuntime {
   run(
     context: unknown,
     options: unknown
-  ): Promise<{ readonly violations: readonly InteractionAxeViolation[] }>;
+  ): Promise<{
+    readonly violations: readonly InteractionAxeViolation[];
+    readonly incomplete: readonly InteractionAxeViolation[];
+  }>;
 }
 
 function targetSegmentSelector(segment: AxeTargetSegment): string {
@@ -151,17 +161,40 @@ async function injectAxeCoreIfNeeded(page: Page): Promise<void> {
 async function scanControlContrast(
   page: Page,
   selector: string
-): Promise<readonly InteractionAxeViolation[]> {
+): Promise<{
+  readonly violations: readonly InteractionAxeViolation[];
+  readonly incomplete: readonly InteractionAxeViolation[];
+}> {
   return page.evaluate(async (controlSelector) => {
     const axe = (window as Window & { axe?: AxeRuntime }).axe;
     if (!axe) throw new Error('axe-core was not injected into the page.');
+    const emptyResult = { violations: [], incomplete: [] };
+    if (!document.querySelector(controlSelector)) return emptyResult;
 
-    const { violations } = await axe.run(
-      { include: [[controlSelector]] },
-      { runOnly: { type: 'rule', values: ['color-contrast'] }, resultTypes: ['violations'] }
-    );
-    return violations;
+    try {
+      const { violations, incomplete } = await axe.run(
+        { include: [[controlSelector]] },
+        {
+          runOnly: { type: 'rule', values: ['color-contrast'] },
+          resultTypes: ['violations', 'incomplete'],
+        }
+      );
+      return { violations, incomplete };
+    } catch (error) {
+      if (!document.querySelector(controlSelector)) return emptyResult;
+      throw error;
+    }
   }, selector);
+}
+
+function hasEqualRatioReason(node: InteractionAxeNode): boolean {
+  return [node.any, node.all, node.none].some((checks) =>
+    checks?.some((check) => {
+      if (typeof check.data !== 'object' || check.data === null) return false;
+      const data = check.data as Record<string, unknown>;
+      return data.messageKey === 'equalRatio' || data.reason === 'equalRatio';
+    })
+  );
 }
 
 export async function expectNoAxeViolations(page: Page, options: AxeCheckOptions): Promise<void> {
@@ -215,7 +248,7 @@ export async function expectNoInteractionContrastViolations(
   }[] = [];
 
   try {
-    await injectAxeCoreIfNeeded(page);
+    // Controls revealed only after hover or focus are not included in this initial snapshot.
     controls = await page.evaluate((controlSelector) => {
       const elements = [...document.querySelectorAll(controlSelector)].filter((element) => {
         const rect = element.getBoundingClientRect();
@@ -270,13 +303,28 @@ export async function expectNoInteractionContrastViolations(
         };
       });
     }, INTERACTIVE_CONTROL_SELECTOR);
+    if (controls.length === 0) {
+      throw new Error(`No interactive controls found after ${options.step}.`);
+    }
+    await injectAxeCoreIfNeeded(page);
 
     const collectFindings = async (
       control: InteractionControl,
       interaction: 'hover' | 'focus'
     ): Promise<void> => {
       const selector = `[data-contrast-scan="${control.index}"]`;
-      const violations = await scanControlContrast(page, selector);
+      if ((await page.locator(selector).count()) !== 1) return;
+      const scan = await scanControlContrast(page, selector);
+      const violations = [
+        ...scan.violations,
+        ...scan.incomplete
+          .filter((violation) => violation.id === 'color-contrast')
+          .map((violation) => ({
+            ...violation,
+            // Axe reports equalRatio for 1:1 contrast; other incomplete reasons are informational.
+            nodes: violation.nodes.filter(hasEqualRatioReason),
+          })),
+      ];
       for (const violation of violations) {
         for (const node of violation.nodes) {
           let excluded = false;
@@ -298,16 +346,30 @@ export async function expectNoInteractionContrastViolations(
     for (const control of controls) {
       const selector = `[data-contrast-scan="${control.index}"]`;
       const locator = page.locator(selector);
-      await locator.scrollIntoViewIfNeeded();
-      const canHover = await locator.evaluate((element) => {
-        const rect = element.getBoundingClientRect();
+      if ((await locator.count()) !== 1) continue;
+      await movePointerAwayFromControls(page);
+      if ((await locator.count()) !== 1) continue;
+      const canHover = await locator.evaluateAll((elements) => {
+        if (elements.length !== 1) return false;
+        const element = elements[0]!;
+        element.scrollIntoView({ block: 'center', inline: 'center' });
+        const rect = element.getClientRects()[0] ?? element.getBoundingClientRect();
         const target = document.elementFromPoint(
           rect.left + rect.width / 2,
           rect.top + rect.height / 2
         );
         return target !== null && (target === element || element.contains(target));
       });
-      if (canHover) await locator.hover();
+      if (!canHover) continue;
+      if ((await locator.count()) !== 1) continue;
+      try {
+        await locator.hover({ timeout: 2_000 });
+      } catch (error) {
+        const detail = error instanceof Error ? `: ${error.message}` : '';
+        throw new Error(`Could not hover ${control.description} after ${options.step}${detail}`, {
+          cause: error,
+        });
+      }
       await waitForCssTransitions(page);
       await collectFindings(control, 'hover');
     }
@@ -316,12 +378,15 @@ export async function expectNoInteractionContrastViolations(
     for (const control of controls) {
       const selector = `[data-contrast-scan="${control.index}"]`;
       const locator = page.locator(selector);
-      await locator.scrollIntoViewIfNeeded();
+      if ((await locator.count()) !== 1) continue;
       await page.keyboard.down('Shift');
       let becameFocused = false;
       try {
-        becameFocused = await locator.evaluate((element) => {
+        becameFocused = await locator.evaluateAll((elements) => {
+          if (elements.length !== 1) return false;
+          const element = elements[0]!;
           if (!(element instanceof HTMLElement)) return false;
+          element.scrollIntoView({ block: 'center', inline: 'center' });
           element.focus();
           return document.activeElement === element;
         });
@@ -350,7 +415,9 @@ export async function expectNoInteractionContrastViolations(
     } finally {
       try {
         await previousFocus.evaluate((element) => {
-          if (element instanceof HTMLElement && element.isConnected) {
+          if (element === document.body || element === null) {
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          } else if (element instanceof HTMLElement && element.isConnected) {
             element.focus({ preventScroll: true });
           }
         });
