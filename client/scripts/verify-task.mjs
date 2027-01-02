@@ -220,6 +220,7 @@ async function main() {
 
   if (!(await checkBackendReadiness())) return 1;
   if (!runNpmScript(clientRoot, 'check:key-presses', [], 'G4 key press check')) return 1;
+  if (!runNpmScript(clientRoot, 'check:z-index', [], 'Z-index scale check')) return 1;
   if (!runNpmScript(clientRoot, 'test:e2e', ['e2e/mocked'], 'Full mocked Playwright suite'))
     return 1;
 
