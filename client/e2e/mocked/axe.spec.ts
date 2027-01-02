@@ -1,7 +1,145 @@
 import { expect, test } from '@playwright/test';
-import { expectNoAxeViolations, type AxeExclusion } from '../support/axe';
+import {
+  expectNoAxeViolations,
+  expectNoInteractionContrastViolations,
+  type AxeExclusion,
+} from '../support/axe';
+import type { Page } from '@playwright/test';
 import { MockSession } from '../support/mock-session';
 import { installNotesFake } from '../support/notes-fake-api';
+
+async function setInteractionFixture(page: Page, controls: string, styles = ''): Promise<void> {
+  await page.setContent(`<!DOCTYPE html>
+    <html lang="en">
+      <head>
+        <title>Interaction contrast fixture</title>
+        <style>
+          html, body { min-height: 100%; background: #fff; color: #000; }
+          button { color: #000; background: #fff; border: 0; padding: 12px; }
+          ${styles}
+        </style>
+      </head>
+      <body>${controls}</body>
+    </html>
+  `);
+}
+
+test('T1 reports low contrast introduced by hover with the control id', async ({ page }) => {
+  await setInteractionFixture(
+    page,
+    '<button id="hover-low" aria-label="Hover target">Readable at rest</button>',
+    '#hover-low:hover { color: #777; }'
+  );
+
+  await expect(
+    expectNoInteractionContrastViolations(page, { step: 'hover contrast fixture' })
+  ).rejects.toThrow(/hover[\s\S]*hover-low/);
+});
+
+test('T2 reports low contrast introduced by keyboard focus', async ({ page }) => {
+  await setInteractionFixture(
+    page,
+    '<button id="focus-low">Focus target</button>',
+    '#focus-low:focus-visible { color: #777; }'
+  );
+
+  await expect(
+    expectNoInteractionContrastViolations(page, { step: 'focus contrast fixture' })
+  ).rejects.toThrow(/focus[\s\S]*focus-low/);
+});
+
+test('T3 waits for a hover color transition before checking contrast', async ({ page }) => {
+  await setInteractionFixture(
+    page,
+    '<button id="transition-low">Transition target</button>',
+    '#transition-low { transition: color 300ms linear; }\n      #transition-low:hover { color: #777; }'
+  );
+
+  await expect(
+    expectNoInteractionContrastViolations(page, { step: 'transition contrast fixture' })
+  ).rejects.toThrow(/hover[\s\S]*transition-low/);
+});
+
+test('T4 ignores an infinite CSS animation while scanning good interaction styles', async ({
+  page,
+}) => {
+  await setInteractionFixture(
+    page,
+    '<button id="good-control">Good control</button><div class="spinner" aria-hidden="true"></div>',
+    '@keyframes spin { to { transform: rotate(360deg); } }\n      .spinner { width: 20px; height: 20px; animation: spin 1s linear infinite; }'
+  );
+
+  await expectNoInteractionContrastViolations(page, { step: 'animated contrast fixture' });
+});
+
+test('T5 skips hover for a covered control and still checks its focus state', async ({ page }) => {
+  await setInteractionFixture(
+    page,
+    '<button id="covered-low">Covered</button><div class="cover" aria-hidden="true"></div>',
+    '#covered-low { position: absolute; left: 20px; top: 20px; width: 220px; height: 48px; padding-left: 12px; text-align: left; font-size: 12px; }\n      #covered-low:hover { color: #777; }\n      #covered-low:focus-visible { color: #777; }\n      .cover { position: absolute; z-index: 2; left: 124px; top: 20px; width: 80px; height: 48px; background: transparent; }'
+  );
+  const coveredControl = page.locator('#covered-low');
+  await coveredControl.evaluate((button) => {
+    button.addEventListener('mouseenter', () => button.setAttribute('data-hover-entered', 'true'));
+  });
+
+  const error = await expectNoInteractionContrastViolations(page, {
+    step: 'covered control contrast fixture',
+  }).then(
+    () => null,
+    (reason: unknown) => reason
+  );
+
+  expect(error).toBeInstanceOf(Error);
+  if (!(error instanceof Error)) throw new Error('Expected the covered control focus violation.');
+  expect(error.message).toMatch(/focus[\s\S]*covered-low/);
+  expect(error.message).not.toContain('hover');
+  await expect(coveredControl).not.toHaveAttribute('data-hover-entered', 'true');
+});
+
+test('T6 applies a contrast exclusion only to its matching control', async ({ page }) => {
+  await setInteractionFixture(
+    page,
+    '<button id="excluded-low">Excluded target</button><button id="still-low">Unexcluded target</button>',
+    'button:hover { color: #777; }'
+  );
+
+  const error = await expectNoInteractionContrastViolations(page, {
+    step: 'scoped interaction contrast fixture',
+    exclusions: [{ selector: '#excluded-low', rules: ['color-contrast'], issue: 153 }],
+  }).then(
+    () => null,
+    (reason: unknown) => reason
+  );
+
+  expect(error).toBeInstanceOf(Error);
+  if (!(error instanceof Error)) throw new Error('Expected the unexcluded contrast violation.');
+  expect(error.message).toContain('#still-low');
+  expect(error.message).not.toContain('#excluded-low');
+});
+
+test('T7 removes scan tags and restores the previously focused control', async ({ page }) => {
+  await setInteractionFixture(
+    page,
+    '<button id="before-scan">Initial focus</button><button id="other-control">Other control</button>'
+  );
+  await page.locator('#before-scan').focus();
+
+  await expectNoInteractionContrastViolations(page, { step: 'cleanup contrast fixture' });
+
+  await expect(page.locator('[data-contrast-scan]')).toHaveCount(0);
+  await expect(page.locator('#before-scan')).toBeFocused();
+});
+
+test('T8 ignores disabled, inert, and aria-hidden controls', async ({ page }) => {
+  await setInteractionFixture(
+    page,
+    '<button id="disabled-low" disabled>Disabled</button><div inert><button id="inert-low">Inert</button></div><div aria-hidden="true"><button id="hidden-low">Hidden</button></div>',
+    'button:hover { color: #777; }'
+  );
+
+  await expectNoInteractionContrastViolations(page, { step: 'ineligible controls fixture' });
+});
 
 test('reports contrast violations with rule, impact, target, and node summary', async ({
   page,
