@@ -69,7 +69,7 @@ Required for every feature or bug fix that changes user-facing UI (root `AGENTS.
 5. **Focus after a control disappears or is disabled**: focus never falls to the page body (G1).
 6. **Stacked layers**: drawer, overlay, dialog and popup combinations (G3 layer matrix).
 7. **Sizes**: widths 390, 768 and 1280, and heights 360, 600 and 900 (G2).
-8. **Themes**: light and dark, with every new screen added to the axe spec.
+8. **Themes**: light and dark, with every new screen added to the axe spec, which checks contrast at rest and while each control is hovered and focused (#153).
 9. **Unsaved changes**: the guard on navigation, sign-out and close.
 10. **Reload, back/forward and deep link** keep the right state.
 11. **Second tab**: session and data changes made in another tab.

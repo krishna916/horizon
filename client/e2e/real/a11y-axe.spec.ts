@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 import type { createApi } from '../support/api';
 import { TEXT_FILE } from '../support/files';
 import { expect, test } from '../support/fixtures';
-import { expectNoAxeViolations } from '../support/axe';
+import { expectNoAxeViolations, expectNoInteractionContrastViolations } from '../support/axe';
 import { expectUiInvariants } from '../support/ui-invariants';
 import { taskOpenerName } from '../support/task-visibility';
 
@@ -391,6 +391,17 @@ for (const colorScheme of ['light', 'dark'] as const) {
           ...(state.allowBodyFocus ? { allowBodyFocus: true } : {}),
         });
         await expectNoAxeViolations(page, { step: `${state.name} (${colorScheme})` });
+      });
+
+      test(`has no hover or focus contrast violations on ${state.name}`, async ({ api, page }) => {
+        await state.setup({ api, page });
+        await expectUiInvariants(page, {
+          step: `after setting up ${state.name}`,
+          ...(state.allowBodyFocus ? { allowBodyFocus: true } : {}),
+        });
+        await expectNoInteractionContrastViolations(page, {
+          step: `${state.name} (${colorScheme})`,
+        });
       });
     }
   });
