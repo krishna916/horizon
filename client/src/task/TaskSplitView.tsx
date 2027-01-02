@@ -665,7 +665,7 @@ export function TaskSplitView({
           tabIndex={0}
           onKeyDown={onKeyDown}
           onPointerDown={onPointerDown}
-          className="relative z-10 h-full w-[5px] shrink-0 cursor-col-resize touch-none bg-border before:absolute before:inset-y-0 before:-left-2 before:w-[21px] before:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative z-(--z-raised) h-full w-[5px] shrink-0 cursor-col-resize touch-none bg-border before:absolute before:inset-y-0 before:-left-2 before:w-[21px] before:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
       )}
       <div

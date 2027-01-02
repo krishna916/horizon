@@ -594,7 +594,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
           <Dialog.Portal container={portalContainer ?? undefined}>
             <Dialog.Overlay
               data-testid="task-draft-navigation-backdrop"
-              className="fixed inset-0 z-[100] bg-black/45"
+              className="fixed inset-0 z-(--z-dialog-backdrop) bg-black/45"
               onPointerDown={(event) => event.preventDefault()}
             />
             <Dialog.Content
@@ -693,7 +693,7 @@ export function TaskDraftNavigationGuard({ children }: { children: React.ReactNo
                 preventPrivateLayerDismissal(event, privateContentHidden)
               }
               onFocusOutside={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
-              className="fixed left-1/2 top-1/2 z-[101] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
+              className="fixed left-1/2 top-1/2 z-(--z-dialog) w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
             >
               <Dialog.Title className="text-base font-semibold text-foreground">
                 {isPending

@@ -248,7 +248,7 @@ export function NoteLifecycleActions({
                   onEscapeKeyDown={(event) => {
                     if (privateContentHidden) event.preventDefault();
                   }}
-                  className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
+                  className="z-(--z-menu) min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
                 >
                   <DropdownMenu.Item
                     onSelect={beginDeleteDialog}
@@ -286,7 +286,7 @@ export function NoteLifecycleActions({
                 onEscapeKeyDown={(event) => {
                   if (privateContentHidden) event.preventDefault();
                 }}
-                className="z-50 min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
+                className="z-(--z-menu) min-w-40 rounded-md border border-border bg-background p-1 text-sm text-foreground shadow-md"
               >
                 <DropdownMenu.Item
                   onSelect={() => void execute(operation)}
@@ -345,7 +345,7 @@ export function NoteLifecycleActions({
       <Dialog.Root open={deleteOpen} onOpenChange={changeDeleteOpen}>
         {portalContainerReady && (
           <Dialog.Portal container={portalContainer ?? undefined}>
-            <Dialog.Overlay className="fixed inset-0 z-[110] bg-black/45" />
+            <Dialog.Overlay className="fixed inset-0 z-(--z-confirm-backdrop) bg-black/45" />
             <Dialog.Content
               role="alertdialog"
               onEscapeKeyDown={(event) => preventPrivateLayerDismissal(event, privateContentHidden)}
@@ -370,7 +370,7 @@ export function NoteLifecycleActions({
                   triggerRef.current.focus();
                 }
               }}
-              className="fixed left-1/2 top-1/2 z-[111] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
+              className="fixed left-1/2 top-1/2 z-(--z-confirm) w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-background p-6 shadow-xl outline-none"
             >
               <Dialog.Title className="text-base font-semibold text-foreground">
                 {placement === 'editor' ? 'Move note to Trash?' : `Move ${label} to Trash?`}
@@ -418,7 +418,7 @@ export function NoteLifecycleActions({
   );
 
   return placement === 'card' ? (
-    <div className="absolute right-2 top-2 z-10">{actions}</div>
+    <div className="absolute right-2 top-2 z-(--z-raised)">{actions}</div>
   ) : (
     <div className="flex shrink-0 flex-col items-end gap-1">{actions}</div>
   );
