@@ -71,7 +71,9 @@ test('T4 ignores an infinite CSS animation while scanning good interaction style
     '@keyframes spin { to { transform: rotate(360deg); } }\n      .spinner { width: 20px; height: 20px; animation: spin 1s linear infinite; }'
   );
 
-  await expectNoInteractionContrastViolations(page, { step: 'animated contrast fixture' });
+  await expect(
+    expectNoInteractionContrastViolations(page, { step: 'animated contrast fixture' })
+  ).resolves.toBeUndefined();
 });
 
 test('T5 skips hover for a covered control and still checks its focus state', async ({ page }) => {
@@ -146,7 +148,9 @@ test('T8 ignores disabled, inert, and aria-hidden controls', async ({ page }) =>
     'button:hover { color: #777; }\n      #eligible-ok:hover { color: #000; }'
   );
 
-  await expectNoInteractionContrastViolations(page, { step: 'ineligible controls fixture' });
+  await expect(
+    expectNoInteractionContrastViolations(page, { step: 'ineligible controls fixture' })
+  ).resolves.toBeUndefined();
 });
 
 test('T9 reports equal-ratio incomplete contrast checks', async ({ page }) => {
