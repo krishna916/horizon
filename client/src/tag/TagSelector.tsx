@@ -279,7 +279,7 @@ export function TagSelector({
                 aria-selected={activeOptionIndex === index}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => select({ id: tag.id })}
-                className="w-full px-3 py-2 text-left text-foreground hover:bg-muted focus-visible:outline-none focus-visible:bg-muted"
+                className="w-full px-3 py-2 text-left text-foreground hover:bg-muted focus-visible:outline-none focus-visible:bg-muted aria-selected:bg-muted aria-selected:ring-2 aria-selected:ring-inset aria-selected:ring-ring first:rounded-t-[calc(var(--radius-md)-1px)] last:rounded-b-[calc(var(--radius-md)-1px)]"
               >
                 {tag.name}
               </button>
@@ -294,7 +294,7 @@ export function TagSelector({
                 aria-selected={activeOptionIndex === visibleSuggestions.length}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => select({ name: createName })}
-                className="w-full border-t border-border px-3 py-2 text-left font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:bg-muted"
+                className="w-full border-t border-border px-3 py-2 text-left font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:bg-muted aria-selected:bg-muted aria-selected:ring-2 aria-selected:ring-inset aria-selected:ring-ring first:rounded-t-[calc(var(--radius-md)-1px)] last:rounded-b-[calc(var(--radius-md)-1px)]"
               >
                 {createLabel === 'add' ? 'Add tag' : 'Create tag'} “{createName}”
               </button>

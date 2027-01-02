@@ -252,7 +252,7 @@ export function NoteLifecycleActions({
                 >
                   <DropdownMenu.Item
                     onSelect={beginDeleteDialog}
-                    className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
+                    className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     <Trash2 aria-hidden="true" className="size-4" />
                     Move to Trash
@@ -290,13 +290,13 @@ export function NoteLifecycleActions({
               >
                 <DropdownMenu.Item
                   onSelect={() => void execute(operation)}
-                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-muted"
+                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   {archived ? 'Restore' : 'Archive'}
                 </DropdownMenu.Item>
                 <DropdownMenu.Item
                   onSelect={beginDeleteDialog}
-                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
+                  className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   Move to Trash
                 </DropdownMenu.Item>

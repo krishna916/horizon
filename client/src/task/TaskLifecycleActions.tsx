@@ -379,13 +379,13 @@ export function TaskLifecycleActions({
                 >
                   <DropdownMenu.Item
                     onSelect={requestLifecycleAction}
-                    className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-muted"
+                    className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none focus:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     {archived ? 'Restore' : 'Archive'}
                   </DropdownMenu.Item>
                   <DropdownMenu.Item
                     onSelect={requestDelete}
-                    className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted"
+                    className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-destructive outline-none focus:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     Move to Trash
                   </DropdownMenu.Item>
